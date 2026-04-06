@@ -15,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from tenacity import retry, stop_after_attempt, wait_exponential
 import urllib.parse
 import yt_dlp
-
+from datetime import datetime, timedelta, timezone
+from sqlmodel import select, delete 
 
 
 
@@ -31,6 +32,8 @@ class Settings(BaseSettings):
     telegram_bot_token: str
     telegram_chat_id: str
     database_url: str = "sqlite+aiosqlite:///marketing_agent.db"
+    shopee_api_app_id: str      
+    shopee_api_secret: str 
     
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -39,14 +42,36 @@ engine = create_async_engine(settings.database_url, echo=False)
 
 # --- 2. BANCO DE DADOS ---
 class SentProduct(SQLModel, table=True):
+    __tablename__ = "sent_product"  # nome explícito (opcional, mas recomendado)
     id: Optional[int] = DBField(default=None, primary_key=True)
     product_name: str = DBField(index=True)
     virality_score: int
     sent_at: datetime = DBField(default_factory=lambda: datetime.now(timezone.utc))
 
+class ProductPerformance(SQLModel, table=True):
+    __tablename__ = "product_performance"
+    id: Optional[int] = DBField(default=None, primary_key=True)
+    product_name: str = DBField(index=True)
+    source_url: str
+    posted_at: datetime = DBField(default_factory=lambda: datetime.now(timezone.utc))
+    views: int = 0
+    clicks: int = 0
+    orders: int = 0
+    commission_earned: float = 0.0
+    items_sold: int = 0
+    last_updated: datetime = DBField(default_factory=lambda: datetime.now(timezone.utc))
+
+
 async def init_db():
     async with engine.begin() as conn:
+        # Recria apenas a tabela product_performance (nova)
         await conn.run_sync(SQLModel.metadata.create_all)
+
+async def migrate_db():
+    async with engine.begin() as conn:
+        # Verifica se a tabela antiga SentProduct existe; se não, cria
+        # Como você já tem dados, o ideal é não recriar SentProduct
+        await conn.run_sync(SQLModel.metadata.create_all)        
 
 # --- 3. MODELOS DE DADOS ---
 class ProductOpportunity(BaseModel):
@@ -59,53 +84,77 @@ class ProductOpportunity(BaseModel):
     source_url: Optional[str] = Field(None, description="URL do produto se encontrada.")
 
 class MarketAnalysisResult(BaseModel):
-    top_opportunities: List[ProductOpportunity]
+    top_opportunities: List[ProductOpportunity] 
     market_mood: Literal["Alta Demanda", "Saturado", "Emergente", "Estável"]
     strategy_advice: str
 
 # --- 4. LISTA DE NICHOS (Rotação) ---
+# --- 4. LISTA DE NICHOS (Rotação) - ALTO POTENCIAL 2026 ---
 NICHE_QUERIES = [
-    "gadgets cozinha viral tiktok",
-    "acessórios setup gamer rgb barato",
-    "organizadores casa inteligentes",
-    "produtos limpeza satisfatoria",
-    "brinquedos pets interativos",
-    "ferramentas multifuncionais diy",
-    "acessórios carro viagem conforto"
+    # Beleza e Skincare
+    "produtos skincare viral tiktok",
+    "makeup viral shopee",
+    "cuidados com a pele rotina simples",
+    "perfumes importados baratos review",
+
+    # Moda
+    "roupas casuais femininas tendência",
+    "tênis conforto estilo shopee",
+    "acessórios de moda viral",
+    "jaquetas jeans masculinas review",
+
+    # Casa e Decoração
+    "decoração sala barata shopee",
+    "organizadores de cozinha viral",
+    "utensílios domésticos inteligentes",
+    "iluminação criativa casa",
+
+    # Fitness e Saúde
+    "equipamentos academia caseira",
+    "suplementos fitness review",
+    "roupas fitness conforto",
+    "balança inteligente promoção",
+
+    # Pet
+    "brinquedos interativos para cães",
+    "cama pet conforto",
+    "acessórios gatos viral",
+    "produtos banho pet review",
+
+    # Eletrônicos e Gadgets
+    "fones bluetooth baratos shopee",
+    "smartwatch saúde esporte",
+    "carregador portátil rápido",
+    "caixa som portátil prova d'água",
+
+    # Cozinha e Utilidades
+    "eletroportáteis cozinha review",
+    "panelas antiaderentes baratas",
+    "utensílios de bolo viral",
+    "processador de alimentos compacto",
+
+    # Brinquedos e Jogos
+    "brinquedos educativos crianças",
+    "jogos tabuleiro criativos",
+    "bonecos ação coleção shopee",
+    "videogame portátil retro",
+
+    # Ferramentas e DIY
+    "ferramentas manuais multiúso",
+    "organizador oficina barato",
+    "kit jardinagem promoção",
+    "furadeira bateria leve",
+
+    # Automotivo
+    "acessórios carro organizador",
+    "película protetora tela automotiva",
+    "câmera ré sem fio",
+    "purificador ar veicular"
 ]
 
 # --- 5. LÓGICA DE VÍDEO (Video Factory) ---
 import os
 from loguru import logger
-
-
-def create_video_from_image(image_path: str, output_path: str, duration: int = 5, fps: int = 24) -> bool:
-    """
-    Converte uma imagem em vídeo MP4.
-
-    Args:
-        image_path: Caminho para o arquivo de imagem (JPEG/PNG).
-        output_path: Caminho onde o vídeo será salvo (deve terminar com .mp4).
-        duration: Duração do vídeo em segundos.
-        fps: Quadros por segundo.
-
-    Returns:
-        True se o vídeo foi criado com sucesso, False caso contrário.
-    """
-    # Verifica se a imagem existe
-    if not os.path.exists(image_path):
-        logger.error(f"Arquivo de imagem não encontrado: {image_path}")
-        return False
-
-    # Verifica se o diretório de saída existe; tenta criar se não existir
-    output_dir = os.path.dirname(output_path)
-    if output_dir and not os.path.exists(output_dir):
-        try:
-            os.makedirs(output_dir, exist_ok=True)
-            logger.debug(f"Diretório de saída criado: {output_dir}")
-        except OSError as e:
-            logger.error(f"Falha ao criar diretório {output_dir}: {e}")
-            return False
 
 
 # --- 6. O AGENTE ---
@@ -154,38 +203,42 @@ class MarketingAgent:
             return MarketAnalysisResult(top_opportunities=[], market_mood="Estável", strategy_advice="Erro na LLM")
 
     async def send_alert(self, product: ProductOpportunity, video_path: str, custom_caption: str = None):
-        """
-        Envia uma mensagem de alerta no Telegram com o vídeo (se existir).
-        O vídeo não é deletado após o envio.
-        """
-        base_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
-        link = f"\n🔗 [Ver Oferta]({product.source_url})" if product.source_url else ""
-        caption = (
-            f"🎬 **{product.product_name.upper()}**\n"
-            f"🔥 Score: {product.virality_score}/100\n\n"
-            f"🎯 {product.marketing_hook}\n"
-            f"🏷️ `{' '.join(product.hashtags[:5])}`"
-            f"{link}"
-        )
+            """
+            Envia uma mensagem de alerta no Telegram com o vídeo (se existir).
+            O vídeo não é deletado após o envio.
+            """
+            base_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+            link = f"\n🔗 [Ver Oferta]({product.source_url})" if product.source_url else ""
 
-        try:
-            if video_path and os.path.exists(video_path):
-                logger.info("📤 Enviando VÍDEO para o Telegram...")
-                with open(video_path, "rb") as v:
-                    await self.http_client.post(
-                        f"{base_url}/sendVideo",
-                        data={"chat_id": settings.telegram_chat_id, "caption": caption, "parse_mode": "Markdown"},
-                        files={"video": v},
-                        timeout=120.0
-                    )
-                # NÃO REMOVEMOS O VÍDEO AQUI – ele fica salvo para uso manual
+            if custom_caption:
+                caption = custom_caption
             else:
-                logger.warning("Nenhum vídeo válido para enviar.")
+                caption = (
+                    f"🎬 **{product.product_name.upper()}**\n"
+                    f"🔥 Score: {product.virality_score}/100\n\n"
+                    f"🎯 {product.marketing_hook}\n"
+                    f"🏷️ `{' '.join(product.hashtags[:5])}`"
+                    f"{link}"
+                )
 
-            logger.success(f"✅ Alerta enviado: {product.product_name}")
-        except Exception as e:
-            logger.error(f"Erro Telegram: {e}")
+            try:
+                if video_path and os.path.exists(video_path):
+                    logger.info("📤 Enviando VÍDEO para o Telegram...")
+                    with open(video_path, "rb") as v:
+                        await self.http_client.post(
+                            f"{base_url}/sendVideo",
+                            data={"chat_id": settings.telegram_chat_id, "caption": caption, "parse_mode": "Markdown"},
+                            files={"video": v},
+                            timeout=120.0
+                        )
+                else:
+                    logger.warning("Nenhum vídeo válido para enviar.")
 
+                logger.success(f"✅ Alerta enviado: {product.product_name}")
+            except Exception as e:
+                logger.error(f"Erro Telegram: {e}")
+
+    
     async def check_memory(self, product_name: str) -> bool:
         async with AsyncSession(engine) as session:
             result = await session.execute(select(SentProduct).where(SentProduct.product_name == product_name))
@@ -269,6 +322,91 @@ class MarketingAgent:
             logger.error(f"yt-dlp error: {e}")
             return False
 
+    async def fetch_product_performance(self, product_url: str) -> Optional[dict]:
+        """
+        Consulta métricas de um produto (cliques, comissão, etc.) via API da Shopee.
+        Retorna dicionário com os dados ou None em caso de erro.
+        """
+        from shopee_affiliate import client as shopee_client
+
+        logger.info(f"📊 Buscando desempenho do produto: {product_url}")
+
+        try:
+            # Cria cliente assíncrono com as credenciais do .env
+            api_client = shopee_client.create_async_client(
+                partner_id=settings.shopee_api_app_id,
+                partner_key=settings.shopee_api_secret
+            )
+
+            # Obtém os detalhes da oferta do produto
+            product_data = await api_client.get_product_offer(url=product_url)
+
+            # Extrai as métricas disponíveis (cliques, comissão, etc.)
+            # NOTA: Os nomes dos campos podem variar conforme a documentação oficial
+            performance = {
+                "clicks": product_data.get("click_count", 0),
+                "orders": product_data.get("order_count", 0),
+                "commission": float(product_data.get("commission", 0.0)),
+                "items_sold": product_data.get("sold_count", 0),
+                "last_updated": datetime.now(timezone.utc)
+            }
+
+            logger.info(f"✅ Desempenho obtido: {performance['clicks']} cliques, {performance['commission']} R$ de comissão")
+            return performance
+
+        except Exception as e:
+            logger.error(f"❌ Erro ao buscar performance do produto {product_url}: {e}")
+            return None
+
+    
+    
+    async def generate_performance_report(self, days: int = 30) -> dict:
+        """
+        Gera relatório de desempenho dos produtos postados nos últimos 'days' dias.
+        Retorna dicionário com totais, produtos com baixo/alto desempenho e recomendações.
+        """
+        async with AsyncSession(engine) as session:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+            result = await session.execute(
+                select(ProductPerformance)
+                .where(ProductPerformance.posted_at >= cutoff)
+                .order_by(desc(ProductPerformance.clicks))
+            )
+            products = result.scalars().all()
+
+        if not products:
+            logger.warning("Nenhum produto encontrado no período informado.")
+            return {"total_products": 0, "total_clicks": 0, "total_commission": 0.0}
+
+        # Calcula totais
+        total_clicks = sum(p.clicks for p in products)
+        total_commission = sum(p.commission_earned for p in products)
+
+        # Classifica produtos (você pode ajustar os thresholds)
+        low_performers = [p for p in products if p.clicks < 10]      # baixo engajamento
+        high_performers = [p for p in products if p.clicks > 100]     # alto potencial
+
+        return {
+            "total_products": len(products),
+            "total_clicks": total_clicks,
+            "total_commission": total_commission,
+            "low_performers": low_performers,
+            "high_performers": high_performers,
+            "recommendations": {
+                "low": f"{len(low_performers)} produtos com baixo engajamento. Considere trocar legendas ou hashtags.",
+                "high": f"{len(high_performers)} produtos com bom desempenho. Invista mais nesse nicho."
+            }
+        }
+
+    async def reset_product_tracking(self, product_name: str):
+        """Remove um produto do histórico, reiniciando seu acompanhamento."""
+        async with AsyncSession(engine) as session:
+            await session.execute(
+                delete(ProductPerformance).where(ProductPerformance.product_name == product_name)
+            )
+            await session.commit()
+        logger.info(f"🔄 Acompanhamento reiniciado para o produto: {product_name}")
+
     async def generate_caption(self, product: ProductOpportunity, tone: str = "entusiasmado") -> str:
         """
         Gera uma legenda criativa para o vídeo do produto, pronta para postagem.
@@ -323,43 +461,9 @@ class MarketingAgent:
 
 
     async def run(self):
-        topic = random.choice(NICHE_QUERIES)
-        logger.info(f"🎲 Sorteio: {topic}")
-        try:
-            data = await self.search_trends(topic)
-            analysis = await self.analyze_market(data)
-
-
-            for item in analysis.top_opportunities:
-                if await self.check_memory(item.product_name):
-                    continue
-                if item.virality_score < 75:
-                    continue
-
-                # Busca e baixa vídeo real do produto
-                video_path = await self.search_product_videos(item.product_name)
-                if video_path:
-                    logger.info(f"📹 Vídeo baixado e disponível em: {video_path}")
-                    caption = await self.generate_caption(item, tone="entusiasmado")
-
-                    caption_file = video_path.replace(".mp4", ".txt")
-
-                    with open(caption_file, "w", encoding="utf-8") as f:
-                    f.write(caption)
-                    logger.info(f"📝 Legenda salva em: {caption_file}")
-                    # Envia alerta no Telegram (opcional) – não deleta o arquivo
-                    await self.send_alert(item, video_path, custom_caption=caption)
-                else:
-                    logger.warning(f"Nenhum vídeo encontrado para {item.product_name}, pulando.")
-                    continue
-
-                await self.save_memory(item)
-                await asyncio.sleep(5)
-
-        except Exception as e:
-            logger.error(f"Falha no ciclo: {e}")
             topic = random.choice(NICHE_QUERIES)
             logger.info(f"🎲 Sorteio: {topic}")
+
             try:
                 data = await self.search_trends(topic)
                 analysis = await self.analyze_market(data)
@@ -370,22 +474,45 @@ class MarketingAgent:
                     if item.virality_score < 75:
                         continue
 
-                    # Prioriza download de vídeo real
+                    # 1. Baixa o vídeo real do produto
                     video_path = await self.search_product_videos(item.product_name)
-                    if video_path:
-                        logger.info(f"📹 Vídeo disponível em: {video_path}")
-                        # Se quiser enviar ao Telegram (opcional), faça:
-                        await self.send_alert(item, None, video_path)
-                    else:
-                        logger.warning("Nenhum vídeo encontrado, pulando produto")
+                    if not video_path:
+                        logger.warning(f"Nenhum vídeo encontrado para {item.product_name}, pulando.")
                         continue
 
+                    logger.info(f"📹 Vídeo baixado: {video_path}")
+
+                    # 2. Gera legenda personalizada
+                    caption = await self.generate_caption(item, tone="entusiasmado")
+
+                    # 3. Salva legenda em arquivo .txt ao lado do vídeo
+                    caption_file = video_path.replace(".mp4", ".txt")
+                    with open(caption_file, "w", encoding="utf-8") as f:
+                        f.write(caption)
+                    logger.info(f"📝 Legenda salva em: {caption_file}")
+
+                    # 4. Registra produto na tabela de performance (para acompanhamento futuro)
+                    async with AsyncSession(engine) as session:
+                        new_entry = ProductPerformance(
+                            product_name=item.product_name,
+                            source_url=item.source_url or "",
+                            posted_at=datetime.now(timezone.utc)
+                        )
+                        session.add(new_entry)
+                        await session.commit()
+                        logger.info(f"📊 Produto registrado para acompanhamento: {item.product_name}")
+
+                    # 5. Envia alerta no Telegram (opcional)
+                    await self.send_alert(item, video_path, custom_caption=caption)
+
+                    # 6. Salva no histórico para não repetir
                     await self.save_memory(item)
+
+                    # 7. Aguarda 5 segundos antes do próximo produto
                     await asyncio.sleep(5)
 
             except Exception as e:
                 logger.error(f"Falha no ciclo: {e}")
-
     async def start_loop(self):
         await init_db()
         logger.info("🚀 AGENTE DE VÍDEO (RAILWAY) - ATIVO")
@@ -409,10 +536,4 @@ class MarketingAgent:
             await self.http_client.aclose()
 
 if __name__ == "__main__":
-    import asyncio
-
-    async def main():
-        agent = MarketingAgent()
-        await agent.start_loop()   # loop infinito: busca, analisa, baixa vídeos
-
-    asyncio.run(main())
+    asyncio.run(MarketingAgent().start_loop())
