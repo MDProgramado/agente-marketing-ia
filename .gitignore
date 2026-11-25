@@ -1,6 +1,28 @@
+# Python
 __pycache__/
-*.db
-*.log
-.vscode/
+*.py[cod]
+*.pyo
 .venv/
-*.env
+venv/
+*.egg-info/
+
+# Ambiente
+.env
+
+# Banco de dados
+*.db
+
+# Vídeos baixados
+videos/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Logs
+*.log
