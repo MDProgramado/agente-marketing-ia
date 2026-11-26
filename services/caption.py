@@ -19,16 +19,18 @@ class CaptionService:
 
         prompt = f"""
         Produto: {product.product_name}
-        Score de viralidade: {product.virality_score}/100
-        Público-alvo: {product.target_audience}
-        Gancho de marketing: {product.marketing_hook}
-        Hashtags sugeridas: {' '.join(product.hashtags[:5])}
+        Score: {product.score}/100
+        Preço: R${product.price if product.price is not None else 'não informado'}
+        Desconto: {product.discount if product.discount is not None else 'não informado'}%
+        Comissão: R${product.commission if product.commission is not None else 'não informado'}
+        Vendas: {product.sales if product.sales is not None else 'não informado'}
+        Nota: {product.rating if product.rating is not None else 'não informado'}/5
 
-        Gere uma legenda em português para este produto. A legenda deve:
+        Gere uma legenda em português para este produto de afiliado Shopee. A legenda deve:
         - Ter até 200 caracteres.
         - Usar emojis relevantes.
         - Incluir um call-to-action (ex.: "Corre que é sucesso!").
-        - Incorporar as hashtags no final.
+        - Mencionar o preço e o desconto, se disponíveis.
         - Tom: {tone}.
 
         Retorne apenas a legenda, sem explicações adicionais.
@@ -62,8 +64,9 @@ class CaptionService:
     @staticmethod
     def _fallback_caption(product: ProductOpportunity) -> str:
         """Template de fallback quando a LLM falha."""
+        desconto = f" com {product.discount}% de desconto" if product.discount else ""
+        preco = f" por R${product.price}" if product.price else ""
         return (
-            f"🔥 {product.product_name.upper()} imperdível! "
-            f"{product.marketing_hook}\n\n"
-            f"{' '.join(product.hashtags[:5])}"
+            f"🔥 {product.product_name.upper()}{desconto}{preco}! "
+            f"Oferta imperdível na Shopee. Corre que é sucesso! #Shopee #Oferta"
         )
