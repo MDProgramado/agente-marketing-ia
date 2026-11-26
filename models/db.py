@@ -42,3 +42,13 @@ class ScheduledPost(SQLModel, table=True):
     social_media: str = "shopee_video"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     posted_at: Optional[datetime] = None
+
+
+class PriceHistory(SQLModel, table=True):
+    """Histórico de preços capturados por produto (para regra de promoção real)."""
+
+    __tablename__ = "price_history"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    product_id: str = Field(index=True, description="ID do item na Shopee.")
+    price: float = Field(..., description="Preço capturado no momento.")
+    captured_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
