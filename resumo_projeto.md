@@ -1,114 +1,98 @@
-# 📊 Resumo do Projeto: `agente_google_trends`
+# Resumo do Projeto: `agente_google_trends`
 
 ## Visão Geral
 
-Este é um **agente autônomo de marketing de afiliados** focado na **Shopee**. Ele opera em loop contínuo (a cada 6 horas), descobrindo produtos virais em tendência, baixando vídeos de review/unboxing, gerando legendas com IA e enviando tudo via Telegram — tudo automatizado.
+Agente Python assíncrono que descobre produtos da Shopee em tendência, gera links de afiliado pela API oficial e publica vídeos com legenda em canais do Telegram organizados por nicho. Alvo futuro: Mercado Livre e WhatsApp.
 
----
-
-## 🏗️ Arquitetura
+## Arquitetura
 
 ```mermaid
 graph TD
-    A["🔄 Loop Principal<br/>(a cada 6h)"] --> B["🎲 Sorteia Nicho<br/>(40 nichos cadastrados)"]
-    B --> C["🔍 Serper API<br/>Busca no Google"]
-    C --> D["🧠 LLM (GPT-4o-mini)<br/>Análise de mercado"]
-    D --> E{"Score ≥ 75?"}
-    E -->|Sim| F["🎥 Busca Vídeos<br/>(YouTube > Shopee > Outros)"]
-    E -->|Não| G["⏭️ Pula produto"]
-    F --> H["⬇️ Download via yt-dlp"]
-    H --> I["✍️ Gera Legenda via LLM"]
-    I --> J["🔗 Busca URL Shopee<br/>+ Link Afiliado"]
-    J --> K["📅 Agenda Post<br/>(+2h delay)"]
-    K --> L["📤 Envia para Telegram"]
-    L --> M["💾 Salva no banco"]
+    A["Loop principal (a cada 6h)"] --> B["Sorteia nicho (config/niches.py)"]
+    B --> C["SearchService — Serper API"]
+    C --> D["AnalysisService — LLM via OpenRouter"]
+    D --> E{"Score ≥ min_virality_score?"}
+    E -->|Sim| F["VideoService — yt-dlp"]
+    E -->|Não| G["Pula produto"]
+    F --> H["VideoEditorService (opcional)"]
+    H --> I["CaptionService — LLM"]
+    I --> J["ShopeeService — API de afiliados"]
+    J --> K["SchedulerService — post agendado"]
+    K --> L["TelegramService — envio"]
+    L --> M["models/db.py — persistência"]
 ```
 
----
-
-## 📁 Estrutura de Arquivos
+## Estrutura de Arquivos
 
 | Arquivo | Função |
 |---------|--------|
-| [main.py](file:///c:/Users/11/OneDrive/Documentos/REPOSITORIOS/PROJETOS%20PESSOAIS/AUTOMAÇÃO/agente_google_trends/main.py) | **Core do agente** — toda a lógica de coleta, análise, download, geração de legenda e envio |
-| [models.py](file:///c:/Users/11/OneDrive/Documentos/REPOSITORIOS/PROJETOS%20PESSOAIS/AUTOMAÇÃO/agente_google_trends/models.py) | Modelos de banco de dados (SQLModel): `SentProduct`, `ProductPerformance`, `ScheduledPost` |
-| [dashboard.py](file:///c:/Users/11/OneDrive/Documentos/REPOSITORIOS/PROJETOS%20PESSOAIS/AUTOMAÇÃO/agente_google_trends/dashboard.py) | Dashboard web (FastAPI + Jinja2) para visualizar produtos e métricas |
-| [debug_telegram.py](file:///c:/Users/11/OneDrive/Documentos/REPOSITORIOS/PROJETOS%20PESSOAIS/AUTOMAÇÃO/agente_google_trends/debug_telegram.py) | Script de diagnóstico para validar bot do Telegram |
-| [Dockerfile](file:///c:/Users/11/OneDrive/Documentos/REPOSITORIOS/PROJETOS%20PESSOAIS/AUTOMAÇÃO/agente_google_trends/Dockerfile) | Container Docker (Python 3.12-slim + FFmpeg) |
+| `main.py` | Entrypoint: inicializa o agente e roda `MarketingAgent.start()` |
+| `core/agent.py` | Orquestrador `MarketingAgent`: ciclo principal, memória de produtos, agendamento e resolução de link |
+| `core/scheduler.py` | `SchedulerService`: publica posts pendentes e lê arquivos de legenda |
+| `services/search.py` | `SearchService`: tendências, vídeos e URL do produto via Serper |
+| `services/analysis.py` | `AnalysisService`: análise de mercado com resposta estruturada (`instructor`) |
+| `services/video.py` | `VideoService`: priorização, filtro e download de vídeos com `yt-dlp` |
+| `services/video_editor.py` | `VideoEditorService`: edição opcional (Whisper + LLM + FFmpeg) |
+| `services/caption.py` | `CaptionService`: geração de legendas e fallback |
+| `services/telegram.py` | `TelegramService`: envio de vídeo e mensagens |
+| `services/shopee.py` | `ShopeeService`: geração de link de afiliado pela API oficial |
+| `models/db.py` | Modelos SQLModel: `SentProduct`, `ProductPerformance`, `ScheduledPost` |
+| `models/schemas.py` | Schemas Pydantic usados pelo LLM e pelos serviços |
+| `models/__init__.py` | Re-exports do pacote `models` |
+| `config/settings.py` | Configuração centralizada carregada do `.env` |
+| `config/niches.py` | Lista de nichos sorteados a cada ciclo |
+| `dashboard/app.py` | API FastAPI do dashboard: `/`, `/health`, `/api/products` |
+| `debug_telegram.py` | Script de diagnóstico do bot do Telegram |
+| `test_setup.py` | Verificação manual de imports e integração dos serviços |
 | `requirements.txt` | Dependências do projeto |
-| `.env` | Variáveis de ambiente (chaves de API) |
+| `.env.example` | Modelo das variáveis de ambiente (sem valores reais) |
+| `Dockerfile` | Container Python 3.12-slim com FFmpeg |
+| `AGENTS.md` | Regras de segurança, afiliados, verificação e commits |
 
----
-
-## 🔧 Stack Tecnológica
+## Stack Tecnológica
 
 | Categoria | Tecnologia |
 |-----------|-----------|
-| **Linguagem** | Python 3.12 (async) |
-| **LLM** | GPT-4o-mini via OpenRouter |
-| **Respostas Estruturadas** | `instructor` (Pydantic + LLM) |
-| **Busca Web** | Serper API (Google Search) |
-| **Download de Vídeo** | `yt-dlp` + FFmpeg |
-| **Edição de Vídeo (desativado)** | `moviepy` + `whisper` + LangChain (RAG) |
-| **Banco de Dados** | SQLite + aiosqlite (async) |
+| **Linguagem** | Python async (3.12 no Docker) |
+| **LLM** | GPT-4o-mini via OpenRouter (configurável em `LLM_MODEL`) |
+| **Respostas estruturadas** | `instructor` + Pydantic |
+| **Busca web** | Serper API |
+| **Download de vídeo** | `yt-dlp` + FFmpeg |
+| **Edição de vídeo (desativada)** | Whisper (lazy) + LLM + FFmpeg via `subprocess` |
+| **Banco de dados** | SQLite + aiosqlite (async) |
 | **ORM** | SQLModel / SQLAlchemy |
 | **Afiliados** | Shopee Affiliate API |
 | **Notificações** | Telegram Bot API |
 | **Dashboard** | FastAPI + Jinja2 |
-| **Deploy** | Docker (preparado para Railway) |
+| **Deploy** | Docker |
 
----
+## Componentes Principais
 
-## 🧩 Componentes Principais
+### 1. Coleta de tendências (`services/search.py`)
+Busca no Google via Serper com filtro `site:shopee.com.br`, em português e localizado para o Brasil.
 
-### 1. Coleta de Tendências (`search_trends`)
-- Usa a **Serper API** para buscar no Google com filtro `site:shopee.com.br`
-- Busca em português, localizado para o Brasil
-- Retry automático (3 tentativas com backoff exponencial)
+### 2. Análise de mercado (`services/analysis.py`)
+Envia os resultados ao LLM com `instructor` e classifica cada oportunidade com `virality_score`; só produtos acima de `MIN_VIRALITY_SCORE` seguem no fluxo.
 
-### 2. Análise de Mercado (`analyze_market`)
-- Envia os snippets dos resultados para o **GPT-4o-mini**
-- Usa `instructor` para obter resposta estruturada (`MarketAnalysisResult`)
-- Classifica o mercado em: `Alta Demanda`, `Saturado`, `Emergente` ou `Estável`
-- Cada produto recebe um **virality_score** (0-100), só os ≥75 seguem
+### 3. Busca e download de vídeos (`services/video.py`)
+Busca vídeos via Serper, prioriza YouTube e Shopee, filtra conteúdos genéricos e baixa com `yt-dlp` (máximo 720p).
 
-### 3. Busca e Download de Vídeos (`search_product_videos`)
-- Busca vídeos via Serper Videos API com 4 variações de query
-- **Prioridade**: YouTube > Shopee > Outros
-- Filtra vídeos genéricos (guias, comparações, etc.)
-- Download via `yt-dlp` (resolução máxima 720p, formato MP4)
+### 4. Edição de vídeo (`services/video_editor.py`)
+Pipeline v2: transcrição com Whisper, identificação de momentos virais pelo LLM e corte/concatenação com FFmpeg. Desativada por padrão (`ENABLE_VIDEO_EDITING=false`); Whisper é carregado sob demanda.
 
-### 4. Edição de Vídeo com IA (`edit_video_with_ai`) — ⚠️ **DESATIVADO**
-> [!WARNING]
-> Este módulo está **comentado no código** (`main.py` linhas 555-556). Ele depende de imports que estão no topo do arquivo mas não são usados ativamente.
+### 5. Geração de legendas (`services/caption.py`)
+Legenda em português com emojis, CTA e hashtags, com template de fallback.
 
-- Transcreve áudio com **Whisper** (modelo `tiny`)
-- Vetoriza segmentos com **HuggingFace embeddings** + **ChromaDB**
-- Usa **MultiQueryRetriever** (LangChain) para encontrar trechos virais
-- Edita com **MoviePy** concatenando os trechos relevantes
+### 6. Link de afiliado (`services/shopee.py`)
+Geração do link pela API oficial da Shopee. O agente funciona sem `shopee_affiliate` instalado, mas nesse caso não gera links de afiliado.
 
-### 5. Geração de Legendas (`generate_caption`)
-- Gera legendas em português com emojis, CTA e hashtags
-- Tom configurável (padrão: "entusiasmado")
-- Limite de 200 caracteres
-- Fallback com template simples em caso de erro
+### 7. Agendamento e publicação (`core/scheduler.py`)
+Posts são salvos em `ScheduledPost` com delay padrão de 2 horas; o scheduler publica pendências em background.
 
-### 6. Link de Afiliado (`find_shopee_product_url`)
-- Busca URL do produto na Shopee via Google
-- Gera link encurtado de afiliado via **Shopee Affiliate API**
+### 8. Orquestração (`core/agent.py`)
+`MarketingAgent` monta os clientes compartilhados, instancia os serviços, controla concorrência de buscas e executa o ciclo completo.
 
-### 7. Agendamento de Posts (`schedule_post` / `process_scheduled_posts`)
-- Agenda posts com delay configurável (padrão: 2h)
-- Scheduler roda em background a cada 10 minutos
-- Status: `pending` → `published`
-
-### 8. Notificação via Telegram (`send_alert`)
-- Envia vídeo + legenda formatada em Markdown
-- Inclui: nome do produto, score, gancho, hashtags e link de compra
-
----
-
-## 🗄️ Modelos de Dados
+## Modelos de Dados
 
 ```mermaid
 erDiagram
@@ -144,68 +128,33 @@ erDiagram
     }
 ```
 
----
+## Configuração
 
-## 🎯 Nichos Cobertos (40 categorias)
+As variáveis estão listadas em `.env.example` e carregadas por `config/settings.py` via `pydantic-settings`. Nunca committar `.env`. O FFmpeg é detectado automaticamente no PATH ou via `imageio-ffmpeg`; `FFMPEG_PATH` permite informar um caminho explícito.
 
-O agente rotaciona entre nichos de **alto potencial** para 2026:
+## Dashboard
 
-| Área | Exemplos de Queries |
-|------|-------------------|
-| **Beleza** | skincare viral tiktok, makeup viral shopee, perfumes importados |
-| **Moda** | roupas casuais femininas, tênis conforto, jaquetas jeans |
-| **Casa** | decoração sala barata, organizadores cozinha, iluminação criativa |
-| **Fitness** | academia caseira, suplementos, roupas fitness, balança inteligente |
-| **Pet** | brinquedos cães, cama pet, acessórios gatos |
-| **Tech** | fones bluetooth, smartwatch, carregador portátil, caixa de som |
-| **Cozinha** | eletroportáteis, panelas, utensílios de bolo, processador |
-| **Infantil** | brinquedos educativos, jogos tabuleiro, videogame retro |
-| **Ferramentas** | ferramentas multiúso, kit jardinagem, furadeira |
-| **Automotivo** | acessórios carro, câmera ré, purificador ar veicular |
+- `/`: página HTML com métricas e tabelas de produtos e posts agendados.
+- `/health`: health check usado pelo Dockerfile.
+- `/api/products`: API JSON com produtos e desempenho.
 
----
+## Pontos de Atenção
 
-## 📊 Dashboard
+- Nunca publicar URL crua de produto nem URL com parâmetros de tracking de terceiros; links de afiliado devem vir da API oficial (`AGENTS.md`).
+- `_resolve_affiliate_link` em `core/agent.py` ainda pode retornar a URL de origem quando a API de afiliados não está disponível — revisar antes de publicar.
+- `openai-whisper` é opcional e só é necessário quando `ENABLE_VIDEO_EDITING=true`.
+- Os campos de métricas de `ProductPerformance` são registrados, mas não recebem atualização automática.
 
-- **Rota `/`**: Página HTML com cards de métricas (produtos enviados, cliques, comissão) + tabelas de produtos recentes e posts agendados
-- **Rota `/api/products`**: API JSON com lista de produtos e performance
-- Usa FastAPI com engine **síncrona** (separada do agente assíncrono)
+## Fluxo de Execução
 
----
-
-## ⚠️ Observações e Pontos de Atenção
-
-> [!IMPORTANT]
-> **Caminho hardcoded do FFmpeg** — O path `C:\Users\11\Downloads\ffmpeg-8.1-full_build\...` está hardcoded no `main.py` (linha 33). Isso vai quebrar em qualquer ambiente que não seja a sua máquina local. O Dockerfile já instala o FFmpeg corretamente, mas esse path fixo é um problema.
-
-> [!WARNING]
-> **Módulo de edição de vídeo desativado** — O sistema RAG com Whisper + LangChain + ChromaDB está implementado mas comentado. Os imports (`whisper`, `moviepy`, `langchain`, `HuggingFaceEmbeddings`, etc.) ainda são carregados, consumindo memória desnecessariamente.
-
-> [!NOTE]
-> **Dependências faltantes no `requirements.txt`** — Vários pacotes usados no código não estão listados:
-> - `shopee_affiliate` (import customizado?)
-> - `langchain-openai`, `langchain-community`, `langchain-text-splitters`
-> - `chromadb`
-> - `openai-whisper`
-> - `sentence-transformers` (para HuggingFaceEmbeddings)
-> - `fastapi`, `uvicorn`, `jinja2`
-
-> [!NOTE]
-> **Performance tracking incompleto** — Os campos `views`, `clicks`, `orders`, `commission_earned` e `items_sold` da tabela `ProductPerformance` são criados mas **nunca atualizados** pelo agente. Não há integração para puxar métricas reais.
-
----
-
-## 🔄 Fluxo de Execução
-
-1. **Inicializa** banco de dados e scheduler em background
-2. **Sorteia** 1 nicho aleatório dos 40 disponíveis
-3. **Busca** tendências no Google via Serper
-4. **Analisa** resultados com GPT-4o-mini (resposta estruturada)
-5. Para cada produto com score ≥ 75 (e que não foi enviado antes):
-   - Busca e baixa vídeo de review/unboxing
-   - Gera legenda criativa com IA
-   - Busca/gera link de afiliado Shopee
-   - Agenda post (+2h)
-   - Envia alerta via Telegram
-   - Salva no banco de dados
-6. **Dorme 6 horas** e repete o ciclo
+1. Inicializa banco, FFmpeg e scheduler em background.
+2. Sorteia um nicho de `config/niches.py`.
+3. Busca tendências com `SearchService`.
+4. Analisa resultados com `AnalysisService`.
+5. Para cada produto acima do limite de viralidade e ainda não enviado:
+   - baixa vídeo de review/unboxing;
+   - gera legenda com `CaptionService`;
+   - obtém link de afiliado com `ShopeeService`;
+   - agenda o post e envia ao Telegram;
+   - registra produto e desempenho no banco.
+6. Aguarda `CYCLE_INTERVAL_HOURS` e repete o ciclo.
