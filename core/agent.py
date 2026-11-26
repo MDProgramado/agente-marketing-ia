@@ -1,38 +1,51 @@
-"""Agente de Marketing — Orquestrador principal."""
+"""Agente de Marketing — Orquestrador principal.
+
+Fluxo atual:
+  1. Descobre produtos via API da Shopee (productOfferV2 por nicho).
+  2. Calcula score determinístico a partir de dados reais (vendas, nota,
+     desconto, comissão).
+  3. Verifica regra de promoção real (preço abaixo da mediana dos últimos
+     30 dias) e grava o preço em price_history a cada coleta.
+  4. Usa o LLM apenas para gerar a copy (legenda).
+  5. Gera link de afiliado pela API oficial; nunca posta URL crua.
+  6. Agenda o post e envia ao Telegram apenas quando não é ``--dry-run``.
+"""
+
+from __future__ import annotations
+
+import argparse
 import asyncio
+import glob
 import os
 import random
-import glob
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Set
+from typing import Optional, Set
 
 import httpx
 import instructor
 from loguru import logger
 from openai import AsyncOpenAI
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import SQLModel
+from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession
+from sqlmodel import SQLModel, select
 
 from config.settings import settings, engine, setup_ffmpeg
 from config.niches import NICHE_QUERIES
-from models.db import SentProduct, ProductPerformance, ScheduledPost
+from models.db import PriceHistory, ScheduledPost, SentProduct
 from models.schemas import ProductOpportunity
-from services.search import SearchService
-from services.analysis import AnalysisService
+from services.scoring import calculate_score, capture_price, get_recent_prices, is_real_promotion
+from services.shopee import ShopeeAPIError, ShopeeService
 from services.video import VideoService
-from services.video_editor import VideoEditorService
 from services.caption import CaptionService
 from services.telegram import TelegramService
-from services.shopee import ShopeeAPIError, ShopeeService
 from core.scheduler import SchedulerService
 
 
 class MarketingAgent:
     """Agente autônomo de marketing de afiliados para a Shopee.
 
-    Orquestra todos os serviços: busca, análise, vídeo, legenda,
-    afiliados, Telegram e agendamento.
+    Orquestra descoberta (Shopee API), score (determinístico), cópia (LLM),
+    link de afiliado (API oficial), agendamento e envio ao Telegram.
     """
 
     def __init__(self):
@@ -52,24 +65,17 @@ class MarketingAgent:
             mode=instructor.Mode.JSON,
         )
 
-        # --- Serviços ---
-        self.search = SearchService(self.http_client)
-        self.analysis = AnalysisService(self.reasoning_client, settings.llm_model)
-        self.video = VideoService(self.search)
-        self.video_editor = VideoEditorService(self.reasoning_client, settings.llm_model)
+        # --- Serviços (lança ShopeeAPIError se credenciais ausentes) ---
+        self.shopee = ShopeeService()
+        self.video = VideoService()
         self.caption = CaptionService(self.openai_client, settings.llm_model)
         self.telegram = TelegramService(self.http_client)
-        self.shopee = ShopeeService()
         self.scheduler = SchedulerService(self.telegram)
-
-        # --- Rate limiting ---
-        self.serper_semaphore = asyncio.Semaphore(settings.max_concurrent_serper)
 
     # --- Memória de produtos ---
     async def _check_memory(self, product_name: str) -> bool:
         """Verifica se o produto já foi enviado."""
-        from sqlmodel import select
-        async with AsyncSession(engine) as session:
+        async with SAAsyncSession(engine) as session:
             result = await session.execute(
                 select(SentProduct).where(SentProduct.product_name == product_name)
             )
@@ -80,38 +86,73 @@ class MarketingAgent:
 
     async def _save_memory(self, product: ProductOpportunity):
         """Registra produto como enviado."""
-        async with AsyncSession(engine) as session:
-            session.add(SentProduct(
-                product_name=product.product_name,
-                virality_score=product.virality_score,
-            ))
+        async with SAAsyncSession(engine) as session:
+            session.add(
+                SentProduct(product_name=product.product_name, score=product.score)
+            )
             await session.commit()
 
-    async def _save_performance(self, product_name: str, shopee_url: str):
-        """Registra produto para acompanhamento de métricas."""
-        async with AsyncSession(engine) as session:
-            session.add(ProductPerformance(
-                product_name=product_name,
-                source_url=shopee_url or "",
-                posted_at=datetime.now(timezone.utc),
-            ))
-            await session.commit()
-            logger.info(f"📊 Produto registrado para acompanhamento: {product_name}")
+    # --- Preço e promoção ---
+    async def _record_price(self, product: ProductOpportunity) -> None:
+        """Grava o preço atual no histórico (price_history)."""
+        if product.item_id and product.price is not None:
+            await capture_price(product.item_id, float(product.price))
 
+    async def _is_promotion(self, product: ProductOpportunity) -> bool:
+        """Verifica regra de queda real de preço."""
+        if not product.item_id or product.price is None:
+            return False
+        recent = await get_recent_prices(product.item_id)
+        return is_real_promotion(
+            product.item_id, float(product.price), recent
+        )
+
+    # --- Cópia (único uso do LLM) ---
+    async def _generate_copy(self, product: ProductOpportunity) -> str:
+        """Gera a legenda do post. Único uso do LLM no pipeline."""
+        return await self.caption.generate(product, tone="entusiasmado")
+
+    # --- Link de afiliado (API oficial, nunca URL crua) ---
+    async def _resolve_affiliate_link(self, product: ProductOpportunity) -> str:
+        """Gera link de afiliado encurtado pela API oficial da Shopee.
+
+        Retorna vazio se não houver offerLink ou se a API recusar gerar o
+        link. Nunca devolve URL crua de produto.
+        """
+        offer_link = product.source_url or product.offer_link if hasattr(product, "offer_link") else product.source_url
+        if not offer_link:
+            return ""
+
+        try:
+            affiliate_url = await self.shopee.generate_affiliate_link(offer_link)
+        except ShopeeAPIError as exc:
+            logger.error(
+                f"Falha ao gerar link de afiliado para {product.product_name}: {exc}"
+            )
+            return ""
+        return affiliate_url or ""
+
+    # --- Agendamento ---
     async def _schedule_post(
-        self, product_name: str, video_path: str,
-        caption_file: str, affiliate_link: str, hours_delay: int = 2,
+        self,
+        product_name: str,
+        video_path: str,
+        caption_file: str,
+        affiliate_link: str,
+        hours_delay: int = 2,
     ):
         """Agenda um post para publicação futura."""
         scheduled_time = datetime.now(timezone.utc) + timedelta(hours=hours_delay)
-        async with AsyncSession(engine) as session:
-            session.add(ScheduledPost(
-                product_name=product_name,
-                video_path=video_path,
-                caption_file=caption_file,
-                affiliate_link=affiliate_link or "",
-                scheduled_time=scheduled_time,
-            ))
+        async with SAAsyncSession(engine) as session:
+            session.add(
+                ScheduledPost(
+                    product_name=product_name,
+                    video_path=video_path,
+                    caption_file=caption_file,
+                    affiliate_link=affiliate_link or "",
+                    scheduled_time=scheduled_time,
+                )
+            )
             await session.commit()
         logger.info(f"📅 Post agendado para {scheduled_time} - {product_name}")
 
@@ -130,9 +171,8 @@ class MarketingAgent:
             except OSError:
                 pass
 
-        # Também limpa arquivos .txt e .url associados
-        for ext in ("*.txt", "*.url"):
-            for filepath in glob.glob(os.path.join(settings.video_output_dir, ext)):
+        for ext in ("*.txt", ".url"):
+            for filepath in glob.glob(os.path.join(settings.video_output_dir, f"*{ext}")):
                 try:
                     if now - os.path.getmtime(filepath) > max_age_secs:
                         os.remove(filepath)
@@ -143,130 +183,151 @@ class MarketingAgent:
         if removed > 0:
             logger.info(f"🧹 Limpeza: {removed} arquivos antigos removidos.")
 
-    # --- Resolução de link de afiliado ---
-    async def _resolve_affiliate_link(self, product: ProductOpportunity) -> str:
-        """Busca URL na Shopee e gera link de afiliado. Nunca devolve URL crua."""
-        shopee_url = await self.search.find_shopee_product_url(product.product_name)
-        if not shopee_url:
-            shopee_url = product.source_url
+    # --- Processamento de um único produto ---
+    async def _process_product(
+        self, product: ProductOpportunity, dry_run: bool = False
+    ) -> bool:
+        """Processa um único produto. Retorna True se deveria ser postado."""
+        if await self._check_memory(product.product_name):
+            return False
 
-        if not shopee_url:
-            return ""
+        if product.score < settings.min_score:
+            logger.info(
+                f"📉 [SKIP] Score {product.score} < {settings.min_score}: {product.product_name}"
+            )
+            return False
 
-        if self.shopee.is_available:
-            try:
-                affiliate_url = await self.shopee.generate_affiliate_link(shopee_url)
-            except ShopeeAPIError as exc:
-                logger.error(
-                    f"Falha ao gerar link de afiliado para {product.product_name}: {exc}"
-                )
-                return ""
-            if affiliate_url:
-                return affiliate_url
+        # Grava preço e avalia regra de promoção real
+        await self._record_price(product)
+        promo = await self._is_promotion(product)
+        promo_tag = "PROMOÇÃO" if promo else "preço normal"
+        logger.info(
+            f"💰 {product.product_name} — score {product.score} | preço R${product.price} | {promo_tag}"
+        )
 
-        return ""
+        # Link de afiliado obrigatório
+        affiliate_link = await self._resolve_affiliate_link(product)
+        if not affiliate_link:
+            logger.warning(
+                f"Produto '{product.product_name}' sem link de afiliado: não será postado"
+            )
+            return False
 
-    # --- Ciclo principal ---
-    async def run(self):
-        """Executa um ciclo completo: sorteia nicho → busca → analisa → processa."""
-        topic = random.choice(NICHE_QUERIES)
-        logger.info(f"🎲 Sorteio: {topic}")
-        downloaded_urls: Set[str] = set()
+        if dry_run:
+            logger.info(
+                f"[DRY-RUN] Postaria: {product.product_name} | score {product.score} | "
+                f"promoção={promo} | link={affiliate_link}"
+            )
+            return True
 
-        # 1. Busca e análise
-        data = await self.search.search_trends(topic)
-        analysis = await self.analysis.analyze_market(data)
-
-        if not analysis.top_opportunities:
-            logger.warning("Nenhuma oportunidade encontrada.")
-            return
-
-        # 2. Processa cada oportunidade
-        for item in analysis.top_opportunities:
-            try:
-                await self._process_product(item, downloaded_urls)
-            except Exception as e:
-                logger.error(f"Erro ao processar {item.product_name}: {e}")
-                continue
-
-    async def _process_product(self, item: ProductOpportunity, downloaded_urls: Set[str]):
-        """Processa um único produto: vídeo, legenda, link, agendamento."""
-        # Filtros
-        if await self._check_memory(item.product_name):
-            return
-        if item.virality_score < settings.min_virality_score:
-            return
-
-        # Download do vídeo
-        result = await self.video.search_and_download(item.product_name)
-        if not result:
-            return
-
-        video_path, video_url = result
-
-        # Deduplicação de URL
-        if video_url in downloaded_urls:
-            logger.warning(f"URL duplicada ignorada: {video_url}")
-            return
-        downloaded_urls.add(video_url)
-
-        logger.info(f"📹 Vídeo baixado: {video_path}")
+        # Vídeo (opcional: sem fonte configurada, segue sem vídeo)
+        video_result = await self.video.search_and_download(product.product_name)
+        video_path = video_result[0] if video_result else ""
 
         # Edição automática (se ativada)
-        edited_path = await self.video_editor.edit_video(video_path)
+        from services.video_editor import VideoEditorService
+
+        editor = VideoEditorService(self.reasoning_client, settings.llm_model)
+        edited_path = await editor.edit_video(video_path) if video_path else None
         final_video = edited_path or video_path
 
-        # Geração de legenda
-        caption = await self.caption.generate(item, tone="entusiasmado")
-        caption_file = final_video.replace(".mp4", ".txt")
-        with open(caption_file, "w", encoding="utf-8") as f:
-            f.write(caption)
+        # Cópia via LLM
+        caption = await self._generate_copy(product)
+        caption_file = (final_video or product.product_name).replace(".mp4", ".txt")
+        if caption_file.endswith(".txt"):
+            with open(caption_file, "w", encoding="utf-8") as f:
+                f.write(caption)
         logger.info(f"📝 Legenda salva em: {caption_file}")
 
-        # Link de afiliado (obrigatório: não posta sem link da API oficial)
-        shopee_url = await self._resolve_affiliate_link(item)
-        item.source_url = shopee_url
-
-        if not shopee_url:
-            logger.warning(
-                f"Produto '{item.product_name}' sem link de afiliado: não será postado"
-            )
-            return
-
-        url_file = final_video.replace(".mp4", ".url")
+        # Salva link em arquivo .url
+        url_file = caption_file.replace(".txt", ".url")
         with open(url_file, "w", encoding="utf-8") as f:
-            f.write(shopee_url)
+            f.write(affiliate_link)
         logger.info(f"🔗 Link salvo em: {url_file}")
 
         # Agendamento
         await self._schedule_post(
-            product_name=item.product_name,
+            product_name=product.product_name,
             video_path=final_video,
             caption_file=caption_file,
-            affiliate_link=shopee_url,
+            affiliate_link=affiliate_link,
             hours_delay=2,
         )
 
-        # Performance tracking
-        await self._save_performance(item.product_name, shopee_url)
-
         # Alerta imediato no Telegram
-        await self.telegram.send_video(item, final_video, custom_caption=caption)
+        await self.telegram.send_video(product, final_video, custom_caption=caption)
 
-        # Salvar na memória
-        await self._save_memory(item)
+        # Memória
+        await self._save_memory(product)
 
         await asyncio.sleep(5)
+        return True
+
+    # --- Ciclo principal ---
+    async def run(self, dry_run: bool = False):
+        """Executa um ciclo: descobre produtos (Shopee) → score → promove → posta."""
+        topic = random.choice(NICHE_QUERIES)
+        logger.info(f"🎲 Nicho: {topic}")
+
+        try:
+            products_raw = await self.shopee.search_products(topic)
+        except ShopeeAPIError as exc:
+            logger.error(f"Falha ao buscar produtos da Shopee: {exc}")
+            return
+
+        products: list[ProductOpportunity] = []
+        for raw in products_raw:
+            try:
+                product = ProductOpportunity(
+                    product_name=raw.get("productName", "Produto sem nome"),
+                    score=calculate_score(
+                        sales=raw.get("sales"),
+                        rating=raw.get("ratingStar"),
+                        discount=raw.get("discount"),
+                        commission=raw.get("commission"),
+                    ),
+                    source_url=raw.get("offerLink"),
+                    price=raw.get("price"),
+                    discount=raw.get("discount"),
+                    commission=raw.get("commission"),
+                    sales=raw.get("sales"),
+                    rating=raw.get("ratingStar"),
+                    image=raw.get("imageUrl"),
+                    shop_id=raw.get("shopId"),
+                    item_id=raw.get("itemId"),
+                )
+                products.append(product)
+            except Exception as exc:
+                logger.warning(f"Produto ignorado (dados inválidos): {exc}")
+                continue
+
+        logger.info(f"🔎 {len(products)} produtos encontrados no nicho '{topic}'")
+
+        posted = 0
+        for product in products:
+            try:
+                if await self._process_product(product, dry_run=dry_run):
+                    posted += 1
+            except Exception as exc:
+                logger.error(f"Erro ao processar {product.product_name}: {exc}")
+                continue
+
+        logger.info(f"✅ Ciclo concluído: {posted} produto(s) {'simulado(s)' if dry_run else 'postado(s)'}.")
 
     # --- Loop do agente ---
-    async def start(self):
+    async def start(self, dry_run: bool = False):
         """Inicia o agente com scheduler em background."""
-        # Setup
         setup_ffmpeg()
         async with engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
 
         logger.info("🚀 AGENTE DE MARKETING DE AFILIADOS — ATIVO")
+
+        if dry_run:
+            await self._cleanup_old_videos()
+            await self.run(dry_run=True)
+            logger.info("✅ Dry-run concluído.")
+            return
 
         # Scheduler em background
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
@@ -274,17 +335,13 @@ class MarketingAgent:
         try:
             while True:
                 try:
-                    # Limpeza periódica de vídeos antigos
                     await self._cleanup_old_videos()
-
-                    # Ciclo principal
-                    await self.run()
-
+                    await self.run(dry_run=dry_run)
                 except asyncio.CancelledError:
                     logger.info("Loop interrompido. Encerrando...")
                     raise
-                except Exception as e:
-                    logger.error(f"Erro no ciclo principal: {e}")
+                except Exception as exc:
+                    logger.error(f"Erro no ciclo principal: {exc}")
                     logger.info("Aguardando 1 minuto antes de tentar novamente...")
                     await asyncio.sleep(60)
                     continue
@@ -295,6 +352,22 @@ class MarketingAgent:
         except asyncio.CancelledError:
             logger.info("Agente encerrado pelo usuário.")
         finally:
-            scheduler_task.cancel()
+            if "scheduler_task" in locals():
+                scheduler_task.cancel()
             await self.http_client.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Agente de Marketing de Afiliados — Shopee")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Executa um ciclo simulado, imprimi o que postaria sem enviar nada.",
+    )
+    args = parser.parse_args()
+    asyncio.run(MarketingAgent().start(dry_run=args.dry_run))
+
+
+if __name__ == "__main__":
+    main()
