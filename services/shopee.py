@@ -36,7 +36,6 @@ API_URL = "https://open-api.affiliate.shopee.com.br/graphql"
 
 MAX_SUB_IDS = 5
 
-
 class ShopeeAPIError(RuntimeError):
     """Erro retornado pela Shopee Affiliate Open API."""
 
@@ -236,3 +235,34 @@ class ShopeeService:
         """
         limit = max(1, min(dias * 10, 100))
         return await self._execute(query, {"limit": limit})
+
+    async def search_products(
+        self, keyword: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Busca ofertas de produtos por keyword (nichos) via productOfferV2.
+
+        Retorna lista de dicionários com os campos da oferta, prontos para
+        calcular o score determinístico.
+        """
+        query = """
+        query ProductSearch($keyword: String!, $limit: Int!) {
+          productOfferV2(keyword: $keyword, limit: $limit) {
+            nodes {
+              itemId
+              shopId
+              productName
+              price
+              commission
+              sales
+              ratingStar
+              imageUrl
+              offerLink
+            }
+          }
+        }
+        """
+        data = await self._execute(
+            query, {"keyword": keyword, "limit": limit}
+        )
+        nodes = (data.get("productOfferV2") or {}).get("nodes") or []
+        return nodes if isinstance(nodes, list) else []
