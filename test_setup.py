@@ -28,17 +28,17 @@ async def run_all_checks():
         results["pass" if ok else "fail"] += 1
 
     # ================================================================
-    header("1. CONFLITO DE IMPORTS models.py vs models/")
+    header("1. IMPORTS DO PACOTE models")
     # ================================================================
-    # Testa se 'from models import X' funciona (shim de compatibilidade)
+    # Testa se 'from models import X' funciona (re-export do pacote)
     try:
         from models import SentProduct, ProductPerformance, ScheduledPost
-        track(check("Import via models.py (compat)", True,
+        track(check("Import via models (re-export)", True,
               f"SentProduct={SentProduct.__tablename__}"))
     except Exception as e:
-        track(check("Import via models.py (compat)", False, str(e)))
+        track(check("Import via models (re-export)", False, str(e)))
 
-    # Testa se 'from models.db import X' funciona (novo local)
+    # Testa se 'from models.db import X' funciona (local canonico)
     try:
         from models.db import SentProduct as SP2
         track(check("Import via models.db (novo)", True))
