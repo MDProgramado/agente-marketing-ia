@@ -1,0 +1,7 @@
+.venv/
+*.db
+videos/
+.env
+__pycache__/
+*.bak
+.git
