@@ -1,63 +1,238 @@
-"""Serviço de integração com Shopee Affiliate API."""
-from typing import Optional
+"""Cliente próprio da Shopee Affiliate Open API (GraphQL).
 
-from loguru import logger
+Remove a dependência do pacote opcional ``shopee_affiliate`` e assina as
+requisições diretamente com ``httpx``.
+
+Autenticação (formato confirmado na documentação oficial da Shopee Affiliate
+Open Platform, affiliateshopee.com.br/documentacao, e corroborado por
+integrações públicas independentes):
+
+    Authorization: SHA256 Credential={AppId}, Timestamp={Timestamp}, Signature={Signature}
+    Signature = SHA256(AppId + Timestamp + Payload + Secret)
+
+    * Timestamp: Unix time em segundos (não milissegundos)
+    * Payload: corpo JSON exato enviado ao endpoint GraphQL
+    * Endpoint Brasil: https://open-api.affiliate.shopee.com.br/graphql
+
+O repositório ``gregojoao/shopee-affiliate`` (SDK .NET, MIT) citado na tarefa
+não foi localizado (HTTP 404); o esquema de assinatura acima foi confirmado na
+documentação oficial e em clientes públicos equivalentes
+(bridgemekong/shopee-skill, bcat95/shopee-aff).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from typing import Any, Optional
+
+import httpx
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from config.settings import settings
 
-# Import opcional — agente funciona sem esse pacote
-try:
-    from shopee_affiliate import client as shopee_client_module
-    SHOPEE_AVAILABLE = True
-except ImportError:
-    SHOPEE_AVAILABLE = False
-    logger.warning(
-        "Pacote 'shopee_affiliate' não instalado. "
-        "Links de afiliado não serão gerados."
-    )
+API_URL = "https://open-api.affiliate.shopee.com.br/graphql"
+
+MAX_SUB_IDS = 5
+
+
+class ShopeeAPIError(RuntimeError):
+    """Erro retornado pela Shopee Affiliate Open API."""
+
+    def __init__(
+        self,
+        message: str,
+        code: str | int | None = None,
+        errors: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.errors = errors or []
+
+
+def _build_payload(query: str, variables: dict[str, Any] | None = None) -> str:
+    """Serializa o corpo GraphQL; essa string exata é o que se assina."""
+    body: dict[str, Any] = {"query": query}
+    if variables:
+        body["variables"] = variables
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sign(app_id: str, secret: str, timestamp: int, payload: str) -> str:
+    return hashlib.sha256(f"{app_id}{timestamp}{payload}{secret}".encode("utf-8")).hexdigest()
+
+
+def _auth_headers(app_id: str, secret: str, payload: str) -> dict[str, str]:
+    timestamp = int(time.time())
+    signature = _sign(app_id, secret, timestamp, payload)
+    return {
+        "Content-Type": "application/json",
+        "Authorization": (
+            f"SHA256 Credential={app_id}, "
+            f"Timestamp={timestamp}, "
+            f"Signature={signature}"
+        ),
+    }
+
+
+def _is_rate_limit(error: ShopeeAPIError) -> bool:
+    return error.code == 10030
 
 
 class ShopeeService:
-    """Gera links de afiliado via Shopee Affiliate API."""
+    """Gera links de afiliado e consulta ofertas da Shopee via Open API."""
 
-    def __init__(self):
-        self.client = None
-        if (
-            SHOPEE_AVAILABLE
-            and settings.shopee_api_app_id
-            and settings.shopee_api_secret
-        ):
-            try:
-                self.client = shopee_client_module.create_async_client(
-                    partner_id=settings.shopee_api_app_id,
-                    partner_key=settings.shopee_api_secret,
-                )
-                logger.info("✅ Cliente Shopee Affiliate configurado.")
-            except Exception as e:
-                logger.error(f"Falha ao criar cliente Shopee: {e}")
-        else:
-            logger.warning(
-                "Credenciais da Shopee não configuradas ou pacote não disponível. "
-                "Links de afiliado não serão gerados."
+    def __init__(
+        self,
+        app_id: str | None = None,
+        secret: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._app_id = app_id or settings.shopee_api_app_id
+        self._secret = secret or settings.shopee_api_secret
+        if not self._app_id or not self._secret:
+            raise ShopeeAPIError(
+                "SHOPEE_API_APP_ID e SHOPEE_API_SECRET são obrigatórios. "
+                "Configure-as no .env (veja .env.example) antes de iniciar o app.",
+                code="missing_credentials",
             )
+        self._http = http_client or httpx.AsyncClient(timeout=30.0)
+        self._owns_client = http_client is None
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._http.aclose()
+
+    async def __aenter__(self) -> "ShopeeService":
+        return self
+
+    async def __aexit__(self, *exc_info: Any) -> None:
+        await self.aclose()
 
     @property
     def is_available(self) -> bool:
-        """Retorna True se o cliente Shopee está configurado."""
-        return self.client is not None
+        """True quando credenciais estão configuradas (validadas no construtor)."""
+        return bool(self._app_id and self._secret)
+
+    @retry(
+        retry=retry_if_exception(_is_rate_limit),
+        wait=wait_exponential(multiplier=1, min=1, max=60),
+        stop=stop_after_attempt(5),
+        reraise=True,
+    )
+    async def _execute(
+        self, query: str, variables: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        payload = _build_payload(query, variables)
+        headers = _auth_headers(self._app_id, self._secret, payload)
+        response = await self._http.post(
+            API_URL, content=payload.encode("utf-8"), headers=headers
+        )
+        if response.status_code >= 400:
+            raise ShopeeAPIError(
+                f"HTTP {response.status_code}: {response.text[:500]}",
+                code=str(response.status_code),
+            )
+        data = response.json()
+        errors = data.get("errors")
+        if errors:
+            messages = []
+            codes = []
+            for error in errors:
+                if isinstance(error, dict):
+                    messages.append(str(error.get("message")))
+                    ext = error.get("extensions") or {}
+                    codes.append(ext.get("code"))
+                else:
+                    messages.append(str(error))
+            raise ShopeeAPIError(
+                "GraphQL error: " + "; ".join(messages),
+                code=codes[0] if codes else None,
+                errors=errors,
+            )
+        return data.get("data") or {}
+
+    async def generate_short_link(
+        self, url: str, sub_ids: Optional[list[str]] = None
+    ) -> str:
+        """Gera link curto de afiliado (mutation generateShortLink).
+
+        ``sub_ids`` aceita no máximo 5 identificadores de rastreamento.
+        Levanta ShopeeAPIError quando a API recusa gerar o link.
+        """
+        if not url or not url.startswith("https://shopee.com.br"):
+            raise ShopeeAPIError("URL inválida para Shopee Brasil", code="invalid_url")
+
+        ids = (sub_ids or [])[:MAX_SUB_IDS]
+        query = (
+            "mutation GenerateShortLink($input: GenerateShortLinkInput!) "
+            "{ generateShortLink(input: $input) { shortLink } }"
+        )
+        data = await self._execute(
+            query, {"input": {"originUrl": url, "subIds": ids}}
+        )
+        result = data.get("generateShortLink") if isinstance(data, dict) else None
+        short_link = result.get("shortLink") if isinstance(result, dict) else None
+        if not short_link:
+            raise ShopeeAPIError(
+                "Shopee recusou gerar o link curto; produto não será postado",
+                code="link_refused",
+            )
+        return str(short_link)
 
     async def generate_affiliate_link(self, shopee_url: str) -> Optional[str]:
-        """Gera link de afiliado encurtado. Retorna None se falhar."""
-        if not self.is_available:
-            return None
-
-        if not shopee_url or not shopee_url.startswith("https://shopee.com.br"):
-            return None
-
+        """Wrapper compatível com o agente: devolve None em vez de lançar."""
         try:
-            short_url = await self.client.generate_short_url(shopee_url)
-            logger.info(f"🔗 Link de afiliado gerado: {short_url}")
-            return short_url
-        except Exception as e:
-            logger.warning(f"Erro ao gerar link de afiliado: {e}")
+            return await self.generate_short_link(shopee_url)
+        except ShopeeAPIError as exc:
+            from loguru import logger
+
+            logger.warning(f"Não foi possível gerar link de afiliado: {exc}")
             return None
+
+    async def product_offer(self, shop_id: str, item_id: str) -> dict[str, Any]:
+        """Consulta oferta de produto via productOfferV2."""
+        query = """
+        query ProductOfferV2($shopId: String!, $itemId: String!) {
+          productOfferV2(shopId: $shopId, itemId: $itemId) {
+            nodes {
+              price
+              discount
+              commission
+              sales
+              rating
+              image
+              offerLink
+            }
+          }
+        }
+        """
+        data = await self._execute(query, {"shopId": shop_id, "itemId": item_id})
+        nodes = (data.get("productOfferV2") or {}).get("nodes") or []
+        if not nodes:
+            raise ShopeeAPIError(
+                "Shopee não retornou oferta para o produto", code="offer_not_found"
+            )
+        return nodes[0]
+
+    async def conversion_report(self, dias: int) -> dict[str, Any]:
+        """Relatório de conversão (validatedReport) dos últimos ``dias``."""
+        query = """
+        query ConversionReport($limit: Int!) {
+          validatedReport(limit: $limit) {
+            nodes {
+              conversionId
+              netCommission
+              totalCommission
+              orders {
+                orderId
+                items { itemName itemTotalCommission refundAmount }
+              }
+            }
+            pageInfo { hasNextPage scrollId }
+          }
+        }
+        """
+        limit = max(1, min(dias * 10, 100))
+        return await self._execute(query, {"limit": limit})

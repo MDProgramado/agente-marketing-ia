@@ -24,7 +24,7 @@ from services.video import VideoService
 from services.video_editor import VideoEditorService
 from services.caption import CaptionService
 from services.telegram import TelegramService
-from services.shopee import ShopeeService
+from services.shopee import ShopeeAPIError, ShopeeService
 from core.scheduler import SchedulerService
 
 
@@ -145,17 +145,26 @@ class MarketingAgent:
 
     # --- Resolução de link de afiliado ---
     async def _resolve_affiliate_link(self, product: ProductOpportunity) -> str:
-        """Busca URL na Shopee e gera link de afiliado."""
+        """Busca URL na Shopee e gera link de afiliado. Nunca devolve URL crua."""
         shopee_url = await self.search.find_shopee_product_url(product.product_name)
         if not shopee_url:
             shopee_url = product.source_url
 
-        if shopee_url and self.shopee.is_available:
-            affiliate_url = await self.shopee.generate_affiliate_link(shopee_url)
+        if not shopee_url:
+            return ""
+
+        if self.shopee.is_available:
+            try:
+                affiliate_url = await self.shopee.generate_affiliate_link(shopee_url)
+            except ShopeeAPIError as exc:
+                logger.error(
+                    f"Falha ao gerar link de afiliado para {product.product_name}: {exc}"
+                )
+                return ""
             if affiliate_url:
                 return affiliate_url
 
-        return shopee_url or ""
+        return ""
 
     # --- Ciclo principal ---
     async def run(self):
@@ -214,15 +223,20 @@ class MarketingAgent:
             f.write(caption)
         logger.info(f"📝 Legenda salva em: {caption_file}")
 
-        # Link de afiliado
+        # Link de afiliado (obrigatório: não posta sem link da API oficial)
         shopee_url = await self._resolve_affiliate_link(item)
         item.source_url = shopee_url
 
-        if shopee_url:
-            url_file = final_video.replace(".mp4", ".url")
-            with open(url_file, "w", encoding="utf-8") as f:
-                f.write(shopee_url)
-            logger.info(f"🔗 Link salvo em: {url_file}")
+        if not shopee_url:
+            logger.warning(
+                f"Produto '{item.product_name}' sem link de afiliado: não será postado"
+            )
+            return
+
+        url_file = final_video.replace(".mp4", ".url")
+        with open(url_file, "w", encoding="utf-8") as f:
+            f.write(shopee_url)
+        logger.info(f"🔗 Link salvo em: {url_file}")
 
         # Agendamento
         await self._schedule_post(
