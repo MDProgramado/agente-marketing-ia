@@ -52,7 +52,12 @@ async def main() -> int:
         for chat_id, desc in chats.items() or [("", "(nenhum; publique algo no canal e rode de novo)")]:
             print(f"  {chat_id}  {desc}")
 
-        channels = json.loads(os.environ.get("TELEGRAM_CHANNELS") or "{}")
+        raw = os.environ.get("TELEGRAM_CHANNELS") or "{}"
+        try:
+            channels = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            print(f"\nTELEGRAM_CHANNELS inválido no .env ({exc.msg}); corrija com os ids acima.")
+            return 0
         print(f"\nTELEGRAM_CHANNELS configurado: {channels or '(vazio)'}")
         if args.test:
             for niche, chat_id in channels.items():
