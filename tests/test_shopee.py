@@ -228,29 +228,26 @@ def test_link_recusado_sem_short_link():
     assert excinfo.value.code == "link_refused"
 
 
-def test_conversion_report_sucesso():
-    corpo = {
-        "data": {
-            "validatedReport": {
-                "nodes": [],
-                "pageInfo": {"hasNextPage": False, "scrollId": None},
-            }
-        }
-    }
-    chamada = {"n": 0}
+def test_conversion_report_pagina_por_scroll_id():
+    paginas = [
+        {"nodes": [{"conversionId": "c1"}], "pageInfo": {"hasNextPage": True, "scrollId": "s1"}},
+        {"nodes": [{"conversionId": "c2"}], "pageInfo": {"hasNextPage": False, "scrollId": None}},
+    ]
+    vistos = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        chamada["n"] += 1
         payload = json.loads(request.content.decode("utf-8"))
-        assert "validatedReport" in payload["query"]
-        assert payload["variables"]["limit"] > 0
-        return _json_response(200, corpo)
+        assert "conversionReport" in payload["query"]
+        v = payload["variables"]
+        assert v["end"] - v["start"] == 7 * 86400
+        vistos.append(v.get("scrollId"))
+        return _json_response(200, {"data": {"conversionReport": paginas[len(vistos) - 1]}})
 
     service = _make_service(handler)
     try:
-        relatorio = asyncio.run(service.conversion_report(7))
+        nodes = asyncio.run(service.conversion_report(7))
     finally:
         asyncio.run(_aclose(service))
 
-    assert chamada["n"] == 1
-    assert "validatedReport" in relatorio
+    assert [n["conversionId"] for n in nodes] == ["c1", "c2"]
+    assert vistos == [None, "s1"]

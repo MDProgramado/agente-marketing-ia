@@ -69,8 +69,91 @@ def _m001_scheduled_posts_foto(conn: Connection) -> None:
     conn.execute(text("CREATE INDEX ix_scheduled_posts_item_id ON scheduled_posts (item_id)"))
 
 
+def _add_missing_columns(conn: Connection, table: str, columns: dict[str, str]) -> None:
+    existing = _columns(conn, table)
+    if not existing:
+        return
+    for name, ddl in columns.items():
+        if name not in existing:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
+def _m002_consolida_e_atribuicao(conn: Connection) -> None:
+    """Consolida sentproduct + sent_product e adiciona campos de atribuição.
+
+    * ``sentproduct`` e ``sent_product`` (mesmas colunas) viram uma só
+      ``sent_product``; linhas idênticas (nome + score + data) aparecem uma vez.
+      ``virality_score`` vira ``score``; ``item_id`` (dedup novo) fica nulo
+      nas linhas legadas, que só tinham o nome.
+    * ``scheduled_posts`` e ``product_performance`` ganham nicho, canal,
+      sub_ids, preço etc. (colunas novas são nulas nas linhas antigas).
+    """
+    old_a = _columns(conn, "sentproduct")
+    old_b = _columns(conn, "sent_product")
+    if old_a or "virality_score" in old_b:
+        sources = []
+        if old_a:
+            sources.append("SELECT product_name, virality_score, sent_at FROM sentproduct")
+        if old_b:
+            sources.append("SELECT product_name, virality_score, sent_at FROM sent_product")
+        conn.execute(text("""
+            CREATE TABLE sent_product_new (
+                id INTEGER NOT NULL PRIMARY KEY,
+                item_id VARCHAR,
+                product_name VARCHAR NOT NULL,
+                score INTEGER NOT NULL DEFAULT 0,
+                niche VARCHAR,
+                sent_at DATETIME NOT NULL
+            )
+        """))
+        conn.execute(text(
+            "INSERT INTO sent_product_new (product_name, score, sent_at) "
+            "SELECT product_name, virality_score, sent_at FROM ("
+            + " UNION ".join(sources)
+            + ") ORDER BY sent_at"
+        ))
+        if old_a:
+            conn.execute(text("DROP TABLE sentproduct"))
+        if old_b:
+            conn.execute(text("DROP TABLE sent_product"))
+        conn.execute(text("ALTER TABLE sent_product_new RENAME TO sent_product"))
+        conn.execute(text("CREATE UNIQUE INDEX ix_sent_product_item_id ON sent_product (item_id)"))
+        conn.execute(text("CREATE INDEX ix_sent_product_product_name ON sent_product (product_name)"))
+
+    _add_missing_columns(conn, "scheduled_posts", {
+        "shop_id": "VARCHAR",
+        "niche": "VARCHAR",
+        "channel_id": "VARCHAR",
+        "sub_ids": "VARCHAR",
+        "price": "FLOAT",
+        "sending_at": "DATETIME",
+        "telegram_message_id": "INTEGER",
+    })
+    if _columns(conn, "scheduled_posts"):
+        for col in ("niche", "channel_id", "status"):
+            conn.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_scheduled_posts_{col} ON scheduled_posts ({col})"
+            ))
+
+    _add_missing_columns(conn, "product_performance", {
+        "post_id": "INTEGER",
+        "niche": "VARCHAR",
+        "channel_id": "VARCHAR",
+    })
+    if _columns(conn, "product_performance"):
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_product_performance_post_id"
+            " ON product_performance (post_id)"
+        ))
+        for col in ("niche", "channel_id", "product_name"):
+            conn.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_product_performance_{col} ON product_performance ({col})"
+            ))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
+    (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
 ]
 
 

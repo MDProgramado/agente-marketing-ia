@@ -34,4 +34,5 @@ class ProductOpportunity(BaseModel):
     image: Optional[str] = Field(None, description="URL da imagem do produto.")
     shop_id: Optional[str] = Field(None, description="ID da loja na Shopee.")
     item_id: Optional[str] = Field(None, description="ID do item na Shopee.")
+    niche: Optional[str] = Field(None, description="Chave do nicho (config/niches.py).")
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,8 +10,8 @@ from sqlmodel import select
 
 import core.agent as agent_mod
 from core.agent import MarketingAgent
-from models.db import PriceHistory, ScheduledPost
-from services.shopee import ShopeeService
+from models.db import PriceHistory, ScheduledPost, SentProduct
+from services.shopee import ShopeeAPIError, ShopeeService
 
 NODE = {
     "itemId": 1001,
@@ -56,9 +57,10 @@ def _make_agent(nodes, links=None):
 
     async def fake_link(url, sub_ids=None):
         calls["links"].append(url)
+        calls.setdefault("sub_ids", []).append(sub_ids)
         return "https://s.shopee.com.br/curto1"
 
-    shopee.generate_affiliate_link = fake_link
+    shopee.generate_short_link = fake_link
 
     agent = MarketingAgent.__new__(MarketingAgent)
     agent.http_client = http
@@ -84,7 +86,7 @@ def test_dry_run_imprime_e_nao_grava(fresh_db):
 
 
 def test_ciclo_real_agenda_sem_enviar_e_sem_duplicar(fresh_db):
-    agent, _ = _make_agent([NODE])
+    agent, calls = _make_agent([NODE])
     assert asyncio.run(agent.run()) == 1
     posts = asyncio.run(_all(ScheduledPost))
     assert len(posts) == 1
@@ -97,9 +99,18 @@ def test_ciclo_real_agenda_sem_enviar_e_sem_duplicar(fresh_db):
     assert "golpe.com" not in post.caption
     assert agent.telegram.sent == []  # quem envia é o scheduler
     assert len(asyncio.run(_all(PriceHistory))) == 1
+    # Atribuição: nicho, canal, preço e sub_ids com o id do post.
+    assert post.niche in agent_mod.NICHES
+    assert post.channel_id == "-100test"
+    assert post.price == 49.9
+    assert json.loads(post.sub_ids) == ["tg", post.niche, f"p{post.id}"]
+    assert calls["sub_ids"] == [["tg", post.niche, f"p{post.id}"]]
+    sent = asyncio.run(_all(SentProduct))
+    assert [(s.item_id, s.niche) for s in sent] == [("1001", post.niche)]
 
-    # Segundo ciclo com o mesmo produto: não agenda de novo.
-    assert asyncio.run(agent.run()) == 0
+    # Segundo ciclo com o mesmo item (mesmo com outro nome): não agenda de novo.
+    agent2, _ = _make_agent([{**NODE, "productName": "Nome diferente"}])
+    assert asyncio.run(agent2.run()) == 0
     assert len(asyncio.run(_all(ScheduledPost))) == 1
 
 
@@ -115,11 +126,13 @@ def test_link_recusado_nao_e_postado(fresh_db):
     agent, _ = _make_agent([NODE])
 
     async def refused(url, sub_ids=None):
-        return None
+        raise ShopeeAPIError("recusado", code="link_refused")
 
-    agent.shopee.generate_affiliate_link = refused
+    agent.shopee.generate_short_link = refused
     assert asyncio.run(agent.run()) == 0
-    assert asyncio.run(_all(ScheduledPost)) == []
+    posts = asyncio.run(_all(ScheduledPost))
+    assert [p.status for p in posts] == ["link_refused"]
+    assert asyncio.run(_all(SentProduct)) == []  # pode tentar de novo no próximo ciclo
 
 
 def test_score_baixo_e_sem_imagem_sao_ignorados(fresh_db):
