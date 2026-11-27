@@ -12,6 +12,7 @@ Fluxo:
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from datetime import datetime, timezone
 
@@ -21,8 +22,9 @@ from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from config.niches import NICHE_QUERIES
+from config.niches import NICHES
 from config.settings import engine, settings
+from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
 from models.db import ScheduledPost, SentProduct
 from models.migrations import run_migrations
@@ -47,16 +49,17 @@ class MarketingAgent:
         self.caption = CaptionService(openai_client, settings.llm_model)
         self.telegram = TelegramService(self.http_client)
         self.scheduler = SchedulerService(self.telegram)
+        self.metrics = MetricsJob(self.shopee)
 
-    # --- Memória de produtos ---
+    # --- Memória de produtos (dedup por item_id da Shopee) ---
     async def _check_memory(self, product: ProductOpportunity) -> bool:
-        """True se o produto já foi agendado/enviado."""
+        """True se o item já foi agendado/enviado."""
         async with AsyncSession(engine) as session:
             result = await session.execute(
-                select(SentProduct).where(SentProduct.product_name == product.product_name)
+                select(SentProduct.id).where(SentProduct.item_id == product.item_id)
             )
-            if result.scalars().first():
-                logger.info(f"🚫 [SKIP] Já enviado: {product.product_name}")
+            if result.first():
+                logger.info(f"🚫 [SKIP] Já enviado: {product.product_name} ({product.item_id})")
                 return True
             return False
 
@@ -71,40 +74,80 @@ class MarketingAgent:
         if product.item_id and product.price is not None:
             await capture_price(product.item_id, float(product.price))
 
+    # --- Canal ---
+    def _channel_for(self, niche: str | None) -> str | None:
+        return settings.telegram_chat_id or None
+
+    @staticmethod
+    def _sub_ids(niche: str | None, post_id: int | str) -> list[str]:
+        """sub_ids do link: canal, nicho e post (o post_id fecha a atribuição)."""
+        return ["tg", niche or "geral", f"p{post_id}"]
+
     # --- Link de afiliado (API oficial, nunca URL crua) ---
-    async def _resolve_affiliate_link(self, product: ProductOpportunity) -> str:
+    async def _resolve_affiliate_link(self, product: ProductOpportunity, sub_ids: list[str]) -> str:
         """Link curto gerado pela API oficial a partir do productLink, ou ''."""
         if not product.product_link:
             return ""
         try:
-            return await self.shopee.generate_affiliate_link(product.product_link) or ""
+            return await self.shopee.generate_short_link(product.product_link, sub_ids) or ""
         except ShopeeAPIError as exc:
-            logger.error(f"Falha ao gerar link de afiliado para {product.product_name}: {exc}")
+            logger.error(f"Shopee recusou o link de {product.product_name}: {exc}")
             return ""
 
     # --- Agendamento ---
-    async def _schedule_post(
-        self, product: ProductOpportunity, caption: str, affiliate_link: str
-    ) -> None:
-        """Grava o post (pendente) e marca o produto como enviado na mesma transação."""
+    async def _create_draft(self, product: ProductOpportunity, channel_id: str) -> int:
+        """Cria o post em ``draft`` para obter o id usado no sub_id."""
         async with AsyncSession(engine) as session:
-            session.add(
-                ScheduledPost(
-                    product_name=product.product_name,
-                    item_id=product.item_id,
-                    image_url=product.image or "",
-                    caption=caption,
-                    affiliate_link=affiliate_link,
-                    scheduled_time=datetime.now(timezone.utc),
-                )
+            post = ScheduledPost(
+                product_name=product.product_name,
+                item_id=product.item_id,
+                shop_id=product.shop_id,
+                niche=product.niche,
+                channel_id=channel_id,
+                price=product.price,
+                image_url=product.image or "",
+                scheduled_time=datetime.now(timezone.utc),
+                status="draft",
             )
-            session.add(SentProduct(product_name=product.product_name, virality_score=product.score))
+            session.add(post)
             await session.commit()
-        logger.info(f"📅 Post agendado: {product.product_name}")
+            await session.refresh(post)
+            return int(post.id)
+
+    async def _finish_post(
+        self,
+        post_id: int,
+        product: ProductOpportunity,
+        *,
+        status: str,
+        sub_ids: list[str],
+        caption: str = "",
+        affiliate_link: str = "",
+    ) -> None:
+        """Fecha o draft: ``pending`` (+ registro de dedup) ou ``link_refused``."""
+        async with AsyncSession(engine) as session:
+            post = await session.get(ScheduledPost, post_id)
+            post.status = status
+            post.sub_ids = json.dumps(sub_ids)
+            post.caption = caption
+            post.affiliate_link = affiliate_link
+            post.scheduled_time = datetime.now(timezone.utc)
+            if status == "pending":
+                session.add(SentProduct(
+                    item_id=product.item_id,
+                    product_name=product.product_name,
+                    score=product.score,
+                    niche=product.niche,
+                ))
+            await session.commit()
 
     # --- Processamento de um único produto ---
     async def _process_product(self, product: ProductOpportunity, dry_run: bool = False) -> bool:
         """Processa um produto. Retorna True se ele foi (ou seria) agendado."""
+        if not product.item_id:
+            logger.info(f"[SKIP] Sem itemId: {product.product_name}")
+            return False
+
         if await self._check_memory(product):
             return False
 
@@ -116,32 +159,51 @@ class MarketingAgent:
             logger.info(f"🖼️ [SKIP] Sem imagem: {product.product_name}")
             return False
 
+        if not product.product_link:
+            logger.info(f"[SKIP] Sem productLink para gerar link de afiliado: {product.product_name}")
+            return False
+
+        channel_id = self._channel_for(product.niche)
+        if not channel_id:
+            logger.info(f"[SKIP] Nicho '{product.niche}' sem canal configurado")
+            return False
+
         # Promoção avaliada com o histórico ANTERIOR; só depois grava o preço atual.
         promo = await self._is_promotion(product)
-        if not dry_run:
-            await self._record_price(product)
 
-        affiliate_link = await self._resolve_affiliate_link(product)
-        if not affiliate_link:
+        if dry_run:
+            sub_ids = self._sub_ids(product.niche, "dryrun")
+            link = await self._resolve_affiliate_link(product, sub_ids)
+            if not link:
+                return False
+            caption = build_post_caption(product, await self.caption.generate(product), link, promo)
+            logger.info(
+                f"[DRY-RUN] Postaria em {channel_id} (nicho {product.niche}): {product.product_name} | "
+                f"score {product.score} | promoção={promo} | sub_ids={sub_ids}\n{caption}"
+            )
+            return True
+
+        await self._record_price(product)
+        post_id = await self._create_draft(product, channel_id)
+        sub_ids = self._sub_ids(product.niche, post_id)
+        link = await self._resolve_affiliate_link(product, sub_ids)
+        if not link:
+            await self._finish_post(post_id, product, status="link_refused", sub_ids=sub_ids)
             logger.warning(f"Produto '{product.product_name}' sem link de afiliado: não será postado")
             return False
 
         copy = await self.caption.generate(product, tone="entusiasmado")
-        caption = build_post_caption(product, copy, affiliate_link, promo)
-
-        if dry_run:
-            logger.info(
-                f"[DRY-RUN] Postaria: {product.product_name} | score {product.score} | "
-                f"promoção={promo} | imagem={product.image}\n{caption}"
-            )
-            return True
-
-        await self._schedule_post(product, caption, affiliate_link)
+        caption = build_post_caption(product, copy, link, promo)
+        await self._finish_post(
+            post_id, product, status="pending", sub_ids=sub_ids, caption=caption, affiliate_link=link
+        )
+        logger.info(f"📅 Post {post_id} agendado: {product.product_name} → {channel_id}")
         return True
 
     @staticmethod
-    def _to_opportunity(raw: dict) -> ProductOpportunity:
+    def _to_opportunity(raw: dict, niche: str | None = None) -> ProductOpportunity:
         return ProductOpportunity(
+            niche=niche,
             product_name=raw.get("productName") or "Produto sem nome",
             score=calculate_score(
                 sales=raw.get("sales"),
@@ -164,8 +226,9 @@ class MarketingAgent:
     # --- Ciclo principal ---
     async def run(self, dry_run: bool = False) -> int:
         """Um ciclo: descobre → score → promoção → link → copy → agenda."""
-        topic = random.choice(NICHE_QUERIES)
-        logger.info(f"🎲 Nicho: {topic}")
+        niche = random.choice(list(NICHES))
+        topic = random.choice(NICHES[niche])
+        logger.info(f"🎲 Nicho: {niche} | keyword: {topic}")
 
         try:
             products_raw = await self.shopee.search_products(topic)
@@ -176,7 +239,7 @@ class MarketingAgent:
         products: list[ProductOpportunity] = []
         for raw in products_raw:
             try:
-                products.append(self._to_opportunity(raw))
+                products.append(self._to_opportunity(raw, niche))
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Produto ignorado (dados inválidos): {exc}")
 
@@ -211,6 +274,7 @@ class MarketingAgent:
             return
 
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
+        metrics_task = asyncio.create_task(self.metrics.run_loop())
         try:
             while True:
                 try:
@@ -227,6 +291,7 @@ class MarketingAgent:
             logger.info("Agente encerrado pelo usuário.")
         finally:
             scheduler_task.cancel()
+            metrics_task.cancel()
             await self.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
 

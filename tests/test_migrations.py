@@ -93,3 +93,50 @@ def test_banco_novo_recebe_schema_final(tmp_path):
     with engine.connect() as conn:
         tables = set(inspect(conn).get_table_names())
         assert {"scheduled_posts", "sent_product", "price_history", "product_performance"} <= tables
+
+
+def test_migracao_002_consolida_sent_product(tmp_path):
+    engine = make_legacy_db(tmp_path / "legado.db")
+    with engine.begin() as conn:
+        run_migrations(conn)
+    with engine.connect() as conn:
+        assert not inspect(conn).has_table("sentproduct")
+        assert {"item_id", "score", "niche"} <= _cols(conn, "sent_product")
+        rows = conn.execute(text("SELECT product_name, score, item_id FROM sent_product ORDER BY product_name")).all()
+        # 2 (sentproduct) + 3 (sent_product) - 1 linha idêntica ("Fone A") = 4
+        assert rows == [("Cabo D", 60, None), ("Fone A", 80, None), ("Mouse B", 70, None), ("Teclado C", 90, None)]
+        assert {"niche", "channel_id", "sub_ids", "price", "telegram_message_id", "sending_at"} <= _cols(
+            conn, "scheduled_posts"
+        )
+        assert {"post_id", "niche", "channel_id"} <= _cols(conn, "product_performance")
+        perf = conn.execute(text("SELECT product_name, clicks, orders, commission_earned FROM product_performance")).all()
+        assert perf == [("Fone A", 3, 1, 2.5)]
+        assert inspect(conn).has_table("affiliate_conversion")
+
+
+def test_schema_migrado_igual_ao_schema_novo(tmp_path):
+    legado = make_legacy_db(tmp_path / "legado.db")
+    novo = create_engine(f"sqlite:///{(tmp_path / 'novo.db').as_posix()}")
+    for eng in (legado, novo):
+        with eng.begin() as conn:
+            run_migrations(conn)
+    with legado.connect() as a, novo.connect() as b:
+        for table in ("sent_product", "scheduled_posts", "product_performance", "price_history"):
+            assert _cols(a, table) == _cols(b, table), table
+
+
+def test_dedup_por_item_id_no_banco_migrado(tmp_path):
+    engine = make_legacy_db(tmp_path / "legado.db")
+    with engine.begin() as conn:
+        run_migrations(conn)
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO sent_product (item_id, product_name, score, sent_at) VALUES ('9', 'X', 1, :t)"),
+                     {"t": T0})
+    with pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO sent_product (item_id, product_name, score, sent_at) VALUES ('9', 'Y', 1, :t)"
+            ), {"t": T0})

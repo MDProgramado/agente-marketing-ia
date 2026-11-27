@@ -252,16 +252,6 @@ class ShopeeService:
             )
         return str(short_link)
 
-    async def generate_affiliate_link(self, shopee_url: str) -> Optional[str]:
-        """Wrapper compatível com o agente: devolve None em vez de lançar."""
-        try:
-            return await self.generate_short_link(shopee_url)
-        except ShopeeAPIError as exc:
-            from loguru import logger
-
-            logger.warning(f"Não foi possível gerar link de afiliado: {exc}")
-            return None
-
     async def product_offer(self, shop_id: str, item_id: str) -> dict[str, Any]:
         """Consulta oferta de produto via productOfferV2."""
         query = (
@@ -280,26 +270,51 @@ class ShopeeService:
             )
         return normalize_offer(nodes[0])
 
-    async def conversion_report(self, dias: int) -> dict[str, Any]:
-        """Relatório de conversão (validatedReport) dos últimos ``dias``."""
+    async def conversion_report(
+        self, dias: int, *, limit: int = 500, max_pages: int = 50
+    ) -> list[dict[str, Any]]:
+        """Conversões dos últimos ``dias`` (conversionReport), todas as páginas.
+
+        Cada nó traz ``utmContent`` com os sub_ids do link (ex.: ``tg-pet-p42``),
+        usado por core/metrics.py para atribuir pedidos e comissão a um post.
+        A paginação segue ``pageInfo.scrollId`` enquanto ``hasNextPage``.
+        """
+        now = int(time.time())
+        start = now - max(1, dias) * 86400
         query = """
-        query ConversionReport($limit: Int!) {
-          validatedReport(limit: $limit) {
+        query ConversionReport($start: Int64, $end: Int64, $limit: Int, $scrollId: String) {
+          conversionReport(purchaseTimeStart: $start, purchaseTimeEnd: $end,
+                           limit: $limit, scrollId: $scrollId) {
             nodes {
               conversionId
+              purchaseTime
+              utmContent
               netCommission
               totalCommission
               orders {
                 orderId
-                items { itemName itemTotalCommission refundAmount }
+                orderStatus
+                items { itemId itemName qty itemTotalCommission }
               }
             }
             pageInfo { hasNextPage scrollId }
           }
         }
         """
-        limit = max(1, min(dias * 10, 100))
-        return await self._execute(query, {"limit": limit})
+        nodes: list[dict[str, Any]] = []
+        scroll_id: Optional[str] = None
+        for _ in range(max_pages):
+            variables: dict[str, Any] = {"start": start, "end": now, "limit": limit}
+            if scroll_id:
+                variables["scrollId"] = scroll_id
+            data = await self._execute(query, variables)
+            report = data.get("conversionReport") or {}
+            nodes.extend(n for n in report.get("nodes") or [] if isinstance(n, dict))
+            page = report.get("pageInfo") or {}
+            scroll_id = page.get("scrollId")
+            if not page.get("hasNextPage") or not scroll_id:
+                break
+        return nodes
 
     async def search_products(
         self, keyword: str, limit: int = 20
