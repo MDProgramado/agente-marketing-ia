@@ -1,6 +1,6 @@
 """Schemas Pydantic para dados intermediários do agente."""
 
-from typing import List, Optional
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -35,18 +35,3 @@ class ProductOpportunity(BaseModel):
     shop_id: Optional[str] = Field(None, description="ID da loja na Shopee.")
     item_id: Optional[str] = Field(None, description="ID do item na Shopee.")
 
-
-class ViralMoment(BaseModel):
-    """Momento viral identificado na transcrição do vídeo."""
-
-    start: float = Field(..., description="Tempo de início em segundos.")
-    end: float = Field(..., description="Tempo de fim em segundos.")
-    reason: str = Field(..., description="Justificativa para o corte.")
-
-
-class ViralMomentsResult(BaseModel):
-    """Lista de momentos virais para edição de vídeo."""
-
-    moments: List[ViralMoment] = Field(
-        ..., description="Lista de intervalos virais, ordenados por impacto."
-    )

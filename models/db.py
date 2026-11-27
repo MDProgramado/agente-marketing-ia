@@ -30,16 +30,19 @@ class ProductPerformance(SQLModel, table=True):
 
 
 class ScheduledPost(SQLModel, table=True):
-    """Post agendado para publicação futura."""
+    """Post pronto para publicação (foto + legenda + link curto).
+
+    O agente só agenda; quem publica é o ``SchedulerService``.
+    """
     __tablename__ = "scheduled_posts"
     id: Optional[int] = Field(default=None, primary_key=True)
     product_name: str
-    video_path: str
-    caption_file: str
+    item_id: Optional[str] = Field(default=None, index=True)
+    image_url: str = ""
+    caption: str = ""
     affiliate_link: str = ""
     scheduled_time: datetime
     status: str = "pending"
-    social_media: str = "shopee_video"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     posted_at: Optional[datetime] = None
 

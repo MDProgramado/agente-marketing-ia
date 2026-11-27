@@ -1,90 +1,90 @@
-"""Serviço de notificações via Telegram Bot API."""
-import os
-from typing import Optional
+"""Envio de posts ao Telegram (Bot API): foto do produto + legenda.
+
+Política de retry pensada para nunca duplicar um post:
+  * re-tenta só quando a requisição comprovadamente não chegou ao Telegram
+    (falha de conexão) ou quando o Telegram respondeu 429 (rate limit);
+  * timeout de leitura NÃO é re-tentado: o Telegram pode ter recebido e
+    publicado a mensagem, e reenviar duplicaria o post.
+
+O token do bot fica na URL da API, então mensagens de erro nunca incluem a
+URL nem a exceção crua do httpx (que a contém).
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any
 
 import httpx
 from loguru import logger
-from tenacity import retry, stop_after_attempt, wait_exponential
 
 from config.settings import settings
-from models.schemas import ProductOpportunity
+
+MAX_ATTEMPTS = 3
+MAX_RETRY_AFTER_SECONDS = 60
+
+
+class TelegramError(RuntimeError):
+    """Falha ao publicar no Telegram (mensagem sem token)."""
 
 
 class TelegramService:
-    """Envia vídeos e mensagens via Telegram Bot API."""
+    """Cliente mínimo da Telegram Bot API."""
 
-    def __init__(self, http_client: httpx.AsyncClient):
+    def __init__(self, http_client: httpx.AsyncClient, token: str | None = None):
         self.http_client = http_client
-        self.base_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}"
+        self._token = token or settings.telegram_bot_token
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=15))
-    async def send_video(
-        self,
-        product: ProductOpportunity,
-        video_path: str,
-        custom_caption: Optional[str] = None,
-    ) -> bool:
-        """Envia vídeo com legenda para o Telegram. Retorna True se sucesso."""
-        caption = custom_caption or self._build_caption(product)
+    async def _call(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        url = f"https://api.telegram.org/bot{self._token}/{method}"
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                response = await self.http_client.post(url, json=payload, timeout=30.0)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                if attempt == MAX_ATTEMPTS:
+                    raise TelegramError(f"{method}: falha de conexão ({type(exc).__name__})") from None
+                await asyncio.sleep(2 ** attempt)
+                continue
+            except httpx.HTTPError as exc:
+                # Timeout de leitura etc.: estado desconhecido, não re-tenta.
+                raise TelegramError(f"{method}: {type(exc).__name__} (envio incerto)") from None
 
-        if not video_path or not os.path.exists(video_path):
-            logger.warning(f"Nenhum vídeo válido para enviar: {video_path}")
-            return False
+            try:
+                body = response.json()
+            except ValueError:
+                body = {}
 
-        # Verificar tamanho (Telegram aceita até 50MB)
-        size_mb = os.path.getsize(video_path) / (1024 * 1024)
-        if size_mb > settings.max_video_size_mb:
-            logger.error(
-                f"Vídeo muito grande para Telegram ({size_mb:.1f}MB > {settings.max_video_size_mb}MB)"
-            )
-            return False
+            if response.status_code == 429 and attempt < MAX_ATTEMPTS:
+                retry_after = (body.get("parameters") or {}).get("retry_after", 5)
+                wait = min(float(retry_after), MAX_RETRY_AFTER_SECONDS)
+                logger.warning(f"Telegram 429 em {method}; aguardando {wait:.0f}s")
+                await asyncio.sleep(wait)
+                continue
 
-        try:
-            logger.info(f"📤 Enviando vídeo para Telegram ({size_mb:.1f}MB)...")
-            with open(video_path, "rb") as v:
-                response = await self.http_client.post(
-                    f"{self.base_url}/sendVideo",
-                    data={
-                        "chat_id": settings.telegram_chat_id,
-                        "caption": caption,
-                        "parse_mode": "Markdown",
-                    },
-                    files={"video": v},
-                    timeout=120.0,
-                )
-                response.raise_for_status()
-            logger.success(f"✅ Alerta enviado: {product.product_name}")
-            return True
+            if response.status_code >= 400 or not body.get("ok"):
+                description = body.get("description") or f"HTTP {response.status_code}"
+                raise TelegramError(f"{method}: {description}")
+            return body.get("result") or {}
+        raise TelegramError(f"{method}: tentativas esgotadas")
 
-        except Exception as e:
-            logger.error(f"Erro Telegram: {e}")
-            raise  # Re-raise para o retry do tenacity
-
-    async def send_message(self, text: str) -> bool:
-        """Envia mensagem de texto simples."""
-        try:
-            response = await self.http_client.post(
-                f"{self.base_url}/sendMessage",
-                json={
-                    "chat_id": settings.telegram_chat_id,
-                    "text": text,
-                    "parse_mode": "Markdown",
-                },
-            )
-            response.raise_for_status()
-            return True
-        except Exception as e:
-            logger.error(f"Erro ao enviar mensagem Telegram: {e}")
-            return False
-
-    @staticmethod
-    def _build_caption(product: ProductOpportunity) -> str:
-        """Monta a legenda padrão para o Telegram."""
-        link = f"\n🔗 [Ver Oferta]({product.source_url})" if product.source_url else ""
-        return (
-            f"🎬 **{product.product_name.upper()}**\n"
-            f"🔥 Score: {product.virality_score}/100\n\n"
-            f"🎯 {product.marketing_hook}\n"
-            f"🏷️ `{' '.join(product.hashtags[:5])}`"
-            f"{link}"
+    async def send_photo(self, chat_id: str, photo_url: str, caption: str) -> int:
+        """Publica foto (por URL) com legenda HTML. Retorna o message_id."""
+        result = await self._call(
+            "sendPhoto",
+            {
+                "chat_id": chat_id,
+                "photo": photo_url,
+                # Limite de 1024 é sobre o texto visível; quem garante é
+                # services.caption.build_post_caption (cortar HTML quebraria tags).
+                "caption": caption,
+                "parse_mode": "HTML",
+            },
         )
+        return int(result.get("message_id", 0))
+
+    async def send_message(self, chat_id: str, text: str) -> int:
+        """Publica mensagem de texto HTML. Retorna o message_id."""
+        result = await self._call(
+            "sendMessage",
+            {"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+        )
+        return int(result.get("message_id", 0))

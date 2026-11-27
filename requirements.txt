@@ -4,7 +4,6 @@
 httpx
 loguru
 openai
-instructor
 pydantic
 pydantic-settings
 python-dotenv
@@ -18,20 +17,9 @@ sqlalchemy
 aiosqlite
 
 # ===========================
-# Download de Vídeo
-# ===========================
-yt-dlp
-imageio-ffmpeg
-
-# ===========================
 # Dashboard
 # ===========================
 fastapi
 uvicorn[standard]
 jinja2
 
-# ===========================
-# Edição de Vídeo (opcional)
-# Descomente se ENABLE_VIDEO_EDITING=true
-# ===========================
-# openai-whisper
