@@ -1,6 +1,6 @@
 """Agente de Marketing de Afiliados — Entrypoint."""
-import asyncio
 import argparse
+import asyncio
 
 from core.agent import MarketingAgent
 

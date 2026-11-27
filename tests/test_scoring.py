@@ -1,5 +1,4 @@
 """Testes unitários: score determinístico e regra de queda de preço."""
-import pytest
 
 from services.scoring import calculate_score, is_real_promotion
 

@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse
@@ -179,7 +179,7 @@ def health():
             session.exec(select(1)).one()
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=503, detail="banco indisponível") from None
-    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+    return {"status": "ok", "timestamp": datetime.now(UTC).isoformat()}
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -126,3 +126,39 @@ def test_legenda_longa_respeita_limite():
 def test_format_brl():
     assert format_brl(49.9) == "R$ 49,90"
     assert format_brl(1000000) == "R$ 1.000.000,00"
+
+
+class _FakeCompletions:
+    def __init__(self, content=None, error=None):
+        self.content, self.error, self.kwargs = content, error, None
+
+    async def create(self, **kwargs):
+        self.kwargs = kwargs
+        if self.error:
+            raise self.error
+        msg = type("M", (), {"content": self.content})()
+        return type("R", (), {"choices": [type("C", (), {"message": msg})()]})()
+
+
+def _llm(completions):
+    chat = type("Chat", (), {"completions": completions})()
+    return type("Client", (), {"chat": chat})()
+
+
+def test_caption_service_usa_llm_sem_dados_de_preco():
+    from services.caption import CaptionService
+
+    comp = _FakeCompletions(content="  Som que impressiona 🎧  ")
+    out = asyncio.run(CaptionService(_llm(comp), "modelo-x").generate(_product()))
+    assert out == "Som que impressiona 🎧"
+    assert comp.kwargs["model"] == "modelo-x"
+    prompt = comp.kwargs["messages"][-1]["content"]
+    assert "1234" not in prompt and "35" not in prompt  # LLM não recebe preço nem desconto
+
+
+def test_caption_service_fallback_quando_llm_falha():
+    from services.caption import CaptionService
+
+    comp = _FakeCompletions(error=RuntimeError("503"))
+    out = asyncio.run(CaptionService(_llm(comp)).generate(_product()))
+    assert out == CaptionService._fallback_copy()

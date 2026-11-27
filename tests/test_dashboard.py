@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +18,7 @@ AUTH = ("admin", "senha-de-teste")
 
 def _seed():
     async def run():
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         async with AsyncSession(engine) as s:
             s.add(ScheduledPost(
                 product_name="<script>alert(1)</script>", niche="pet", channel_id="-100pet", price=10.0,

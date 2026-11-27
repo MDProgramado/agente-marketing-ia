@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 from loguru import logger
@@ -122,7 +122,7 @@ class MarketingAgent:
                 channel_id=channel_id,
                 price=product.price,
                 image_url=product.image or "",
-                scheduled_time=datetime.now(timezone.utc),
+                scheduled_time=datetime.now(UTC),
                 status="draft",
             )
             session.add(post)
@@ -147,7 +147,7 @@ class MarketingAgent:
             post.sub_ids = json.dumps(sub_ids)
             post.caption = caption
             post.affiliate_link = affiliate_link
-            post.scheduled_time = datetime.now(timezone.utc)
+            post.scheduled_time = datetime.now(UTC)
             if status == "pending":
                 session.add(SentProduct(
                     item_id=product.item_id,

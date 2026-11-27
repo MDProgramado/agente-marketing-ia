@@ -110,4 +110,4 @@ if __name__ == "__main__":
         raise SystemExit(asyncio.run(main()))
     except Exception as exc:  # noqa: BLE001
         print(f"SMOKE FALHOU: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

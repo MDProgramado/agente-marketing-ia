@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import time
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -60,7 +60,7 @@ def clean_shopee_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
 
 
-def validate_sub_ids(sub_ids: Optional[list[str]]) -> list[str]:
+def validate_sub_ids(sub_ids: list[str] | None) -> list[str]:
     """Garante no máximo 5 sub_ids alfanuméricos (regra da Shopee)."""
     ids = list(sub_ids or [])
     if len(ids) > MAX_SUB_IDS:
@@ -133,7 +133,7 @@ def _build_payload(query: str, variables: dict[str, Any] | None = None) -> str:
 
 
 def _sign(app_id: str, secret: str, timestamp: int, payload: str) -> str:
-    return hashlib.sha256(f"{app_id}{timestamp}{payload}{secret}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{app_id}{timestamp}{payload}{secret}".encode()).hexdigest()
 
 
 def _auth_headers(app_id: str, secret: str, payload: str) -> dict[str, str]:
@@ -177,7 +177,7 @@ class ShopeeService:
         if self._owns_client:
             await self._http.aclose()
 
-    async def __aenter__(self) -> "ShopeeService":
+    async def __aenter__(self) -> ShopeeService:
         return self
 
     async def __aexit__(self, *exc_info: Any) -> None:
@@ -227,7 +227,7 @@ class ShopeeService:
         return data.get("data") or {}
 
     async def generate_short_link(
-        self, url: str, sub_ids: Optional[list[str]] = None
+        self, url: str, sub_ids: list[str] | None = None
     ) -> str:
         """Gera link curto de afiliado (mutation generateShortLink).
 
@@ -302,7 +302,7 @@ class ShopeeService:
         }
         """
         nodes: list[dict[str, Any]] = []
-        scroll_id: Optional[str] = None
+        scroll_id: str | None = None
         for _ in range(max_pages):
             variables: dict[str, Any] = {"start": start, "end": now, "limit": limit}
             if scroll_id:

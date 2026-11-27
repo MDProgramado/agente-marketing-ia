@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from loguru import logger
@@ -71,7 +71,7 @@ class MetricsJob:
     async def run_once(self, days: int | None = None) -> int:
         """Executa uma coleta. Retorna o número de conversões atribuídas a posts."""
         nodes = await self.shopee.conversion_report(days or settings.metrics_lookback_days)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         attributed = 0
         touched: set[int] = set()
 
@@ -85,7 +85,7 @@ class MetricsJob:
                 orders, items, commission = _summarize(node)
                 purchase = node.get("purchaseTime")
                 purchase_dt = (
-                    datetime.fromtimestamp(int(purchase), timezone.utc) if purchase else None
+                    datetime.fromtimestamp(int(purchase), UTC) if purchase else None
                 )
 
                 row = await session.get(AffiliateConversion, conversion_id)
