@@ -1,6 +1,9 @@
 """Configuração centralizada do agente de marketing."""
+import json
+from typing import Annotated, Any
+
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -16,7 +19,8 @@ class Settings(BaseSettings):
     # Canais por nicho: JSON {"nicho": "chat_id"}, ex.:
     # TELEGRAM_CHANNELS={"pet":"-1001234567890","tecnologia":"@meu_canal_tech"}
     # Um produto só vai para o canal do seu nicho; nichos sem canal são ignorados.
-    telegram_channels: dict[str, str] = {}
+    # NoDecode: o JSON é lido pelo validador abaixo, que dá um erro legível.
+    telegram_channels: Annotated[dict[str, str], NoDecode] = {}
     # Descontinuado (substituído por TELEGRAM_CHANNELS); lido só para avisar.
     telegram_chat_id: str = ""
 
@@ -71,6 +75,30 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
+
+    @field_validator("telegram_channels", mode="before")
+    @classmethod
+    def _parse_channels(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        if not value.strip():
+            return {}
+        if "…" in value or "..." in value:
+            raise ValueError(
+                "TELEGRAM_CHANNELS ainda tem o texto de exemplo ('…' ou '...'). Troque pelos chat_id "
+                'reais, ex.: {"pet":"-1001234567890"}. Rode: python scripts/debug_telegram.py'
+            )
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"TELEGRAM_CHANNELS não é JSON válido ({exc.msg}, posição {exc.pos}). "
+                'Formato: {"pet":"-1001234567890","tecnologia":"-1009876543210"} '
+                "(aspas duplas, numa linha, sem vírgula sobrando)."
+            ) from None
+        if not isinstance(parsed, dict):
+            raise ValueError('TELEGRAM_CHANNELS deve ser um objeto JSON: {"nicho": "chat_id"}')
+        return parsed
 
     @field_validator("telegram_channels")
     @classmethod
