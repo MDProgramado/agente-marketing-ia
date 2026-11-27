@@ -1,10 +1,26 @@
-"""Scheduler — publica no Telegram os posts agendados pelo agente."""
+"""Scheduler — publica no Telegram os posts agendados, no máximo uma vez.
+
+Garantia de idempotência (at-most-once):
+  1. o post é "reivindicado" com um UPDATE condicional
+     ``status='pending' → 'sending'`` e só quem afetou 1 linha envia;
+     isso é commitado ANTES de chamar o Telegram;
+  2. depois do envio vira ``published`` (com message_id), ``failed``
+     (comprovadamente não enviado) ou ``unknown`` (pode ter sido enviado);
+  3. no boot, posts presos em ``sending`` (processo morreu no meio) viram
+     ``unknown`` e NUNCA são reenviados automaticamente.
+
+Limites por canal: no máximo N posts por dia (no fuso configurado), intervalo
+mínimo entre posts e janela de horário de postagem.
+"""
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from loguru import logger
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -12,50 +28,192 @@ from config.settings import engine, settings
 from models.db import ScheduledPost
 from services.telegram import TelegramError, TelegramService
 
+# Status que contam para o limite diário/intervalo (saíram ou podem ter saído).
+_COUNTED = ("sending", "published", "unknown")
+
+
+def _utc(dt: datetime | None) -> datetime | None:
+    """SQLite devolve datetime sem fuso; tudo é gravado em UTC."""
+    if dt is None or dt.tzinfo is not None:
+        return dt
+    return dt.replace(tzinfo=timezone.utc)
+
+
+def in_posting_window(now: datetime, start: int, end: int, tz: str) -> bool:
+    """True se ``now`` está em [start, end) no fuso ``tz`` (aceita virar a noite)."""
+    hour = now.astimezone(ZoneInfo(tz)).hour
+    if start == end:
+        return True
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+def start_of_local_day(now: datetime, tz: str) -> datetime:
+    local = now.astimezone(ZoneInfo(tz))
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
 
 class SchedulerService:
-    """Processa posts pendentes e executa a publicação real."""
+    """Processa posts pendentes respeitando limites por canal."""
 
     def __init__(self, telegram: TelegramService):
         self.telegram = telegram
 
-    async def _publish(self, post: ScheduledPost) -> None:
-        chat_id = settings.telegram_chat_id
-        if post.image_url:
-            await self.telegram.send_photo(chat_id, post.image_url, post.caption)
-        else:
-            await self.telegram.send_message(chat_id, post.caption)
-
-    async def process_pending_posts(self) -> int:
-        """Publica posts pendentes cujo horário já passou. Retorna quantos saíram."""
-        now = datetime.now(timezone.utc)
-        published = 0
+    # --- Manutenção ---
+    async def recover_interrupted(self) -> int:
+        """Posts presos em ``sending`` viram ``unknown`` (não reenvia)."""
         async with AsyncSession(engine) as session:
             result = await session.execute(
-                select(ScheduledPost).where(
-                    ScheduledPost.status == "pending",
-                    ScheduledPost.scheduled_time <= now,
-                )
+                update(ScheduledPost).where(ScheduledPost.status == "sending").values(status="unknown")
             )
-            for post in result.scalars().all():
-                try:
-                    await self._publish(post)
-                except TelegramError as exc:
-                    post.status = "failed"
-                    logger.error(f"❌ Falha ao publicar {post.product_name}: {exc}")
-                else:
-                    post.status = "published"
-                    post.posted_at = datetime.now(timezone.utc)
-                    published += 1
-                    logger.success(f"✅ Post publicado: {post.product_name}")
-                await session.commit()
+            await session.commit()
+        if result.rowcount:
+            logger.warning(
+                f"⚠️ {result.rowcount} post(s) interrompidos durante o envio marcados como 'unknown'; "
+                "confira no canal antes de reenviar manualmente."
+            )
+        return result.rowcount or 0
+
+    async def expire_stale(self, now: datetime) -> int:
+        limit = now - timedelta(hours=settings.pending_ttl_hours)
+        async with AsyncSession(engine) as session:
+            result = await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.status == "pending", ScheduledPost.created_at < limit)
+                .values(status="expired")
+            )
+            await session.commit()
+        return result.rowcount or 0
+
+    # --- Limites por canal ---
+    async def _channel_allows(self, session: AsyncSession, channel_id: str, now: datetime) -> bool:
+        day_start = start_of_local_day(now, settings.timezone)
+        sent_today, last_sent = (await session.execute(
+            select(
+                func.count(ScheduledPost.id),
+                func.max(ScheduledPost.sending_at),
+            ).where(
+                ScheduledPost.channel_id == channel_id,
+                ScheduledPost.status.in_(_COUNTED),
+                ScheduledPost.sending_at >= day_start,
+            )
+        )).one()
+        if sent_today >= settings.max_posts_per_channel_per_day:
+            return False
+        if last_sent is None:
+            last_sent = (await session.execute(
+                select(func.max(ScheduledPost.sending_at)).where(
+                    ScheduledPost.channel_id == channel_id,
+                    ScheduledPost.status.in_(_COUNTED),
+                )
+            )).scalar()
+        last_sent = _utc(last_sent)
+        if last_sent and now - last_sent < timedelta(minutes=settings.min_minutes_between_posts):
+            return False
+        return True
+
+    async def _claim(self, post_id: int, now: datetime) -> bool:
+        """pending → sending de forma atômica. True só para quem reivindicou."""
+        async with AsyncSession(engine) as session:
+            result = await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.id == post_id, ScheduledPost.status == "pending")
+                .values(status="sending", sending_at=now)
+            )
+            await session.commit()
+        return result.rowcount == 1
+
+    async def _send(self, post: ScheduledPost) -> int:
+        if post.image_url:
+            return await self.telegram.send_photo(post.channel_id, post.image_url, post.caption)
+        return await self.telegram.send_message(post.channel_id, post.caption)
+
+    async def _finish(self, post_id: int, status: str, message_id: int | None = None) -> None:
+        async with AsyncSession(engine) as session:
+            values: dict = {"status": status}
+            if status == "published":
+                values["posted_at"] = datetime.now(timezone.utc)
+                values["telegram_message_id"] = message_id
+            await session.execute(
+                update(ScheduledPost).where(ScheduledPost.id == post_id).values(**values)
+            )
+            await session.commit()
+
+    # --- Ciclo ---
+    async def process_pending_posts(self, now: datetime | None = None) -> int:
+        """Publica no máximo um post por canal por rodada. Retorna quantos saíram."""
+        now = now or datetime.now(timezone.utc)
+        await self.expire_stale(now)
+        if not in_posting_window(
+            now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone
+        ):
+            return 0
+
+        known_channels = set(settings.telegram_channels.values())
+        async with AsyncSession(engine) as session:
+            channels = (await session.execute(
+                select(ScheduledPost.channel_id).where(
+                    ScheduledPost.status == "pending", ScheduledPost.scheduled_time <= now
+                ).distinct()
+            )).scalars().all()
+
+        published = 0
+        for channel_id in channels:
+            if channel_id not in known_channels:
+                logger.warning(f"Posts pendentes para canal fora de TELEGRAM_CHANNELS: {channel_id}")
+                continue
+            async with AsyncSession(engine) as session:
+                if not await self._channel_allows(session, channel_id, now):
+                    continue
+                post = (await session.execute(
+                    select(ScheduledPost)
+                    .where(
+                        ScheduledPost.channel_id == channel_id,
+                        ScheduledPost.status == "pending",
+                        ScheduledPost.scheduled_time <= now,
+                    )
+                    .order_by(ScheduledPost.scheduled_time, ScheduledPost.id)
+                    .limit(1)
+                )).scalars().first()
+                if post is None:
+                    continue
+                session.expunge(post)
+
+            if not await self._claim(post.id, now):
+                continue  # outro worker pegou
+
+            try:
+                message_id = await self._send(post)
+            except TelegramError as exc:
+                status = "unknown" if exc.uncertain else "failed"
+                await self._finish(post.id, status)
+                logger.error(f"❌ Post {post.id} ({post.product_name}) → {status}: {exc}")
+                continue
+            except Exception as exc:  # noqa: BLE001
+                await self._finish(post.id, "unknown")
+                logger.error(f"❌ Post {post.id} erro inesperado no envio → unknown: {exc}")
+                continue
+
+            await self._finish(post.id, "published", message_id)
+            published += 1
+            logger.success(f"✅ Post {post.id} publicado em {channel_id}: {post.product_name}")
         return published
 
+    @staticmethod
+    def write_heartbeat() -> None:
+        if settings.heartbeat_path:
+            path = Path(settings.heartbeat_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+
     async def run_loop(self):
-        """Loop infinito que checa posts pendentes a cada intervalo."""
+        """Loop infinito: recupera interrompidos uma vez e checa pendentes a cada intervalo."""
+        await self.recover_interrupted()
         while True:
             try:
                 await self.process_pending_posts()
+                self.write_heartbeat()
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro no scheduler: {exc}")
             await asyncio.sleep(settings.scheduler_interval_seconds)

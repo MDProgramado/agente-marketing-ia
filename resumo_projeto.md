@@ -18,8 +18,10 @@ graph TD
     G -->|recusado| X
     G --> H["CaptionService: LLM gera só a frase de copy"]
     H --> I["build_post_caption: preço/desconto/link em código"]
-    I --> J["scheduled_posts (pending)"]
-    J --> K["SchedulerService → TelegramService.send_photo"]
+    I --> J["scheduled_posts (pending, com nicho/canal/sub_ids/preço)"]
+    J --> K["SchedulerService: limites por canal, claim pending→sending"]
+    K --> L["TelegramService.send_photo no canal do nicho"]
+    M["MetricsJob (a cada 6h)"] --> N["conversionReport → affiliate_conversion → product_performance"]
 ```
 
 ## Estrutura
@@ -28,7 +30,8 @@ graph TD
 |---------|--------|
 | `main.py` | Entrypoint (`--dry-run` simula um ciclo sem gravar nem enviar) |
 | `core/agent.py` | `MarketingAgent`: descoberta, score, promoção, link, copy, agendamento |
-| `core/scheduler.py` | `SchedulerService`: publica posts pendentes no Telegram |
+| `core/scheduler.py` | `SchedulerService`: publica no máximo uma vez, com limite diário, intervalo e janela por canal |
+| `core/metrics.py` | `MetricsJob`: atribui pedidos/comissão a cada post pelo sub_id `p<id>` |
 | `services/shopee.py` | Cliente GraphQL próprio da Shopee Affiliate Open API (assinatura SHA256, retry no erro 10030) |
 | `services/scoring.py` | Score determinístico e regra de queda real de preço |
 | `services/caption.py` | Copy via LLM (sanitizada) e montagem determinística da legenda |
@@ -37,8 +40,10 @@ graph TD
 | `models/migrations.py` | Migrações versionadas (`schema_version`) |
 | `models/schemas.py` | `ProductOpportunity` |
 | `config/settings.py` | Configuração via `.env` (`pydantic-settings`) e engine do banco |
-| `config/niches.py` | Keywords de busca por nicho |
-| `dashboard/app.py` | Dashboard FastAPI |
+| `config/niches.py` | `NICHES`: nicho → keywords; o canal de cada nicho vem de `TELEGRAM_CHANNELS` |
+| `docker-compose.yml` | Serviços `agent` e `dashboard`, volume do banco, healthchecks |
+| `docs/DEPLOY.md` | Deploy em VPS Linux com proxy reverso HTTPS |
+| `dashboard/app.py` | Dashboard FastAPI com HTTP Basic: métricas por nicho e canal |
 | `scripts/smoke_shopee.py` | Smoke test com credenciais reais (`--introspect` mostra o schema) |
 | `scripts/debug_telegram.py` | Diagnóstico do bot do Telegram |
 | `tests/` | Testes pytest (APIs mockadas com `httpx.MockTransport`) |
@@ -46,6 +51,10 @@ graph TD
 ## Regras
 
 Ver `AGENTS.md`: link de afiliado sempre pela API oficial, nada de URL crua nem parâmetros de tracking de terceiros, e o LLM nunca decide preço, desconto ou link.
+
+## Status dos posts
+
+`draft` → `pending` → `sending` → `published` | `failed` (não saiu) | `unknown` (pode ter saído; nunca reenviado automaticamente). Também `link_refused`, `expired`, `cancelled`.
 
 ## Desenvolvimento
 

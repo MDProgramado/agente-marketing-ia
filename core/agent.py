@@ -35,10 +35,24 @@ from services.shopee import ShopeeAPIError, ShopeeService
 from services.telegram import TelegramService
 
 
+class ConfigError(RuntimeError):
+    """Configuração obrigatória ausente ou inválida."""
+
+
 class MarketingAgent:
     """Agente autônomo de marketing de afiliados para a Shopee."""
 
     def __init__(self):
+        if not settings.telegram_channels:
+            hint = (
+                " TELEGRAM_CHAT_ID foi substituído por TELEGRAM_CHANNELS."
+                if settings.telegram_chat_id
+                else ""
+            )
+            raise ConfigError(
+                'TELEGRAM_CHANNELS é obrigatório: JSON {"nicho": "chat_id"}, '
+                f"nichos válidos: {sorted(NICHES)}.{hint}"
+            )
         self.http_client = httpx.AsyncClient(timeout=40.0, follow_redirects=True)
         openai_client = AsyncOpenAI(
             api_key=settings.openrouter_api_key,
@@ -75,8 +89,10 @@ class MarketingAgent:
             await capture_price(product.item_id, float(product.price))
 
     # --- Canal ---
-    def _channel_for(self, niche: str | None) -> str | None:
-        return settings.telegram_chat_id or None
+    @staticmethod
+    def _channel_for(niche: str | None) -> str | None:
+        """Canal do nicho; um produto só vai para o canal do seu nicho."""
+        return settings.telegram_channels.get(niche or "")
 
     @staticmethod
     def _sub_ids(niche: str | None, post_id: int | str) -> list[str]:
@@ -226,7 +242,7 @@ class MarketingAgent:
     # --- Ciclo principal ---
     async def run(self, dry_run: bool = False) -> int:
         """Um ciclo: descobre → score → promoção → link → copy → agenda."""
-        niche = random.choice(list(NICHES))
+        niche = random.choice(sorted(settings.telegram_channels))
         topic = random.choice(NICHES[niche])
         logger.info(f"🎲 Nicho: {niche} | keyword: {topic}")
 
@@ -263,7 +279,10 @@ class MarketingAgent:
         async with engine.begin() as conn:
             await conn.run_sync(run_migrations)
 
-        logger.info("🚀 AGENTE DE MARKETING DE AFILIADOS — ATIVO")
+        logger.info(
+            f"🚀 AGENTE DE MARKETING DE AFILIADOS — ATIVO | nichos com canal: "
+            f"{sorted(settings.telegram_channels)}"
+        )
 
         if dry_run:
             try:
@@ -273,6 +292,7 @@ class MarketingAgent:
             logger.info("✅ Dry-run concluído.")
             return
 
+        self.scheduler.write_heartbeat()
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
         metrics_task = asyncio.create_task(self.metrics.run_loop())
         try:

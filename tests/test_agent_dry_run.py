@@ -101,7 +101,7 @@ def test_ciclo_real_agenda_sem_enviar_e_sem_duplicar(fresh_db):
     assert len(asyncio.run(_all(PriceHistory))) == 1
     # Atribuição: nicho, canal, preço e sub_ids com o id do post.
     assert post.niche in agent_mod.NICHES
-    assert post.channel_id == "-100test"
+    assert post.channel_id == agent_mod.settings.telegram_channels[post.niche]
     assert post.price == 49.9
     assert json.loads(post.sub_ids) == ["tg", post.niche, f"p{post.id}"]
     assert calls["sub_ids"] == [["tg", post.niche, f"p{post.id}"]]
