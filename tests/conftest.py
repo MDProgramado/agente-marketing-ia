@@ -15,7 +15,10 @@ _TMP = Path(tempfile.mkdtemp(prefix="agente_tests_"))
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ.setdefault("OPENROUTER_API_KEY", "test-openrouter")
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "123:test-token")
-os.environ.setdefault("TELEGRAM_CHAT_ID", "-100test")
+os.environ["TELEGRAM_CHANNELS"] = '{"tecnologia": "-100tec", "pet": "-100pet"}'
+os.environ["DASHBOARD_USER"] = "admin"
+os.environ["DASHBOARD_PASSWORD"] = "senha-de-teste"
+os.environ["HEARTBEAT_PATH"] = ""
 os.environ.setdefault("SHOPEE_API_APP_ID", "test-app")
 os.environ.setdefault("SHOPEE_API_SECRET", "test-secret")
 

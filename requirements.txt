@@ -8,6 +8,7 @@ pydantic
 pydantic-settings
 python-dotenv
 tenacity
+tzdata
 
 # ===========================
 # Banco de Dados

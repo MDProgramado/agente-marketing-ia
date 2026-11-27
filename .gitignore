@@ -9,8 +9,11 @@ venv/
 # Ambiente
 .env
 
-# Banco de dados
+# Banco de dados (inclui arquivos do modo WAL)
 *.db
+*.db-wal
+*.db-shm
+data/
 
 # Vídeos baixados
 videos/

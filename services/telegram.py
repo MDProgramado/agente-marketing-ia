@@ -24,7 +24,15 @@ MAX_RETRY_AFTER_SECONDS = 60
 
 
 class TelegramError(RuntimeError):
-    """Falha ao publicar no Telegram (mensagem sem token)."""
+    """Falha ao publicar no Telegram (mensagem sem token).
+
+    ``uncertain=True`` quando não dá para saber se o Telegram publicou
+    (ex.: timeout de leitura): o post não deve ser reenviado automaticamente.
+    """
+
+    def __init__(self, message: str, *, uncertain: bool = False):
+        super().__init__(message)
+        self.uncertain = uncertain
 
 
 class TelegramService:
@@ -46,7 +54,9 @@ class TelegramService:
                 continue
             except httpx.HTTPError as exc:
                 # Timeout de leitura etc.: estado desconhecido, não re-tenta.
-                raise TelegramError(f"{method}: {type(exc).__name__} (envio incerto)") from None
+                raise TelegramError(
+                    f"{method}: {type(exc).__name__} (envio incerto)", uncertain=True
+                ) from None
 
             try:
                 body = response.json()
@@ -62,7 +72,8 @@ class TelegramService:
 
             if response.status_code >= 400 or not body.get("ok"):
                 description = body.get("description") or f"HTTP {response.status_code}"
-                raise TelegramError(f"{method}: {description}")
+                # 5xx: o Telegram pode ter publicado antes de falhar.
+                raise TelegramError(f"{method}: {description}", uncertain=response.status_code >= 500)
             return body.get("result") or {}
         raise TelegramError(f"{method}: tentativas esgotadas")
 

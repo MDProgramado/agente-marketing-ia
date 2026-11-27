@@ -1,5 +1,10 @@
 .venv/
 *.db
+*.db-wal
+*.db-shm
+data/
+.pytest_cache/
+.ruff_cache/
 videos/
 .env
 __pycache__/

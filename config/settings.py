@@ -1,4 +1,5 @@
 """Configuração centralizada do agente de marketing."""
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -11,7 +12,30 @@ class Settings(BaseSettings):
     # APIs externas
     openrouter_api_key: str
     telegram_bot_token: str
-    telegram_chat_id: str
+
+    # Canais por nicho: JSON {"nicho": "chat_id"}, ex.:
+    # TELEGRAM_CHANNELS={"pet":"-1001234567890","tecnologia":"@meu_canal_tech"}
+    # Um produto só vai para o canal do seu nicho; nichos sem canal são ignorados.
+    telegram_channels: dict[str, str] = {}
+    # Descontinuado (substituído por TELEGRAM_CHANNELS); lido só para avisar.
+    telegram_chat_id: str = ""
+
+    # Frequência de postagem (por canal)
+    max_posts_per_channel_per_day: int = 8
+    min_minutes_between_posts: int = 60
+    # Janela de postagem no fuso abaixo: [início, fim) em horas (0-24).
+    posting_hours_start: int = 8
+    posting_hours_end: int = 22
+    timezone: str = "America/Sao_Paulo"
+    # Posts pendentes há mais que isso viram "expired" (preço pode ter mudado).
+    pending_ttl_hours: int = 24
+
+    # Dashboard (HTTP Basic). Sem senha o dashboard não sobe.
+    dashboard_user: str = "admin"
+    dashboard_password: str = ""
+
+    # Arquivo de heartbeat do agente (healthcheck do container). Vazio = desligado.
+    heartbeat_path: str = ""
 
     # Banco de dados
     database_url: str = "sqlite+aiosqlite:///marketing_agent.db"
@@ -47,6 +71,29 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
+
+    @field_validator("telegram_channels")
+    @classmethod
+    def _niches_conhecidos(cls, value: dict[str, str]) -> dict[str, str]:
+        from config.niches import NICHES
+
+        desconhecidos = sorted(set(value) - set(NICHES))
+        if desconhecidos:
+            raise ValueError(
+                f"TELEGRAM_CHANNELS tem nichos desconhecidos {desconhecidos}; "
+                f"válidos: {sorted(NICHES)}"
+            )
+        vazios = sorted(k for k, v in value.items() if not str(v).strip())
+        if vazios:
+            raise ValueError(f"TELEGRAM_CHANNELS sem chat_id para {vazios}")
+        return {k: str(v).strip() for k, v in value.items()}
+
+    @field_validator("posting_hours_start", "posting_hours_end")
+    @classmethod
+    def _hora_valida(cls, value: int) -> int:
+        if not 0 <= value <= 24:
+            raise ValueError("horas de postagem devem estar entre 0 e 24")
+        return value
 
 
 settings = Settings()
