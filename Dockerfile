@@ -1,34 +1,22 @@
-# Usa Python 3.12 Slim (Leve e Rápido)
 FROM python:3.12-slim
 
-# Variáveis para otimizar o Python no Container
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
 
-# Instala FFmpeg e dependências do sistema
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    ffmpeg \
-    libsm6 \
-    libxext6 \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
-# Instala as dependências do Python
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install -r requirements.txt
 
-# Copia o código
 COPY . .
 
-# Cria diretório de vídeos
-RUN mkdir -p videos
+# Usuário sem privilégios; /app/data é o volume do banco.
+RUN useradd --create-home --uid 1000 app \
+    && mkdir -p /app/data \
+    && chown -R app:app /app/data
+USER app
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
-
-# Inicia o Agente
+# Healthcheck fica por serviço no docker-compose.yml (agent e dashboard
+# têm checagens diferentes).
 CMD ["python", "main.py"]

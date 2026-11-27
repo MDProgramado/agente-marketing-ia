@@ -1,0 +1,95 @@
+"""Migrações aplicadas sobre um banco de exemplo com o schema legado real."""
+from __future__ import annotations
+
+from sqlalchemy import create_engine, inspect, text
+
+from models.migrations import MIGRATIONS, run_migrations
+
+# CREATE TABLE copiados do marketing_agent.db de produção (antes das migrações).
+LEGACY_SCHEMA = [
+    """CREATE TABLE sentproduct (id INTEGER NOT NULL, product_name VARCHAR NOT NULL,
+       virality_score INTEGER NOT NULL, sent_at DATETIME NOT NULL, PRIMARY KEY (id))""",
+    """CREATE TABLE sent_product (id INTEGER NOT NULL, product_name VARCHAR NOT NULL,
+       virality_score INTEGER NOT NULL, sent_at DATETIME NOT NULL, PRIMARY KEY (id))""",
+    """CREATE TABLE product_performance (id INTEGER NOT NULL, product_name VARCHAR NOT NULL,
+       source_url VARCHAR NOT NULL, posted_at DATETIME NOT NULL, views INTEGER NOT NULL,
+       clicks INTEGER NOT NULL, orders INTEGER NOT NULL, commission_earned FLOAT NOT NULL,
+       items_sold INTEGER NOT NULL, last_updated DATETIME NOT NULL, PRIMARY KEY (id))""",
+    """CREATE TABLE scheduled_posts (id INTEGER NOT NULL, product_name VARCHAR NOT NULL,
+       video_path VARCHAR NOT NULL, caption_file VARCHAR NOT NULL, affiliate_link VARCHAR NOT NULL,
+       scheduled_time DATETIME NOT NULL, status VARCHAR NOT NULL, social_media VARCHAR NOT NULL,
+       created_at DATETIME NOT NULL, posted_at DATETIME, PRIMARY KEY (id))""",
+    """CREATE TABLE price_history (id INTEGER NOT NULL, product_id VARCHAR NOT NULL,
+       price FLOAT NOT NULL, captured_at DATETIME NOT NULL, PRIMARY KEY (id))""",
+]
+
+T0 = "2026-04-01 10:00:00.000000"
+
+
+def make_legacy_db(path):
+    engine = create_engine(f"sqlite:///{path.as_posix()}")
+    with engine.begin() as conn:
+        for ddl in LEGACY_SCHEMA:
+            conn.execute(text(ddl))
+        conn.execute(text(
+            "INSERT INTO sentproduct VALUES (1, 'Fone A', 80, :t), (2, 'Mouse B', 70, :t)"
+        ), {"t": T0})
+        conn.execute(text(
+            "INSERT INTO sent_product VALUES (1, 'Fone A', 80, :t), (2, 'Teclado C', 90, :t),"
+            " (3, 'Cabo D', 60, '2026-04-02 10:00:00.000000')"
+        ), {"t": T0})
+        conn.execute(text(
+            "INSERT INTO product_performance VALUES (1, 'Fone A', 'https://shopee.com.br/a', :t,"
+            " 0, 3, 1, 2.5, 1, :t)"
+        ), {"t": T0})
+        conn.execute(text(
+            "INSERT INTO scheduled_posts VALUES"
+            " (1, 'Fone A', 'videos/a.mp4', 'videos/a.txt', 'https://s.shopee.com.br/a', :t,"
+            "  'published', 'shopee_video', :t, :t),"
+            " (2, 'Mouse B', 'videos/b.mp4', 'videos/b.txt', 'https://s.shopee.com.br/b', :t,"
+            "  'pending', 'shopee_video', :t, NULL)"
+        ), {"t": T0})
+        conn.execute(text("INSERT INTO price_history VALUES (1, '1001', 49.9, :t)"), {"t": T0})
+    return engine
+
+
+def _cols(conn, table):
+    return {c["name"] for c in inspect(conn).get_columns(table)}
+
+
+def test_migracao_preserva_dados_de_scheduled_posts(tmp_path):
+    engine = make_legacy_db(tmp_path / "legado.db")
+    with engine.begin() as conn:
+        version = run_migrations(conn)
+    assert version == MIGRATIONS[-1][0]
+    with engine.connect() as conn:
+        cols = _cols(conn, "scheduled_posts")
+        assert {"caption", "image_url", "item_id"} <= cols
+        assert "video_path" not in cols and "caption_file" not in cols
+        rows = conn.execute(text("SELECT id, status, affiliate_link FROM scheduled_posts ORDER BY id")).all()
+        assert rows == [
+            (1, "published", "https://s.shopee.com.br/a"),
+            (2, "cancelled", "https://s.shopee.com.br/b"),  # pending de vídeo não sai sem foto
+        ]
+        assert conn.execute(text("SELECT COUNT(*) FROM price_history")).scalar() == 1
+
+
+def test_migracao_e_idempotente(tmp_path):
+    engine = make_legacy_db(tmp_path / "legado.db")
+    with engine.begin() as conn:
+        run_migrations(conn)
+    with engine.begin() as conn:
+        run_migrations(conn)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM scheduled_posts")).scalar() == 2
+        versions = conn.execute(text("SELECT version FROM schema_version")).scalars().all()
+        assert versions == [m[0] for m in MIGRATIONS]
+
+
+def test_banco_novo_recebe_schema_final(tmp_path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'novo.db').as_posix()}")
+    with engine.begin() as conn:
+        run_migrations(conn)
+    with engine.connect() as conn:
+        tables = set(inspect(conn).get_table_names())
+        assert {"scheduled_posts", "sent_product", "price_history", "product_performance"} <= tables

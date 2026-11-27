@@ -1,6 +1,7 @@
-"""Scheduler — processa posts agendados e publica de verdade."""
+"""Scheduler — publica no Telegram os posts agendados pelo agente."""
+from __future__ import annotations
+
 import asyncio
-import os
 from datetime import datetime, timezone
 
 from loguru import logger
@@ -9,80 +10,52 @@ from sqlmodel import select
 
 from config.settings import engine, settings
 from models.db import ScheduledPost
-from models.schemas import ProductOpportunity
-from services.telegram import TelegramService
+from services.telegram import TelegramError, TelegramService
 
 
 class SchedulerService:
-    """Processa posts agendados e executa a publicação real."""
+    """Processa posts pendentes e executa a publicação real."""
 
     def __init__(self, telegram: TelegramService):
         self.telegram = telegram
 
-    async def process_pending_posts(self):
-        """Busca posts pendentes cujo horário já passou e publica via Telegram."""
-        now = datetime.now(timezone.utc)
+    async def _publish(self, post: ScheduledPost) -> None:
+        chat_id = settings.telegram_chat_id
+        if post.image_url:
+            await self.telegram.send_photo(chat_id, post.image_url, post.caption)
+        else:
+            await self.telegram.send_message(chat_id, post.caption)
 
+    async def process_pending_posts(self) -> int:
+        """Publica posts pendentes cujo horário já passou. Retorna quantos saíram."""
+        now = datetime.now(timezone.utc)
+        published = 0
         async with AsyncSession(engine) as session:
             result = await session.execute(
-                select(ScheduledPost)
-                .where(
+                select(ScheduledPost).where(
                     ScheduledPost.status == "pending",
                     ScheduledPost.scheduled_time <= now,
                 )
             )
-            posts = result.scalars().all()
-
-            for post in posts:
-                logger.info(f"📢 Publicando post agendado: {post.product_name}")
-
-                # Lê a legenda do arquivo
-                caption = self._read_caption(post.caption_file)
-
-                # Monta um ProductOpportunity mínimo para o Telegram
-                product = ProductOpportunity(
-                    product_name=post.product_name,
-                    virality_score=0,
-                    target_audience="",
-                    marketing_hook="",
-                    visual_prompt="",
-                    hashtags=[],
-                    source_url=post.affiliate_link,
-                )
-
-                # Publica de verdade via Telegram
-                success = await self.telegram.send_video(
-                    product=product,
-                    video_path=post.video_path,
-                    custom_caption=caption,
-                )
-
-                if success:
-                    post.status = "published"
-                    post.posted_at = now
-                    logger.success(f"✅ Post publicado: {post.product_name}")
-                else:
+            for post in result.scalars().all():
+                try:
+                    await self._publish(post)
+                except TelegramError as exc:
                     post.status = "failed"
-                    logger.error(f"❌ Falha ao publicar: {post.product_name}")
-
+                    logger.error(f"❌ Falha ao publicar {post.product_name}: {exc}")
+                else:
+                    post.status = "published"
+                    post.posted_at = datetime.now(timezone.utc)
+                    published += 1
+                    logger.success(f"✅ Post publicado: {post.product_name}")
                 await session.commit()
+        return published
 
     async def run_loop(self):
         """Loop infinito que checa posts pendentes a cada intervalo."""
         while True:
             try:
                 await self.process_pending_posts()
-            except Exception as e:
-                logger.error(f"Erro no scheduler: {e}")
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"Erro no scheduler: {exc}")
             await asyncio.sleep(settings.scheduler_interval_seconds)
-
-    @staticmethod
-    def _read_caption(caption_file: str) -> str:
-        """Lê a legenda do arquivo. Retorna string vazia se falhar."""
-        try:
-            if caption_file and os.path.exists(caption_file):
-                with open(caption_file, "r", encoding="utf-8") as f:
-                    return f.read().strip()
-        except Exception as e:
-            logger.warning(f"Erro ao ler legenda {caption_file}: {e}")
-        return ""

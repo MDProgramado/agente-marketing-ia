@@ -2,159 +2,56 @@
 
 ## Visão Geral
 
-Agente Python assíncrono que descobre produtos da Shopee em tendência, gera links de afiliado pela API oficial e publica vídeos com legenda em canais do Telegram organizados por nicho. Alvo futuro: Mercado Livre e WhatsApp.
+Agente Python assíncrono que descobre produtos da Shopee pela API oficial de afiliados, calcula um score determinístico com dados reais, gera link curto de afiliado e publica foto + legenda em canais do Telegram por nicho. Alvo futuro: Mercado Livre e WhatsApp.
 
-## Arquitetura
+## Fluxo
 
 ```mermaid
 graph TD
-    A["Loop principal (a cada 6h)"] --> B["Sorteia nicho (config/niches.py)"]
-    B --> C["SearchService — Serper API"]
-    C --> D["AnalysisService — LLM via OpenRouter"]
-    D --> E{"Score ≥ min_virality_score?"}
-    E -->|Sim| F["VideoService — yt-dlp"]
-    E -->|Não| G["Pula produto"]
-    F --> H["VideoEditorService (opcional)"]
-    H --> I["CaptionService — LLM"]
-    I --> J["ShopeeService — API de afiliados"]
-    J --> K["SchedulerService — post agendado"]
-    K --> L["TelegramService — envio"]
-    L --> M["models/db.py — persistência"]
+    A["Loop principal (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia nicho (config/niches.py)"]
+    B --> C["ShopeeService.search_products: productOfferV2"]
+    C --> D["scoring.calculate_score: vendas, nota, desconto, comissão"]
+    D --> E{"score >= MIN_SCORE e tem imagem?"}
+    E -->|Não| X["Pula"]
+    E -->|Sim| F["is_real_promotion: mediana de price_history"]
+    F --> G["ShopeeService.generate_short_link (productLink)"]
+    G -->|recusado| X
+    G --> H["CaptionService: LLM gera só a frase de copy"]
+    H --> I["build_post_caption: preço/desconto/link em código"]
+    I --> J["scheduled_posts (pending)"]
+    J --> K["SchedulerService → TelegramService.send_photo"]
 ```
 
-## Estrutura de Arquivos
+## Estrutura
 
-| Arquivo | Função |
+| Caminho | Função |
 |---------|--------|
-| `main.py` | Entrypoint: inicializa o agente e roda `MarketingAgent.start()` |
-| `core/agent.py` | Orquestrador `MarketingAgent`: ciclo principal, memória de produtos, agendamento e resolução de link |
-| `core/scheduler.py` | `SchedulerService`: publica posts pendentes e lê arquivos de legenda |
-| `services/search.py` | `SearchService`: tendências, vídeos e URL do produto via Serper |
-| `services/analysis.py` | `AnalysisService`: análise de mercado com resposta estruturada (`instructor`) |
-| `services/video.py` | `VideoService`: priorização, filtro e download de vídeos com `yt-dlp` |
-| `services/video_editor.py` | `VideoEditorService`: edição opcional (Whisper + LLM + FFmpeg) |
-| `services/caption.py` | `CaptionService`: geração de legendas e fallback |
-| `services/telegram.py` | `TelegramService`: envio de vídeo e mensagens |
-| `services/shopee.py` | `ShopeeService`: geração de link de afiliado pela API oficial |
-| `models/db.py` | Modelos SQLModel: `SentProduct`, `ProductPerformance`, `ScheduledPost` |
-| `models/schemas.py` | Schemas Pydantic usados pelo LLM e pelos serviços |
-| `models/__init__.py` | Re-exports do pacote `models` |
-| `config/settings.py` | Configuração centralizada carregada do `.env` |
-| `config/niches.py` | Lista de nichos sorteados a cada ciclo |
-| `dashboard/app.py` | API FastAPI do dashboard: `/`, `/health`, `/api/products` |
-| `debug_telegram.py` | Script de diagnóstico do bot do Telegram |
-| `test_setup.py` | Verificação manual de imports e integração dos serviços |
-| `requirements.txt` | Dependências do projeto |
-| `.env.example` | Modelo das variáveis de ambiente (sem valores reais) |
-| `Dockerfile` | Container Python 3.12-slim com FFmpeg |
-| `AGENTS.md` | Regras de segurança, afiliados, verificação e commits |
+| `main.py` | Entrypoint (`--dry-run` simula um ciclo sem gravar nem enviar) |
+| `core/agent.py` | `MarketingAgent`: descoberta, score, promoção, link, copy, agendamento |
+| `core/scheduler.py` | `SchedulerService`: publica posts pendentes no Telegram |
+| `services/shopee.py` | Cliente GraphQL próprio da Shopee Affiliate Open API (assinatura SHA256, retry no erro 10030) |
+| `services/scoring.py` | Score determinístico e regra de queda real de preço |
+| `services/caption.py` | Copy via LLM (sanitizada) e montagem determinística da legenda |
+| `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
+| `models/db.py` | Tabelas SQLModel |
+| `models/migrations.py` | Migrações versionadas (`schema_version`) |
+| `models/schemas.py` | `ProductOpportunity` |
+| `config/settings.py` | Configuração via `.env` (`pydantic-settings`) e engine do banco |
+| `config/niches.py` | Keywords de busca por nicho |
+| `dashboard/app.py` | Dashboard FastAPI |
+| `scripts/smoke_shopee.py` | Smoke test com credenciais reais (`--introspect` mostra o schema) |
+| `scripts/debug_telegram.py` | Diagnóstico do bot do Telegram |
+| `tests/` | Testes pytest (APIs mockadas com `httpx.MockTransport`) |
 
-## Stack Tecnológica
+## Regras
 
-| Categoria | Tecnologia |
-|-----------|-----------|
-| **Linguagem** | Python async (3.12 no Docker) |
-| **LLM** | GPT-4o-mini via OpenRouter (configurável em `LLM_MODEL`) |
-| **Respostas estruturadas** | `instructor` + Pydantic |
-| **Busca web** | Serper API |
-| **Download de vídeo** | `yt-dlp` + FFmpeg |
-| **Edição de vídeo (desativada)** | Whisper (lazy) + LLM + FFmpeg via `subprocess` |
-| **Banco de dados** | SQLite + aiosqlite (async) |
-| **ORM** | SQLModel / SQLAlchemy |
-| **Afiliados** | Shopee Affiliate API |
-| **Notificações** | Telegram Bot API |
-| **Dashboard** | FastAPI + Jinja2 |
-| **Deploy** | Docker |
+Ver `AGENTS.md`: link de afiliado sempre pela API oficial, nada de URL crua nem parâmetros de tracking de terceiros, e o LLM nunca decide preço, desconto ou link.
 
-## Componentes Principais
+## Desenvolvimento
 
-### 1. Coleta de tendências (`services/search.py`)
-Busca no Google via Serper com filtro `site:shopee.com.br`, em português e localizado para o Brasil.
-
-### 2. Análise de mercado (`services/analysis.py`)
-Envia os resultados ao LLM com `instructor` e classifica cada oportunidade com `virality_score`; só produtos acima de `MIN_VIRALITY_SCORE` seguem no fluxo.
-
-### 3. Busca e download de vídeos (`services/video.py`)
-Busca vídeos via Serper, prioriza YouTube e Shopee, filtra conteúdos genéricos e baixa com `yt-dlp` (máximo 720p).
-
-### 4. Edição de vídeo (`services/video_editor.py`)
-Pipeline v2: transcrição com Whisper, identificação de momentos virais pelo LLM e corte/concatenação com FFmpeg. Desativada por padrão (`ENABLE_VIDEO_EDITING=false`); Whisper é carregado sob demanda.
-
-### 5. Geração de legendas (`services/caption.py`)
-Legenda em português com emojis, CTA e hashtags, com template de fallback.
-
-### 6. Link de afiliado (`services/shopee.py`)
-Geração do link pela API oficial da Shopee. O agente funciona sem `shopee_affiliate` instalado, mas nesse caso não gera links de afiliado.
-
-### 7. Agendamento e publicação (`core/scheduler.py`)
-Posts são salvos em `ScheduledPost` com delay padrão de 2 horas; o scheduler publica pendências em background.
-
-### 8. Orquestração (`core/agent.py`)
-`MarketingAgent` monta os clientes compartilhados, instancia os serviços, controla concorrência de buscas e executa o ciclo completo.
-
-## Modelos de Dados
-
-```mermaid
-erDiagram
-    SentProduct {
-        int id PK
-        string product_name
-        int virality_score
-        datetime sent_at
-    }
-    ProductPerformance {
-        int id PK
-        string product_name
-        string source_url
-        datetime posted_at
-        int views
-        int clicks
-        int orders
-        float commission_earned
-        int items_sold
-        datetime last_updated
-    }
-    ScheduledPost {
-        int id PK
-        string product_name
-        string video_path
-        string caption_file
-        string affiliate_link
-        datetime scheduled_time
-        string status
-        string social_media
-        datetime created_at
-        datetime posted_at
-    }
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest
+python -c "import main"
+python main.py --dry-run
 ```
-
-## Configuração
-
-As variáveis estão listadas em `.env.example` e carregadas por `config/settings.py` via `pydantic-settings`. Nunca committar `.env`. O FFmpeg é detectado automaticamente no PATH ou via `imageio-ffmpeg`; `FFMPEG_PATH` permite informar um caminho explícito.
-
-## Dashboard
-
-- `/`: página HTML com métricas e tabelas de produtos e posts agendados.
-- `/health`: health check usado pelo Dockerfile.
-- `/api/products`: API JSON com produtos e desempenho.
-
-## Pontos de Atenção
-
-- Nunca publicar URL crua de produto nem URL com parâmetros de tracking de terceiros; links de afiliado devem vir da API oficial (`AGENTS.md`).
-- `_resolve_affiliate_link` em `core/agent.py` ainda pode retornar a URL de origem quando a API de afiliados não está disponível — revisar antes de publicar.
-- `openai-whisper` é opcional e só é necessário quando `ENABLE_VIDEO_EDITING=true`.
-- Os campos de métricas de `ProductPerformance` são registrados, mas não recebem atualização automática.
-
-## Fluxo de Execução
-
-1. Inicializa banco, FFmpeg e scheduler em background.
-2. Sorteia um nicho de `config/niches.py`.
-3. Busca tendências com `SearchService`.
-4. Analisa resultados com `AnalysisService`.
-5. Para cada produto acima do limite de viralidade e ainda não enviado:
-   - baixa vídeo de review/unboxing;
-   - gera legenda com `CaptionService`;
-   - obtém link de afiliado com `ShopeeService`;
-   - agenda o post e envia ao Telegram;
-   - registra produto e desempenho no banco.
-6. Aguarda `CYCLE_INTERVAL_HOURS` e repete o ciclo.
