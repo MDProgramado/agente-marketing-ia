@@ -15,7 +15,10 @@ class ProductOpportunity(BaseModel):
     product_name: str = Field(..., description="Nome curto do produto.")
     score: int = Field(..., ge=0, le=100, description="Score determinístico 0-100.")
     source_url: Optional[str] = Field(
-        None, description="offerLink do produto na Shopee (link de afiliado)."
+        None, description="offerLink devolvido pela Shopee (não é postado)."
+    )
+    product_link: Optional[str] = Field(
+        None, description="productLink da Shopee; origem do link curto com sub_ids."
     )
     price: Optional[float] = Field(None, description="Preço atual do produto.")
     discount: Optional[float] = Field(

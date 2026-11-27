@@ -16,16 +16,17 @@ SHOPEE_PAYLOAD = {
         "productOfferV2": {
             "nodes": [
                 {
-                    "itemId": "item1",
-                    "shopId": "shop1",
+                    "itemId": 1001,
+                    "shopId": 2002,
                     "productName": "Fone de Ouvido Bluetooth",
-                        "price": 49.90,
-                        "discount": 100,
-                        "commission": 50.0,
-                        "sales": 10000,
-                        "ratingStar": 5,
-                    "image": "https://cdn/img.jpg",
-                    "offerLink": "https://shopee.com.br/product/1",
+                    "price": "49.90",
+                    "priceDiscountRate": 100,
+                    "commission": "50.0",
+                    "sales": 10000,
+                    "ratingStar": "5",
+                    "imageUrl": "https://cdn/img.jpg",
+                    "productLink": "https://shopee.com.br/product/2002/1001",
+                    "offerLink": "https://s.shopee.com.br/abc",
                 }
             ]
         }
@@ -56,7 +57,8 @@ def test_dry_run_imprime_e_nao_envia(monkeypatch):
     shopee = ShopeeService(app_id="app", secret="secret", http_client=http)
 
     async def fake_generate_affiliate_link(url):
-        return "https://shope.ee/abc123"
+        assert url == "https://shopee.com.br/product/2002/1001"
+        return "https://s.shopee.com.br/abc123"
 
     shopee.generate_affiliate_link = fake_generate_affiliate_link
 
@@ -85,7 +87,7 @@ def test_dry_run_imprime_e_nao_envia(monkeypatch):
     assert nome == "Fone de Ouvido Bluetooth"
     assert 0 <= score <= 100
     assert ok is True
-    assert captured["product_id"] == "item1"
+    assert captured["product_id"] == "1001"
     assert captured["price"] == 49.90
 
     asyncio.run(agent.http_client.aclose())
