@@ -140,3 +140,71 @@ def test_score_baixo_e_sem_imagem_sao_ignorados(fresh_db):
     sem_imagem = {**NODE, "itemId": 2, "productName": "Sem imagem", "imageUrl": None}
     agent, _ = _make_agent([fraco, sem_imagem])
     assert asyncio.run(agent.run()) == 0
+
+
+def test_agente_falha_ao_iniciar_sem_canais(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(agent_mod.settings, "telegram_channels", {})
+    monkeypatch.setattr(agent_mod.settings, "telegram_chat_id", "-100antigo")
+    with pytest.raises(agent_mod.ConfigError, match="TELEGRAM_CHANNELS"):
+        MarketingAgent()
+
+
+def test_agente_falha_ao_iniciar_sem_credenciais_shopee(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(agent_mod.settings, "shopee_api_app_id", "")
+    with pytest.raises(ShopeeAPIError, match="obrigat"):
+        MarketingAgent()
+
+
+def test_construtor_real_monta_servicos():
+    agent = MarketingAgent()
+    try:
+        assert agent.shopee.is_available
+        assert agent.scheduler.telegram is agent.telegram
+        assert agent.metrics.shopee is agent.shopee
+    finally:
+        asyncio.run(agent.aclose())
+
+
+def test_start_dry_run_migra_e_nao_envia(fresh_db):
+    agent, _ = _make_agent([NODE])
+    closed = {}
+
+    async def fake_close():
+        closed["ok"] = True
+
+    agent.aclose = fake_close
+    asyncio.run(agent.start(dry_run=True))
+    assert closed == {"ok": True}
+    assert agent.telegram.sent == []
+    assert asyncio.run(_all(ScheduledPost)) == []
+
+
+def test_erro_da_shopee_na_busca_encerra_ciclo_sem_quebrar(fresh_db):
+    agent, _ = _make_agent([])
+
+    async def boom(keyword, limit=20):
+        raise ShopeeAPIError("fora do ar", code="500")
+
+    agent.shopee.search_products = boom
+    assert asyncio.run(agent.run()) == 0
+
+
+def test_produto_com_dados_invalidos_e_ignorado(fresh_db):
+    ruim = {**NODE, "itemId": 5, "ratingStar": "9"}  # nota > 5 invalida o schema
+    agent, _ = _make_agent([ruim, NODE])
+    assert asyncio.run(agent.run()) == 1
+
+
+def test_promocao_real_aparece_na_legenda(fresh_db):
+    from services.scoring import capture_price
+
+    for price in (100.0, 100.0, 100.0):
+        asyncio.run(capture_price("1001", price))
+    agent, _ = _make_agent([NODE])  # preço atual 49.90: queda de ~50%
+    assert asyncio.run(agent.run()) == 1
+    post = asyncio.run(_all(ScheduledPost))[0]
+    assert "PROMOÇÃO" in post.caption

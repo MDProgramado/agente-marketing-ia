@@ -2,14 +2,13 @@
 
 O schema de bancos legados é levado até aqui por ``models/migrations.py``.
 """
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from sqlmodel import Field, SQLModel
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class SentProduct(SQLModel, table=True):
@@ -18,11 +17,11 @@ class SentProduct(SQLModel, table=True):
     Linhas legadas (antes da migração 002) têm ``item_id`` nulo.
     """
     __tablename__ = "sent_product"
-    id: Optional[int] = Field(default=None, primary_key=True)
-    item_id: Optional[str] = Field(default=None, unique=True, index=True)
+    id: int | None = Field(default=None, primary_key=True)
+    item_id: str | None = Field(default=None, unique=True, index=True)
     product_name: str = Field(index=True)
     score: int = 0
-    niche: Optional[str] = None
+    niche: str | None = None
     sent_at: datetime = Field(default_factory=_now)
 
 
@@ -33,23 +32,23 @@ class ScheduledPost(SQLModel, table=True):
     também link_refused, cancelled, expired.
     """
     __tablename__ = "scheduled_posts"
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     product_name: str
-    item_id: Optional[str] = Field(default=None, index=True)
-    shop_id: Optional[str] = None
-    niche: Optional[str] = Field(default=None, index=True)
-    channel_id: Optional[str] = Field(default=None, index=True)
-    sub_ids: Optional[str] = None  # JSON: lista de sub_ids enviados à Shopee
-    price: Optional[float] = None
+    item_id: str | None = Field(default=None, index=True)
+    shop_id: str | None = None
+    niche: str | None = Field(default=None, index=True)
+    channel_id: str | None = Field(default=None, index=True)
+    sub_ids: str | None = None  # JSON: lista de sub_ids enviados à Shopee
+    price: float | None = None
     image_url: str = ""
     caption: str = ""
     affiliate_link: str = ""
     scheduled_time: datetime
     status: str = Field(default="pending", index=True)
     created_at: datetime = Field(default_factory=_now)
-    sending_at: Optional[datetime] = None
-    posted_at: Optional[datetime] = None
-    telegram_message_id: Optional[int] = None
+    sending_at: datetime | None = None
+    posted_at: datetime | None = None
+    telegram_message_id: int | None = None
 
 
 class AffiliateConversion(SQLModel, table=True):
@@ -60,24 +59,24 @@ class AffiliateConversion(SQLModel, table=True):
     """
     __tablename__ = "affiliate_conversion"
     conversion_id: str = Field(primary_key=True)
-    post_id: Optional[int] = Field(default=None, index=True)
+    post_id: int | None = Field(default=None, index=True)
     utm_content: str = ""
     orders: int = 0
     items_sold: int = 0
     net_commission: float = 0.0
-    purchase_time: Optional[datetime] = None
+    purchase_time: datetime | None = None
     updated_at: datetime = Field(default_factory=_now)
 
 
 class ProductPerformance(SQLModel, table=True):
     """Métricas agregadas por post (atualizadas por core/metrics.py)."""
     __tablename__ = "product_performance"
-    id: Optional[int] = Field(default=None, primary_key=True)
-    post_id: Optional[int] = Field(default=None, unique=True, index=True)
+    id: int | None = Field(default=None, primary_key=True)
+    post_id: int | None = Field(default=None, unique=True, index=True)
     product_name: str = Field(index=True)
     source_url: str
-    niche: Optional[str] = Field(default=None, index=True)
-    channel_id: Optional[str] = Field(default=None, index=True)
+    niche: str | None = Field(default=None, index=True)
+    channel_id: str | None = Field(default=None, index=True)
     posted_at: datetime
     views: int = 0
     clicks: int = 0
@@ -91,7 +90,7 @@ class PriceHistory(SQLModel, table=True):
     """Histórico de preços capturados por produto (para regra de promoção real)."""
 
     __tablename__ = "price_history"
-    id: Optional[int] = Field(default=None, primary_key=True)
+    id: int | None = Field(default=None, primary_key=True)
     product_id: str = Field(index=True, description="ID do item na Shopee.")
     price: float = Field(..., description="Preço capturado no momento.")
     captured_at: datetime = Field(default_factory=_now)

@@ -7,8 +7,8 @@ Nunca envolve LLM.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 
 from config.settings import settings
 from models.db import PriceHistory
@@ -19,15 +19,15 @@ def _clamp(value: float, minimum: float = 0.0, maximum: float = 100.0) -> float:
 
 
 def calculate_score(
-    sales: Optional[int] = None,
-    rating: Optional[float] = None,
-    discount: Optional[float] = None,
-    commission: Optional[float] = None,
+    sales: int | None = None,
+    rating: float | None = None,
+    discount: float | None = None,
+    commission: float | None = None,
     *,
-    weight_sales: Optional[float] = None,
-    weight_rating: Optional[float] = None,
-    weight_discount: Optional[float] = None,
-    weight_commission: Optional[float] = None,
+    weight_sales: float | None = None,
+    weight_rating: float | None = None,
+    weight_discount: float | None = None,
+    weight_commission: float | None = None,
 ) -> int:
     """Retorna score determinístico de 0 a 100.
 
@@ -73,7 +73,7 @@ def is_real_promotion(
     current_price: float,
     historical_prices: Iterable[float],
     *,
-    min_pct: Optional[float] = None,
+    min_pct: float | None = None,
 ) -> bool:
     """Verifica se o preço atual está pelo menos X% abaixo da mediana histórica.
 
@@ -109,7 +109,6 @@ async def capture_price(
 ) -> None:
     """Grava um ponto de preço no histórico (tabela price_history)."""
     from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession
-    from sqlmodel import select
 
     from config.settings import engine
 
@@ -118,7 +117,7 @@ async def capture_price(
             PriceHistory(
                 product_id=product_id,
                 price=price,
-                captured_at=datetime.now(timezone.utc),
+                captured_at=datetime.now(UTC),
             )
         )
         await session.commit()
@@ -126,7 +125,7 @@ async def capture_price(
 
 async def get_recent_prices(
     product_id: str,
-    days: Optional[int] = None,
+    days: int | None = None,
 ) -> list[float]:
     """Retorna preços capturados nos últimos ``days`` dias."""
     from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession
@@ -135,7 +134,7 @@ async def get_recent_prices(
     from config.settings import engine
 
     window = settings.price_history_days if days is None else days
-    since = datetime.now(timezone.utc) - timedelta(days=window)
+    since = datetime.now(UTC) - timedelta(days=window)
     async with SAAsyncSession(engine) as session:
         result = await session.execute(
             select(PriceHistory.price).where(

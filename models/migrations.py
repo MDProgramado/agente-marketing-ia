@@ -15,7 +15,7 @@ A versão aplicada fica em ``schema_version``. Uso:
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from loguru import logger
 from sqlalchemy import inspect, text
@@ -179,7 +179,7 @@ def run_migrations(conn: Connection) -> int:
         migrate(conn)
         conn.execute(
             text("INSERT INTO schema_version (version, name, applied_at) VALUES (:v, :n, :t)"),
-            {"v": number, "n": name, "t": datetime.now(timezone.utc)},
+            {"v": number, "n": name, "t": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")},
         )
         version = number
     SQLModel.metadata.create_all(conn)

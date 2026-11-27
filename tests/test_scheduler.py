@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +17,7 @@ from services.telegram import TelegramError
 TEC = "-100tec"
 PET = "-100pet"
 # 15:00 UTC = 12:00 em São Paulo (dentro da janela padrão 8–22).
-NOON_SP = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
+NOON_SP = datetime(2026, 11, 27, 15, 0, tzinfo=UTC)
 
 
 class FakeTelegram:
@@ -158,7 +158,7 @@ def test_fora_da_janela_nao_publica(fresh_db):
     _run(_add(created=NOON_SP - timedelta(hours=14)))
     tg = FakeTelegram()
     # 06:00 UTC = 03:00 em São Paulo
-    assert _run(SchedulerService(tg).process_pending_posts(datetime(2026, 11, 27, 6, tzinfo=timezone.utc))) == 0
+    assert _run(SchedulerService(tg).process_pending_posts(datetime(2026, 11, 27, 6, tzinfo=UTC))) == 0
     assert tg.sent == []
 
 
@@ -180,14 +180,14 @@ def test_canal_fora_da_config_nao_recebe(fresh_db):
     [(15, 8, 22, True), (10, 8, 22, False), (1, 8, 22, False), (1, 20, 2, True), (14, 20, 2, False), (3, 0, 0, True)],
 )
 def test_janela(hour_utc, start, end, expected):
-    now = datetime(2026, 11, 27, hour_utc, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 27, hour_utc, tzinfo=UTC)
     assert in_posting_window(now, start, end, "America/Sao_Paulo") is expected
 
 
 def test_inicio_do_dia_local():
     # 02:00 UTC do dia 28 ainda é dia 27 em São Paulo (UTC-3).
-    assert start_of_local_day(datetime(2026, 11, 28, 2, tzinfo=timezone.utc), "America/Sao_Paulo") == datetime(
-        2026, 11, 27, 3, tzinfo=timezone.utc
+    assert start_of_local_day(datetime(2026, 11, 28, 2, tzinfo=UTC), "America/Sao_Paulo") == datetime(
+        2026, 11, 27, 3, tzinfo=UTC
     )
 
 

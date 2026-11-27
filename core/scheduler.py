@@ -15,7 +15,7 @@ mínimo entre posts e janela de horário de postagem.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -36,7 +36,7 @@ def _utc(dt: datetime | None) -> datetime | None:
     """SQLite devolve datetime sem fuso; tudo é gravado em UTC."""
     if dt is None or dt.tzinfo is not None:
         return dt
-    return dt.replace(tzinfo=timezone.utc)
+    return dt.replace(tzinfo=UTC)
 
 
 def in_posting_window(now: datetime, start: int, end: int, tz: str) -> bool:
@@ -51,7 +51,7 @@ def in_posting_window(now: datetime, start: int, end: int, tz: str) -> bool:
 
 def start_of_local_day(now: datetime, tz: str) -> datetime:
     local = now.astimezone(ZoneInfo(tz))
-    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
 
 
 class SchedulerService:
@@ -133,7 +133,7 @@ class SchedulerService:
         async with AsyncSession(engine) as session:
             values: dict = {"status": status}
             if status == "published":
-                values["posted_at"] = datetime.now(timezone.utc)
+                values["posted_at"] = datetime.now(UTC)
                 values["telegram_message_id"] = message_id
             await session.execute(
                 update(ScheduledPost).where(ScheduledPost.id == post_id).values(**values)
@@ -143,7 +143,7 @@ class SchedulerService:
     # --- Ciclo ---
     async def process_pending_posts(self, now: datetime | None = None) -> int:
         """Publica no máximo um post por canal por rodada. Retorna quantos saíram."""
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         await self.expire_stale(now)
         if not in_posting_window(
             now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone
@@ -205,7 +205,7 @@ class SchedulerService:
         if settings.heartbeat_path:
             path = Path(settings.heartbeat_path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+            path.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
 
     async def run_loop(self):
         """Loop infinito: recupera interrompidos uma vez e checa pendentes a cada intervalo."""

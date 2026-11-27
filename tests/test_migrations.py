@@ -1,6 +1,7 @@
 """Migrações aplicadas sobre um banco de exemplo com o schema legado real."""
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import create_engine, inspect, text
 
 from models.migrations import MIGRATIONS, run_migrations
@@ -26,8 +27,24 @@ LEGACY_SCHEMA = [
 T0 = "2026-04-01 10:00:00.000000"
 
 
-def make_legacy_db(path):
+_ENGINES = []
+
+
+@pytest.fixture(autouse=True)
+def _dispose_engines():
+    yield
+    while _ENGINES:
+        _ENGINES.pop().dispose()
+
+
+def _engine(path):
     engine = create_engine(f"sqlite:///{path.as_posix()}")
+    _ENGINES.append(engine)
+    return engine
+
+
+def make_legacy_db(path):
+    engine = _engine(path)
     with engine.begin() as conn:
         for ddl in LEGACY_SCHEMA:
             conn.execute(text(ddl))
@@ -87,7 +104,7 @@ def test_migracao_e_idempotente(tmp_path):
 
 
 def test_banco_novo_recebe_schema_final(tmp_path):
-    engine = create_engine(f"sqlite:///{(tmp_path / 'novo.db').as_posix()}")
+    engine = _engine(tmp_path / "novo.db")
     with engine.begin() as conn:
         run_migrations(conn)
     with engine.connect() as conn:
@@ -109,14 +126,16 @@ def test_migracao_002_consolida_sent_product(tmp_path):
             conn, "scheduled_posts"
         )
         assert {"post_id", "niche", "channel_id"} <= _cols(conn, "product_performance")
-        perf = conn.execute(text("SELECT product_name, clicks, orders, commission_earned FROM product_performance")).all()
+        perf = conn.execute(
+            text("SELECT product_name, clicks, orders, commission_earned FROM product_performance")
+        ).all()
         assert perf == [("Fone A", 3, 1, 2.5)]
         assert inspect(conn).has_table("affiliate_conversion")
 
 
 def test_schema_migrado_igual_ao_schema_novo(tmp_path):
     legado = make_legacy_db(tmp_path / "legado.db")
-    novo = create_engine(f"sqlite:///{(tmp_path / 'novo.db').as_posix()}")
+    novo = _engine(tmp_path / "novo.db")
     for eng in (legado, novo):
         with eng.begin() as conn:
             run_migrations(conn)
@@ -129,7 +148,6 @@ def test_dedup_por_item_id_no_banco_migrado(tmp_path):
     engine = make_legacy_db(tmp_path / "legado.db")
     with engine.begin() as conn:
         run_migrations(conn)
-    import pytest
     from sqlalchemy.exc import IntegrityError
 
     with engine.begin() as conn:

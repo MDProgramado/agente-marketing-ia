@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,7 +48,7 @@ async def _seed_posts():
             s.add(ScheduledPost(
                 product_name=f"Produto {niche}", niche=niche, channel_id=channel,
                 affiliate_link=f"https://s.shopee.com.br/{niche}", status="published",
-                scheduled_time=datetime.now(timezone.utc), posted_at=datetime.now(timezone.utc),
+                scheduled_time=datetime.now(UTC), posted_at=datetime.now(UTC),
             ))
         await s.commit()
         return [p.id for p in (await s.execute(select(ScheduledPost).order_by(ScheduledPost.id))).scalars()]
