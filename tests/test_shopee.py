@@ -107,13 +107,17 @@ def test_product_offer_sucesso():
             "productOfferV2": {
                 "nodes": [
                     {
-                        "price": 49.9,
-                        "discount": 15,
-                        "commission": 3.0,
+                        "itemId": 222,
+                        "shopId": 111,
+                        "productName": "Fone",
+                        "price": "49.9",
+                        "priceDiscountRate": 15,
+                        "commission": "3.0",
                         "sales": 120,
-                        "rating": 4.8,
-                        "image": "https://cdn/image.jpg",
-                        "offerLink": "https://shopee.com.br/oferta",
+                        "ratingStar": "4.8",
+                        "imageUrl": "https://cdn/image.jpg",
+                        "productLink": "https://shopee.com.br/product/111/222",
+                        "offerLink": "https://s.shopee.com.br/abc",
                     }
                 ]
             }
@@ -125,13 +129,13 @@ def test_product_offer_sucesso():
         chamada["n"] += 1
         payload = json.loads(request.content.decode("utf-8"))
         assert "productOfferV2" in payload["query"]
-        assert payload["variables"]["shopId"] == "loja1"
-        assert payload["variables"]["itemId"] == "item2"
+        assert payload["variables"]["shopId"] == 111
+        assert payload["variables"]["itemId"] == 222
         return _json_response(200, corpo)
 
     service = _make_service(handler)
     try:
-        oferta = asyncio.run(service.product_offer("loja1", "item2"))
+        oferta = asyncio.run(service.product_offer("111", "222"))
     finally:
         asyncio.run(_aclose(service))
 
@@ -140,9 +144,88 @@ def test_product_offer_sucesso():
     assert oferta["discount"] == 15
     assert oferta["commission"] == 3.0
     assert oferta["sales"] == 120
-    assert oferta["rating"] == 4.8
-    assert oferta["image"] == "https://cdn/image.jpg"
-    assert oferta["offerLink"] == "https://shopee.com.br/oferta"
+    assert oferta["ratingStar"] == 4.8
+    assert oferta["imageUrl"] == "https://cdn/image.jpg"
+    assert oferta["itemId"] == "222"
+    assert oferta["productLink"] == "https://shopee.com.br/product/111/222"
+
+
+def test_product_offer_sem_resultado():
+    service = _make_service(lambda r: _json_response(200, {"data": {"productOfferV2": {"nodes": []}}}))
+    try:
+        with pytest.raises(ShopeeAPIError) as excinfo:
+            asyncio.run(service.product_offer("1", "2"))
+    finally:
+        asyncio.run(_aclose(service))
+    assert excinfo.value.code == "offer_not_found"
+
+
+def test_search_products_normaliza_campos():
+    corpo = {"data": {"productOfferV2": {"nodes": [
+        {"itemId": 9, "shopId": 8, "productName": "X", "price": "10.5",
+         "priceDiscountRate": 30, "sales": "7", "ratingStar": "4.5"},
+    ]}}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        assert payload["variables"] == {"keyword": "fone", "limit": 20}
+        return _json_response(200, corpo)
+
+    service = _make_service(handler)
+    try:
+        nodes = asyncio.run(service.search_products("fone"))
+    finally:
+        asyncio.run(_aclose(service))
+    assert nodes[0]["discount"] == 30
+    assert nodes[0]["price"] == 10.5
+    assert nodes[0]["sales"] == 7
+    assert nodes[0]["itemId"] == "9"
+
+
+def test_url_de_outro_dominio_e_recusada_sem_chamar_api():
+    chamada = {"n": 0}
+
+    def handler(request):
+        chamada["n"] += 1
+        return _json_response(200, {})
+
+    service = _make_service(handler)
+    try:
+        for url in ("https://evil.com/shopee.com.br", "http://shopee.com.br/x",
+                    "https://shopee.com.br.evil.com/x", ""):
+            with pytest.raises(ShopeeAPIError):
+                asyncio.run(service.generate_short_link(url))
+    finally:
+        asyncio.run(_aclose(service))
+    assert chamada["n"] == 0
+
+
+def test_remove_parametros_de_tracking():
+    from services.shopee import clean_shopee_url
+
+    url = "https://shopee.com.br/p-i.1.2?utm_source=x&af_siteid=9&sp_atk=a&size=G"
+    assert clean_shopee_url(url) == "https://shopee.com.br/p-i.1.2?size=G"
+
+
+def test_sub_ids_invalidos():
+    service = _make_service(lambda r: _json_response(200, {}))
+    try:
+        with pytest.raises(ShopeeAPIError, match="Máximo"):
+            asyncio.run(service.generate_short_link("https://shopee.com.br/p", sub_ids=list("abcdef")))
+        with pytest.raises(ShopeeAPIError, match="inválido"):
+            asyncio.run(service.generate_short_link("https://shopee.com.br/p", sub_ids=["com-hifen"]))
+    finally:
+        asyncio.run(_aclose(service))
+
+
+def test_link_recusado_sem_short_link():
+    service = _make_service(lambda r: _json_response(200, {"data": {"generateShortLink": None}}))
+    try:
+        with pytest.raises(ShopeeAPIError) as excinfo:
+            asyncio.run(service.generate_short_link("https://shopee.com.br/p"))
+    finally:
+        asyncio.run(_aclose(service))
+    assert excinfo.value.code == "link_refused"
 
 
 def test_conversion_report_sucesso():

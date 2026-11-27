@@ -119,12 +119,12 @@ class MarketingAgent:
         Retorna vazio se não houver offerLink ou se a API recusar gerar o
         link. Nunca devolve URL crua de produto.
         """
-        offer_link = product.source_url or product.offer_link if hasattr(product, "offer_link") else product.source_url
-        if not offer_link:
+        origin = product.product_link
+        if not origin:
             return ""
 
         try:
-            affiliate_url = await self.shopee.generate_affiliate_link(offer_link)
+            affiliate_url = await self.shopee.generate_affiliate_link(origin)
         except ShopeeAPIError as exc:
             logger.error(
                 f"Falha ao gerar link de afiliado para {product.product_name}: {exc}"
@@ -197,9 +197,9 @@ class MarketingAgent:
             )
             return False
 
-        # Grava preço e avalia regra de promoção real
-        await self._record_price(product)
+        # Avalia a regra de promoção com o histórico ANTERIOR e só então grava o preço
         promo = await self._is_promotion(product)
+        await self._record_price(product)
         promo_tag = "PROMOÇÃO" if promo else "preço normal"
         logger.info(
             f"💰 {product.product_name} — score {product.score} | preço R${product.price} | {promo_tag}"
@@ -287,6 +287,7 @@ class MarketingAgent:
                         commission=raw.get("commission"),
                     ),
                     source_url=raw.get("offerLink"),
+                    product_link=raw.get("productLink"),
                     price=raw.get("price"),
                     discount=raw.get("discount"),
                     commission=raw.get("commission"),

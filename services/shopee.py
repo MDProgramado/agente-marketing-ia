@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from typing import Any, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
@@ -35,6 +37,78 @@ from config.settings import settings
 API_URL = "https://open-api.affiliate.shopee.com.br/graphql"
 
 MAX_SUB_IDS = 5
+_SUB_ID_RE = re.compile(r"^[A-Za-z0-9]{1,50}$")
+
+# Parâmetros de rastreamento de terceiros que nunca devem ir para o link postado.
+_TRACKING_PREFIXES = ("utm_", "af_", "fbclid", "gclid", "smtt", "sp_atk", "xptdk", "mmp_pid")
+
+
+def clean_shopee_url(url: str) -> str:
+    """Valida que a URL é da Shopee Brasil e remove parâmetros de tracking.
+
+    Levanta ShopeeAPIError se o host não for ``shopee.com.br`` (ou subdomínio).
+    """
+    parts = urlsplit(url or "")
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not (host == "shopee.com.br" or host.endswith(".shopee.com.br")):
+        raise ShopeeAPIError("URL inválida para Shopee Brasil", code="invalid_url")
+    query = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith(_TRACKING_PREFIXES)
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+
+
+def validate_sub_ids(sub_ids: Optional[list[str]]) -> list[str]:
+    """Garante no máximo 5 sub_ids alfanuméricos (regra da Shopee)."""
+    ids = list(sub_ids or [])
+    if len(ids) > MAX_SUB_IDS:
+        raise ShopeeAPIError(f"Máximo de {MAX_SUB_IDS} sub_ids", code="invalid_sub_ids")
+    for sub_id in ids:
+        if not _SUB_ID_RE.match(sub_id):
+            raise ShopeeAPIError(f"sub_id inválido: {sub_id!r}", code="invalid_sub_ids")
+    return ids
+
+
+def normalize_offer(node: dict[str, Any]) -> dict[str, Any]:
+    """Converte um nó de productOfferV2 para os nomes usados no agente.
+
+    ``priceDiscountRate`` vem como percentual (ex.: 35 = 35%).
+    """
+    out = dict(node)
+    out["discount"] = node.get("priceDiscountRate")
+    for key in ("price", "commission", "ratingStar"):
+        if out.get(key) is not None:
+            try:
+                out[key] = float(out[key])
+            except (TypeError, ValueError):
+                out[key] = None
+    if out.get("sales") is not None:
+        try:
+            out["sales"] = int(out["sales"])
+        except (TypeError, ValueError):
+            out["sales"] = None
+    for key in ("itemId", "shopId"):
+        if out.get(key) is not None:
+            out[key] = str(out[key])
+    return out
+
+
+_OFFER_FIELDS = """
+              itemId
+              shopId
+              productName
+              price
+              priceDiscountRate
+              commission
+              sales
+              ratingStar
+              imageUrl
+              productLink
+              offerLink
+"""
+
 
 class ShopeeAPIError(RuntimeError):
     """Erro retornado pela Shopee Affiliate Open API."""
@@ -160,16 +234,14 @@ class ShopeeService:
         ``sub_ids`` aceita no máximo 5 identificadores de rastreamento.
         Levanta ShopeeAPIError quando a API recusa gerar o link.
         """
-        if not url or not url.startswith("https://shopee.com.br"):
-            raise ShopeeAPIError("URL inválida para Shopee Brasil", code="invalid_url")
-
-        ids = (sub_ids or [])[:MAX_SUB_IDS]
+        origin = clean_shopee_url(url)
+        ids = validate_sub_ids(sub_ids)
         query = (
             "mutation GenerateShortLink($input: GenerateShortLinkInput!) "
             "{ generateShortLink(input: $input) { shortLink } }"
         )
         data = await self._execute(
-            query, {"input": {"originUrl": url, "subIds": ids}}
+            query, {"input": {"originUrl": origin, "subIds": ids}}
         )
         result = data.get("generateShortLink") if isinstance(data, dict) else None
         short_link = result.get("shortLink") if isinstance(result, dict) else None
@@ -192,28 +264,21 @@ class ShopeeService:
 
     async def product_offer(self, shop_id: str, item_id: str) -> dict[str, Any]:
         """Consulta oferta de produto via productOfferV2."""
-        query = """
-        query ProductOfferV2($shopId: String!, $itemId: String!) {
-          productOfferV2(shopId: $shopId, itemId: $itemId) {
-            nodes {
-              price
-              discount
-              commission
-              sales
-              rating
-              image
-              offerLink
-            }
-          }
-        }
-        """
-        data = await self._execute(query, {"shopId": shop_id, "itemId": item_id})
+        query = (
+            "query ProductOfferV2($shopId: Int64, $itemId: Int64) {"
+            " productOfferV2(shopId: $shopId, itemId: $itemId) { nodes {"
+            + _OFFER_FIELDS
+            + "} } }"
+        )
+        data = await self._execute(
+            query, {"shopId": int(shop_id), "itemId": int(item_id)}
+        )
         nodes = (data.get("productOfferV2") or {}).get("nodes") or []
         if not nodes:
             raise ShopeeAPIError(
                 "Shopee não retornou oferta para o produto", code="offer_not_found"
             )
-        return nodes[0]
+        return normalize_offer(nodes[0])
 
     async def conversion_report(self, dias: int) -> dict[str, Any]:
         """Relatório de conversão (validatedReport) dos últimos ``dias``."""
@@ -244,25 +309,16 @@ class ShopeeService:
         Retorna lista de dicionários com os campos da oferta, prontos para
         calcular o score determinístico.
         """
-        query = """
-        query ProductSearch($keyword: String!, $limit: Int!) {
-          productOfferV2(keyword: $keyword, limit: $limit) {
-            nodes {
-              itemId
-              shopId
-              productName
-              price
-              commission
-              sales
-              ratingStar
-              imageUrl
-              offerLink
-            }
-          }
-        }
-        """
+        query = (
+            "query ProductSearch($keyword: String, $limit: Int) {"
+            " productOfferV2(keyword: $keyword, limit: $limit) { nodes {"
+            + _OFFER_FIELDS
+            + "} } }"
+        )
         data = await self._execute(
             query, {"keyword": keyword, "limit": limit}
         )
         nodes = (data.get("productOfferV2") or {}).get("nodes") or []
-        return nodes if isinstance(nodes, list) else []
+        if not isinstance(nodes, list):
+            return []
+        return [normalize_offer(n) for n in nodes if isinstance(n, dict)]
