@@ -26,7 +26,7 @@ def _seed():
             ))
             s.add(ProductPerformance(post_id=1, product_name="A", source_url="https://s.shopee.com.br/a",
                                      niche="pet", channel_id="-100pet", posted_at=now, orders=2,
-                                     commission_earned=3.5))
+                                     commission_earned=3.5, commission_pending=0.75))
             s.add(ProductPerformance(post_id=2, product_name="B", source_url="https://s.shopee.com.br/b",
                                      niche="tecnologia", channel_id="-100tec", posted_at=now, orders=1,
                                      commission_earned=1.0))
@@ -57,13 +57,17 @@ def test_dashboard_com_auth_escapa_html_e_mostra_metricas(fresh_db):
     assert "<script>alert(1)</script>" not in r.text
     assert "&lt;script&gt;" in r.text
     assert 'href="javascript:' not in r.text
-    assert "R$ 4.50" in r.text  # comissão total
+    assert "Comissão concluída" in r.text and "Comissão pendente" in r.text
+    assert "R$ 4.50" in r.text  # concluída total
+    assert "R$ 0.75" in r.text  # pendente total
 
 
 def test_api_metrics_por_nicho_e_canal(fresh_db):
     _seed()
     data = client.get("/api/metrics", auth=AUTH).json()
-    assert data["by_niche"][0] == {"key": "pet", "posts": 1, "clicks": 0, "orders": 2, "commission": 3.5}
+    assert data["by_niche"][0] == {
+        "key": "pet", "posts": 1, "clicks": 0, "orders": 2, "commission": 3.5, "commission_pending": 0.75,
+    }
     assert {r["key"] for r in data["by_channel"]} == {"-100pet", "-100tec"}
 
 

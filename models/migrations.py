@@ -151,9 +151,27 @@ def _m002_consolida_e_atribuicao(conn: Connection) -> None:
             ))
 
 
+def _m003_status_da_comissao(conn: Connection) -> None:
+    """Separa comissão pendente/concluída/cancelada.
+
+    ``product_performance.commission_earned`` passa a significar só comissão
+    concluída; os valores antigos (sem status) são preservados como estavam.
+    """
+    _add_missing_columns(conn, "affiliate_conversion", {
+        "status": "VARCHAR",
+        "commission_pending": "FLOAT NOT NULL DEFAULT 0",
+        "commission_completed": "FLOAT NOT NULL DEFAULT 0",
+        "commission_cancelled": "FLOAT NOT NULL DEFAULT 0",
+    })
+    _add_missing_columns(conn, "product_performance", {
+        "commission_pending": "FLOAT NOT NULL DEFAULT 0",
+    })
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
+    (3, "separa comissão pendente, concluída e cancelada", _m003_status_da_comissao),
 ]
 
 

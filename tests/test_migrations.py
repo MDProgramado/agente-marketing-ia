@@ -158,3 +158,47 @@ def test_dedup_por_item_id_no_banco_migrado(tmp_path):
             conn.execute(text(
                 "INSERT INTO sent_product (item_id, product_name, score, sent_at) VALUES ('9', 'Y', 1, :t)"
             ), {"t": T0})
+
+
+def test_migracao_003_colunas_de_status_da_comissao(tmp_path):
+    engine = make_legacy_db(tmp_path / "legado.db")
+    with engine.begin() as conn:
+        run_migrations(conn)
+    with engine.connect() as conn:
+        assert {"status", "commission_pending", "commission_completed", "commission_cancelled"} <= _cols(
+            conn, "affiliate_conversion"
+        )
+        assert "commission_pending" in _cols(conn, "product_performance")
+        # Valor legado de comissão preservado; pendente começa em 0.
+        row = conn.execute(text("SELECT commission_earned, commission_pending FROM product_performance")).one()
+        assert tuple(row) == (2.5, 0.0)
+
+
+def test_migracao_003_em_banco_que_ja_tinha_affiliate_conversion(tmp_path):
+    """Banco migrado até a 002 (ex.: o dry-run já rodou) recebe as colunas novas."""
+    from models.migrations import _m001_scheduled_posts_foto, _m002_consolida_e_atribuicao
+
+    engine = make_legacy_db(tmp_path / "legado.db")
+    with engine.begin() as conn:
+        _m001_scheduled_posts_foto(conn)
+        _m002_consolida_e_atribuicao(conn)
+        conn.execute(text(
+            "CREATE TABLE affiliate_conversion (conversion_id VARCHAR PRIMARY KEY, post_id INTEGER,"
+            " utm_content VARCHAR NOT NULL, orders INTEGER NOT NULL, items_sold INTEGER NOT NULL,"
+            " net_commission FLOAT NOT NULL, purchase_time DATETIME, updated_at DATETIME NOT NULL)"
+        ))
+        conn.execute(text(
+            "INSERT INTO affiliate_conversion VALUES ('1', 5, 'tg-pet-p5', 1, 1, 2.0, NULL, :t)"
+        ), {"t": T0})
+        conn.execute(text(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL PRIMARY KEY, name VARCHAR NOT NULL,"
+            " applied_at DATETIME NOT NULL)"
+        ))
+        conn.execute(text("INSERT INTO schema_version VALUES (1, 'a', :t), (2, 'b', :t)"), {"t": T0})
+    with engine.begin() as conn:
+        assert run_migrations(conn) == 3
+    with engine.connect() as conn:
+        row = conn.execute(text(
+            "SELECT net_commission, commission_pending, commission_completed FROM affiliate_conversion"
+        )).one()
+        assert tuple(row) == (2.0, 0.0, 0.0)

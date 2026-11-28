@@ -205,6 +205,75 @@ async def diagnose(service: ShopeeService) -> int:
         print(f"           -> {len(conv)} conversão(ões); paginação aceita: {variante!r}")
         for node in conv[:3]:
             print(f"           utmContent={node.get('utmContent')!r} netCommission={node.get('netCommission')}")
+    return await diagnose_status(service)
+
+
+# Campos de status do conversionReport (nomes da introspecção autenticada).
+STATUS_FIELDS = {
+    "conversionStatus": ("conversionStatus", lambda n: [n.get("conversionStatus")]),
+    "orders.orderStatus": (
+        "orders { orderStatus }",
+        lambda n: [o.get("orderStatus") for o in n.get("orders") or []],
+    ),
+    "orders.items.displayItemStatus": (
+        "orders { items { displayItemStatus } }",
+        lambda n: [i.get("displayItemStatus") for o in n.get("orders") or [] for i in o.get("items") or []],
+    ),
+    "orders.items.fraudStatus": (
+        "orders { items { fraudStatus } }",
+        lambda n: [i.get("fraudStatus") for o in n.get("orders") or [] for i in o.get("items") or []],
+    ),
+}
+
+
+async def _enum_values(service: ShopeeService, name: str) -> list[str] | None:
+    data = await service._execute(
+        "query E($n: String!) { __type(name: $n) { kind enumValues { name } } }", {"n": name}
+    )
+    t = data.get("__type") or {}
+    return [v["name"] for v in t.get("enumValues") or []] if t.get("kind") == "ENUM" else None
+
+
+async def diagnose_status(service: ShopeeService, days: int = 89) -> int:
+    """Testa cada campo de status isoladamente e conta valores preenchidos x nulos."""
+    import time
+
+    from services.shopee import CONVERSION_FIELDS
+
+    now = int(time.time())
+    start = now - days * 86400
+    print(f"\n5) Campos de status do conversionReport ({days} dias)")
+    for enum in ("DisplayOrderStatus", "ConversionStatus"):
+        values = await _try(service, f"valores do enum {enum}", _enum_values(service, enum))
+        if values is not None:
+            print(f"           -> {values}")
+
+    def query(fields: str, page_info: str = "") -> str:
+        return (
+            f"query {{ conversionReport(purchaseTimeStart: {start}, purchaseTimeEnd: {now}, limit: 100)"
+            f" {{ nodes {{ conversionId {fields} }} {page_info} }} }}"
+        )
+
+    for label, (fields, extract) in STATUS_FIELDS.items():
+        data = await _try(service, f"isolado: {label}", service._execute(query(fields)))
+        if data is None:
+            continue
+        nodes = (data.get("conversionReport") or {}).get("nodes") or []
+        values = [v for n in nodes for v in extract(n)]
+        filled = [v for v in values if v not in (None, "")]
+        print(
+            f"           -> {len(nodes)} conversão(ões), {len(filled)} valor(es) preenchido(s), "
+            f"{len(values) - len(filled)} nulo(s); distintos: {sorted(set(map(str, filled)))}"
+        )
+        if not nodes:
+            print("              (sem conversões na janela: não dá para saber se o valor viria nulo)")
+
+    combo = CONVERSION_FIELDS
+    await _try(
+        service,
+        "combinação usada pelo agente + pageInfo",
+        service._execute(query(combo, "pageInfo { hasNextPage scrollId }")),
+    )
     return 0
 
 
@@ -212,12 +281,15 @@ async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("url", nargs="?", default=None)
     parser.add_argument("--introspect", action="store_true")
+    parser.add_argument("--status", action="store_true", help="só o diagnóstico dos campos de status")
     args = parser.parse_args()
 
     async with ShopeeService() as service:
         if args.introspect:
             await introspect(service)
             return 0
+        if args.status:
+            return await diagnose_status(service)
         if args.url:
             print(await service.generate_short_link(args.url, sub_ids=["smoke"]))
             return 0
