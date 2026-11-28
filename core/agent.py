@@ -46,6 +46,7 @@ from services.scoring import (
 )
 from services.shopee import ShopeeService
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
+from services.sinks.whatsapp_unofficial import WhatsAppUnofficialSink
 from services.telegram import TelegramService
 from services.whatsapp_format import format_offer_whatsapp
 
@@ -96,8 +97,17 @@ class MarketingAgent:
             if not settings.admin_chat_id:
                 raise ConfigError("WHATSAPP_ENABLED=true exige ADMIN_CHAT_ID (chat que recebe os lotes)")
             self.whatsapp = WhatsAppQueueSink(self.telegram)
-        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp)
+        self.whatsapp_auto: WhatsAppUnofficialSink | None = None
+        if settings.whatsapp_auto:
+            if self.whatsapp is None:
+                raise ConfigError("WHATSAPP_AUTO=true exige WHATSAPP_ENABLED=true (só envia lotes do digest)")
+            self.whatsapp_auto = WhatsAppUnofficialSink(self.telegram)
+        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, whatsapp_auto=self.whatsapp_auto)
         self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
+        if self.admin_bot and self.whatsapp_auto:
+            self.admin_bot.register("wa_off", self.whatsapp_auto.cmd_off)
+            self.admin_bot.register("wa_on", self.whatsapp_auto.cmd_on)
+            self.admin_bot.register("wa_status", self.whatsapp_auto.cmd_status)
         self.metrics = MetricsJob(self.shopee)
 
     # --- Marketplace ---
