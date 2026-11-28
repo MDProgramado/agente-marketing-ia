@@ -17,7 +17,7 @@ import asyncio
 import json
 import random
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from loguru import logger
@@ -95,15 +95,19 @@ class MarketingAgent:
     @property
     def marketplace(self) -> MarketplaceAdapter:
         """Adapter ativo. Padrão: Shopee, montado sobre ``self.shopee``."""
-        adapter = getattr(self, "_marketplace", None)
-        if adapter is None or (isinstance(adapter, ShopeeAdapter) and adapter.service is not self.shopee):
+        explicit = getattr(self, "_marketplace_explicit", None)
+        if explicit is not None:
+            return explicit
+        # Padrão: acompanha self.shopee (os testes trocam o ShopeeService depois de criar o agente).
+        adapter = getattr(self, "_marketplace_default", None)
+        if adapter is None or adapter.service is not self.shopee:
             adapter = ShopeeAdapter(self.shopee)
-            self._marketplace = adapter
+            self._marketplace_default = adapter
         return adapter
 
     @marketplace.setter
     def marketplace(self, adapter: MarketplaceAdapter) -> None:
-        self._marketplace = adapter
+        self._marketplace_explicit = adapter
 
     # --- Memória de produtos (dedup por item_id) ---
     async def _check_memory(self, offer: Offer) -> bool:
@@ -208,8 +212,17 @@ class MarketingAgent:
             await session.commit()
 
     # --- Processamento de uma única oferta ---
-    async def _process_offer(self, offer: Offer, niche: str, dry_run: bool = False) -> bool:
+    async def _process_offer(
+        self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None
+    ) -> bool:
         """Processa uma oferta. Retorna True se ela foi (ou seria) agendada."""
+        now = now or datetime.now(UTC)
+        if offer.deal_kind == "flash":
+            remaining = offer.deal_ends_at - now
+            if remaining < timedelta(minutes=settings.flash_min_remaining_minutes):
+                logger.info(f"⚡ [SKIP] Relâmpago acaba em {remaining}: {offer.title}")
+                return False
+
         if await self._check_memory(offer):
             return False
 
@@ -308,6 +321,56 @@ class MarketingAgent:
         logger.info(f"✅ Ciclo concluído: {scheduled} produto(s) {verb}.")
         return scheduled
 
+    # --- Pista relâmpago ---
+    @staticmethod
+    def niche_for(offer: Offer) -> str | None:
+        """Nicho (com canal) cujas keywords mais aparecem no título. Só roteia; não decide relâmpago."""
+        title = set(offer.title.lower().split())
+        best, best_hits = None, 0
+        for niche in sorted(settings.telegram_channels):
+            words = {w for kw in NICHES.get(niche, []) for w in kw.lower().split() if len(w) > 3}
+            hits = len(title & words)
+            if hits > best_hits:
+                best, best_hits = niche, hits
+        return best
+
+    async def run_flash(self, dry_run: bool = False, now: datetime | None = None) -> int:
+        """Busca ofertas relâmpago no marketplace (se ele identificar) e agenda as válidas."""
+        adapter = self.marketplace
+        if not adapter.supports_flash:
+            return 0
+        try:
+            offers = await adapter.search_flash_offers()
+        except MarketplaceError as exc:
+            logger.error(f"Falha ao buscar relâmpago ({adapter.source}): {exc}")
+            return 0
+        scheduled = 0
+        for offer in offers:
+            if offer.deal_kind != "flash":
+                logger.warning(f"{adapter.source} devolveu oferta não relâmpago na busca relâmpago: {offer.title}")
+                continue
+            niche = self.niche_for(offer)
+            if niche is None:
+                logger.info(f"⚡ [SKIP] Relâmpago sem nicho com canal: {offer.title}")
+                continue
+            try:
+                if await self._process_offer(offer, niche, dry_run=dry_run, now=now):
+                    scheduled += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"Erro ao processar relâmpago {offer.title}: {exc}")
+        return scheduled
+
+    async def flash_loop(self) -> None:
+        if not self.marketplace.supports_flash:
+            logger.info(f"⚡ {self.marketplace.source}: API não identifica ofertas relâmpago; pista relâmpago ociosa")
+            return
+        while True:
+            try:
+                await self.run_flash()
+            except Exception as exc:  # noqa: BLE001
+                logger.error(f"Erro na pista relâmpago: {exc}")
+            await asyncio.sleep(settings.flash_poll_minutes * 60)
+
     # --- Loop do agente ---
     async def start(self, dry_run: bool = False):
         """Aplica migrações e roda o ciclo + scheduler em background."""
@@ -330,6 +393,7 @@ class MarketingAgent:
         self.scheduler.write_heartbeat()
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
         metrics_task = asyncio.create_task(self.metrics.run_loop())
+        flash_task = asyncio.create_task(self.flash_loop())
         try:
             while True:
                 try:
@@ -347,6 +411,7 @@ class MarketingAgent:
         finally:
             scheduler_task.cancel()
             metrics_task.cancel()
+            flash_task.cancel()
             await self.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
 

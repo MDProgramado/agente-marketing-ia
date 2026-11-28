@@ -9,8 +9,14 @@ Garantia de idempotência (at-most-once):
   3. no boot, posts presos em ``sending`` (processo morreu no meio) viram
      ``unknown`` e NUNCA são reenviados automaticamente.
 
-Limites por canal: no máximo N posts por dia (no fuso configurado), intervalo
-mínimo entre posts e janela de horário de postagem.
+Duas pistas por canal, no máximo um post por canal por rodada:
+  * relâmpago (``deal_kind="flash"``): prioridade; só sai se faltar pelo menos
+    FLASH_MIN_REMAINING_MINUTES para ``deal_ends_at``; expira por
+    ``deal_ends_at`` (não pelo TTL); limite próprio FLASH_MAX_POSTS_PER_DAY e
+    fora do limite diário/intervalo da fila normal;
+  * normal: no máximo MAX_POSTS_PER_CHANNEL_PER_DAY por dia (no fuso
+    configurado) e intervalo mínimo entre posts normais.
+As duas respeitam a janela de horário de postagem.
 """
 from __future__ import annotations
 
@@ -27,6 +33,8 @@ from sqlmodel import select
 from config.settings import engine, settings
 from models.db import ScheduledPost
 from services.telegram import TelegramError, TelegramService
+
+FLASH = "flash"
 
 # Status que contam para o limite diário/intervalo (saíram ou podem ter saído).
 _COUNTED = ("sending", "published", "unknown")
@@ -78,9 +86,24 @@ class SchedulerService:
     async def expire_stale(self, now: datetime) -> int:
         limit = now - timedelta(hours=settings.pending_ttl_hours)
         async with AsyncSession(engine) as session:
+            # TTL só vale para a fila normal; relâmpago expira pelo deal_ends_at.
             result = await session.execute(
                 update(ScheduledPost)
-                .where(ScheduledPost.status == "pending", ScheduledPost.created_at < limit)
+                .where(
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.deal_kind != FLASH,
+                    ScheduledPost.created_at < limit,
+                )
+                .values(status="expired")
+            )
+            flash_cutoff = now + timedelta(minutes=settings.flash_min_remaining_minutes)
+            flash = await session.execute(
+                update(ScheduledPost)
+                .where(
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.deal_kind == FLASH,
+                    or_(ScheduledPost.deal_ends_at.is_(None), ScheduledPost.deal_ends_at < flash_cutoff),
+                )
                 .values(status="expired")
             )
             # Post com cupom só sai com o cupom ainda válido.
@@ -94,29 +117,40 @@ class SchedulerService:
                 .values(status="expired")
             )
             await session.commit()
-        return (result.rowcount or 0) + (coupons.rowcount or 0)
+        return (result.rowcount or 0) + (flash.rowcount or 0) + (coupons.rowcount or 0)
 
-    # --- Limites por canal ---
-    async def _channel_allows(self, session: AsyncSession, channel_id: str, now: datetime) -> bool:
+    # --- Limites por canal (cada pista conta só os próprios posts) ---
+    async def _flash_allows(self, session: AsyncSession, channel_id: str, now: datetime) -> bool:
         day_start = start_of_local_day(now, settings.timezone)
+        sent_today = (await session.execute(
+            select(func.count(ScheduledPost.id)).where(
+                ScheduledPost.channel_id == channel_id,
+                ScheduledPost.deal_kind == FLASH,
+                ScheduledPost.status.in_(_COUNTED),
+                ScheduledPost.sending_at >= day_start,
+            )
+        )).scalar()
+        return sent_today < settings.flash_max_posts_per_day
+
+    async def _channel_allows(self, session: AsyncSession, channel_id: str, now: datetime) -> bool:
+        """Limite diário e intervalo mínimo da fila NORMAL (relâmpago não conta)."""
+        day_start = start_of_local_day(now, settings.timezone)
+        regular = (
+            ScheduledPost.channel_id == channel_id,
+            ScheduledPost.deal_kind != FLASH,
+            ScheduledPost.status.in_(_COUNTED),
+        )
         sent_today, last_sent = (await session.execute(
             select(
                 func.count(ScheduledPost.id),
                 func.max(ScheduledPost.sending_at),
-            ).where(
-                ScheduledPost.channel_id == channel_id,
-                ScheduledPost.status.in_(_COUNTED),
-                ScheduledPost.sending_at >= day_start,
-            )
+            ).where(*regular, ScheduledPost.sending_at >= day_start)
         )).one()
         if sent_today >= settings.max_posts_per_channel_per_day:
             return False
         if last_sent is None:
             last_sent = (await session.execute(
-                select(func.max(ScheduledPost.sending_at)).where(
-                    ScheduledPost.channel_id == channel_id,
-                    ScheduledPost.status.in_(_COUNTED),
-                )
+                select(func.max(ScheduledPost.sending_at)).where(*regular)
             )).scalar()
         last_sent = _utc(last_sent)
         if last_sent and now - last_sent < timedelta(minutes=settings.min_minutes_between_posts):
@@ -150,6 +184,40 @@ class SchedulerService:
             )
             await session.commit()
 
+    async def _next_for_channel(self, channel_id: str, now: datetime) -> ScheduledPost | None:
+        """Próximo post do canal: relâmpago tem prioridade; senão, a fila normal."""
+        flash_cutoff = now + timedelta(minutes=settings.flash_min_remaining_minutes)
+        async with AsyncSession(engine) as session:
+            post = None
+            if await self._flash_allows(session, channel_id, now):
+                post = (await session.execute(
+                    select(ScheduledPost)
+                    .where(
+                        ScheduledPost.channel_id == channel_id,
+                        ScheduledPost.status == "pending",
+                        ScheduledPost.deal_kind == FLASH,
+                        ScheduledPost.scheduled_time <= now,
+                        ScheduledPost.deal_ends_at >= flash_cutoff,
+                    )
+                    .order_by(ScheduledPost.deal_ends_at, ScheduledPost.id)  # o que acaba antes, primeiro
+                    .limit(1)
+                )).scalars().first()
+            if post is None and await self._channel_allows(session, channel_id, now):
+                post = (await session.execute(
+                    select(ScheduledPost)
+                    .where(
+                        ScheduledPost.channel_id == channel_id,
+                        ScheduledPost.status == "pending",
+                        ScheduledPost.deal_kind != FLASH,
+                        ScheduledPost.scheduled_time <= now,
+                    )
+                    .order_by(ScheduledPost.scheduled_time, ScheduledPost.id)
+                    .limit(1)
+                )).scalars().first()
+            if post is not None:
+                session.expunge(post)
+            return post
+
     # --- Ciclo ---
     async def process_pending_posts(self, now: datetime | None = None) -> int:
         """Publica no máximo um post por canal por rodada. Retorna quantos saíram."""
@@ -173,22 +241,9 @@ class SchedulerService:
             if channel_id not in known_channels:
                 logger.warning(f"Posts pendentes para canal fora de TELEGRAM_CHANNELS: {channel_id}")
                 continue
-            async with AsyncSession(engine) as session:
-                if not await self._channel_allows(session, channel_id, now):
-                    continue
-                post = (await session.execute(
-                    select(ScheduledPost)
-                    .where(
-                        ScheduledPost.channel_id == channel_id,
-                        ScheduledPost.status == "pending",
-                        ScheduledPost.scheduled_time <= now,
-                    )
-                    .order_by(ScheduledPost.scheduled_time, ScheduledPost.id)
-                    .limit(1)
-                )).scalars().first()
-                if post is None:
-                    continue
-                session.expunge(post)
+            post = await self._next_for_channel(channel_id, now)
+            if post is None:
+                continue
 
             if not await self._claim(post.id, now):
                 continue  # outro worker pegou
