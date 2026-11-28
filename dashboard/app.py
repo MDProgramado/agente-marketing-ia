@@ -12,7 +12,7 @@ import secrets
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jinja2 import Environment, select_autoescape
 from loguru import logger
@@ -246,6 +246,18 @@ def api_products(_user: str = Depends(require_auth)):
             }
             for p in rows
         ]
+
+
+@app.get("/api/problems", response_class=PlainTextResponse)
+async def api_problems(_user: str = Depends(require_auth)):
+    """Problemas atuais, uma linha cada; corpo VAZIO quando está tudo bem.
+
+    Feito para o cron do Hermes com --no-agent (saída vazia = nenhuma mensagem).
+    """
+    from core.health import problems
+
+    found = await problems()
+    return PlainTextResponse("\n".join(f"• {p}" for p in found))
 
 
 @app.get("/api/metrics")

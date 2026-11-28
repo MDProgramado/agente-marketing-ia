@@ -205,6 +205,8 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (3, "separa comissão pendente, concluída e cancelada", _m003_status_da_comissao),
     (4, "marketplace, cupom e oferta relâmpago nos posts", _m004_offer_nos_posts),
     (5, "destino dos posts e lotes do WhatsApp", _m005_destino_e_lotes),
+    # 6: channel_pause e audit_log são tabelas novas (create_all); nada a migrar.
+    (6, "pausa de canal e auditoria do operador", lambda conn: None),
 ]
 
 

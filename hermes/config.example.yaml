@@ -1,0 +1,33 @@
+# Trecho para ~/.hermes/config.yaml (no container: /opt/data/config.yaml).
+# Mescle com o config.yaml criado pelo `hermes setup`; não substitua o arquivo todo.
+# Chaves conferidas na documentação oficial do Hermes Agent em 2026-11-28:
+#   mcp_servers / command / args / env / cwd / tools.include  → docs/user-guide/features/mcp
+#   approvals.mode: smart                                    → docs/user-guide/security
+
+mcp_servers:
+  agente:
+    command: "/opt/agente-venv/bin/python"
+    args: ["-m", "mcp_server.server"]
+    cwd: "/opt/agente"
+    env:
+      # Banco do agente (volume "data" montado em /app/data). Não é segredo.
+      DATABASE_URL: "sqlite+aiosqlite:////app/data/marketing_agent.db"
+      # O mesmo JSON do .env do agente (nichos -> chat_id; não é segredo).
+      TELEGRAM_CHANNELS: '{"pet":"-1001111111111","tecnologia":"-1002222222222"}'
+      TIMEZONE: "America/Sao_Paulo"
+      OPERATOR_ACTOR: "hermes"
+      HEARTBEAT_PATH: "/app/data/agent_heartbeat"
+    # Allowlist: SÓ estas seis ferramentas ficam visíveis para o modelo.
+    tools:
+      include:
+        - get_stats
+        - list_pending_posts
+        - approve_post
+        - reject_post
+        - add_coupon
+        - pause_channel
+
+approvals:
+  # smart: um LLM auxiliar avalia o risco; comandos perigosos são negados e os
+  # duvidosos pedem confirmação. Não use "off".
+  mode: smart

@@ -47,6 +47,17 @@ graph TD
 | `scripts/smoke_shopee.py` | Smoke test com credenciais reais (`--introspect` mostra o schema) |
 | `scripts/debug_telegram.py` | Diagnóstico do bot do Telegram |
 | `tests/` | Testes pytest (APIs mockadas com `httpx.MockTransport`) |
+| `models/offer.py` | `Offer` normalizado (multi-marketplace: preço de referência tipado, cupom, relâmpago) |
+| `services/marketplaces/` | Interface `MarketplaceAdapter` e `ShopeeAdapter` |
+| `services/coupons.py` | Cupons do banco (única fonte de código de cupom) |
+| `services/sinks/` | Entrega: `TelegramSink`, `WhatsAppQueueSink` (lotes para o admin), `WhatsAppUnofficialSink` |
+| `services/whatsapp_format.py` | Oferta em texto de WhatsApp (sem HTML) |
+| `core/admin_bot.py` | Comandos do admin no Telegram (`/feito`, `/lotes`, `/wa_off`...) |
+| `core/operator.py`, `mcp_server/` | As 6 operações do operador e o servidor MCP (stdio) |
+| `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
+| `whatsapp_sender/` | Serviço Node isolado (Baileys) para envio não oficial, desligado por padrão |
+| `hermes/` | Imagem e config de exemplo do Hermes como operador |
+| `docs/WHATSAPP.md`, `docs/HERMES.md` | Guias da fila do WhatsApp e do Hermes |
 
 ## Regras
 

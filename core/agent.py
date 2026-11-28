@@ -28,6 +28,7 @@ from sqlmodel import select
 from config.niches import NICHES
 from config.settings import engine, settings
 from core.admin_bot import AdminBot
+from core.health import record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
 from models.db import ScheduledPost, SentProduct
@@ -73,6 +74,9 @@ class MarketingAgent:
     """Agente autônomo de marketing de afiliados."""
 
     def __init__(self):
+        missing = [n for n in ("openrouter_api_key", "telegram_bot_token") if not getattr(settings, n)]
+        if missing:
+            raise ConfigError(f"Obrigatórias no .env: {', '.join(m.upper() for m in missing)}")
         if not settings.telegram_channels:
             hint = (
                 " TELEGRAM_CHAT_ID foi substituído por TELEGRAM_CHANNELS."
@@ -224,7 +228,7 @@ class MarketingAgent:
             post.caption = caption
             post.affiliate_link = affiliate_link
             post.scheduled_time = datetime.now(UTC)
-            if status == "pending":
+            if status in ("pending", "awaiting_approval"):
                 session.add(SentProduct(
                     item_id=dedup_key(offer),
                     product_name=offer.title,
@@ -303,8 +307,9 @@ class MarketingAgent:
             await self._finish_post(post_id, offer, niche, score, status="expired", sub_ids=sub_ids)
             logger.warning(f"Post {post_id} não agendado: {exc}")
             return False
+        status = "awaiting_approval" if settings.require_approval else "pending"
         await self._finish_post(
-            post_id, offer, niche, score, status="pending", sub_ids=sub_ids, caption=caption, affiliate_link=link
+            post_id, offer, niche, score, status=status, sub_ids=sub_ids, caption=caption, affiliate_link=link
         )
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
         await self._queue_whatsapp(offer, niche, copy)
@@ -349,7 +354,9 @@ class MarketingAgent:
             offers = await self.marketplace.search_offers(topic)
         except MarketplaceError as exc:
             logger.error(f"Falha ao buscar ofertas ({self.marketplace.source}): {exc}")
+            await record_marketplace_result(self.marketplace.source, ok=False, error=str(exc))
             return 0
+        await record_marketplace_result(self.marketplace.source, ok=True)
 
         logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}'")
 

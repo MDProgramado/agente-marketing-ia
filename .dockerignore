@@ -10,3 +10,5 @@ videos/
 __pycache__/
 *.bak
 .git
+hermes-data/
+whatsapp_sender/node_modules/

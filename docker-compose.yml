@@ -99,6 +99,26 @@ services:
       retries: 3
       start_period: 60s
 
+  hermes:
+    # Operador opcional (docs/HERMES.md): docker compose --profile hermes up -d
+    profiles: ["hermes"]
+    build:
+      context: .
+      dockerfile: hermes/Dockerfile
+    image: agente-hermes:latest
+    command: ["gateway", "run"]
+    # Segredos do Hermes (chave do LLM, token do BOT PRÓPRIO dele, allowlist)
+    # ficam em ${HERMES_HOME_DIR}/.env, não no .env do agente.
+    volumes:
+      - ${HERMES_HOME_DIR:-./hermes-data}:/opt/data
+      - data:/app/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   data:
   # Troca de lotes/resultados/alertas entre agent e whatsapp (sem o banco).

@@ -86,6 +86,27 @@ class WhatsAppBatch(SQLModel, table=True):
     auto_sent_at: datetime | None = None
 
 
+class ChannelPause(SQLModel, table=True):
+    """Canal pausado (pause_channel): o scheduler não publica nele até ``paused_until``."""
+    __tablename__ = "channel_pause"
+    channel_id: str = Field(primary_key=True)
+    paused_until: datetime
+    reason: str = ""
+    updated_at: datetime = Field(default_factory=_now)
+
+
+class AuditLog(SQLModel, table=True):
+    """Auditoria das ações do operador (ferramentas MCP)."""
+    __tablename__ = "audit_log"
+    id: int | None = Field(default=None, primary_key=True)
+    at: datetime = Field(default_factory=_now, index=True)
+    actor: str = "mcp"
+    tool: str = Field(index=True)
+    args: str = ""  # JSON, sem segredos
+    ok: bool = True
+    result: str = ""
+
+
 class AppState(SQLModel, table=True):
     """Chave/valor pequeno para estado do processo (ex.: offset do getUpdates)."""
     __tablename__ = "app_state"
