@@ -61,9 +61,16 @@ class AffiliateConversion(SQLModel, table=True):
     conversion_id: str = Field(primary_key=True)
     post_id: int | None = Field(default=None, index=True)
     utm_content: str = ""
+    # Status da conversão como veio da Shopee (PENDING/COMPLETED/CANCELLED).
+    status: str | None = None
+    # Pedidos e itens NÃO cancelados.
     orders: int = 0
     items_sold: int = 0
+    # Comissão líquida não cancelada (= pendente + concluída).
     net_commission: float = 0.0
+    commission_pending: float = 0.0
+    commission_completed: float = 0.0
+    commission_cancelled: float = 0.0
     purchase_time: datetime | None = None
     updated_at: datetime = Field(default_factory=_now)
 
@@ -81,7 +88,10 @@ class ProductPerformance(SQLModel, table=True):
     views: int = 0
     clicks: int = 0
     orders: int = 0
+    # Comissão de pedidos CONCLUÍDOS (confirmada). Cancelados não entram.
     commission_earned: float = 0.0
+    # Comissão de pedidos ainda pendentes (pode virar concluída ou cancelada).
+    commission_pending: float = 0.0
     items_sold: int = 0
     last_updated: datetime = Field(default_factory=_now)
 

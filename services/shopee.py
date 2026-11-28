@@ -165,10 +165,16 @@ def _is_transient(error: BaseException) -> bool:
     return isinstance(error, ShopeeAPIError) and error.code in TRANSIENT_CODES
 
 
-# Só o que core/metrics.py usa. Pedir campos a mais é arriscado: na API real a
-# consulta com orderStatus/itemName/totalCommission etc. falhou com
-# "got null for non-null" (um campo "obrigatório" do schema veio nulo).
-CONVERSION_FIELDS = "conversionId purchaseTime utmContent netCommission orders { orderId items { qty } }"
+# Campos usados por core/metrics.py. Validado na API real (2026-11-28,
+# scripts/smoke_shopee.py --status): cada campo isolado e a combinação abaixo,
+# com e sem pageInfo, são aceitos. Valores dos enums: orderStatus
+# (DisplayOrderStatus) UNPAID/PENDING/COMPLETED/CANCELLED; conversionStatus
+# PENDING/COMPLETED/CANCELLED. Ainda sem conversões reais na conta, então não
+# foi possível confirmar se os valores vêm preenchidos; nulo conta como pendente.
+CONVERSION_FIELDS = (
+    "conversionId purchaseTime utmContent netCommission conversionStatus "
+    "orders { orderId orderStatus items { qty itemTotalCommission } }"
+)
 PAGE_INFO_VARIANTS = ("pageInfo { hasNextPage scrollId }", "pageInfo { scrollId }", "")
 
 

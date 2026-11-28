@@ -55,13 +55,23 @@ def _metrics_by(session: Session, column) -> list[dict]:
             func.coalesce(func.sum(ProductPerformance.clicks), 0),
             func.coalesce(func.sum(ProductPerformance.orders), 0),
             func.coalesce(func.sum(ProductPerformance.commission_earned), 0.0),
+            func.coalesce(func.sum(ProductPerformance.commission_pending), 0.0),
         )
         .group_by(column)
         .order_by(desc(func.coalesce(func.sum(ProductPerformance.commission_earned), 0.0)))
     ).all()
+    # "commission" = concluída (confirmada); "commission_pending" ainda pode ser
+    # cancelada. Pedidos cancelados não entram em nenhuma das duas.
     return [
-        {"key": key or "(sem)", "posts": posts, "clicks": clicks, "orders": orders, "commission": float(comm)}
-        for key, posts, clicks, orders, comm in rows
+        {
+            "key": key or "(sem)",
+            "posts": posts,
+            "clicks": clicks,
+            "orders": orders,
+            "commission": round(float(done), 2),
+            "commission_pending": round(float(pending), 2),
+        }
+        for key, posts, clicks, orders, done, pending in rows
     ]
 
 
@@ -76,6 +86,7 @@ def collect_stats() -> dict:
                 func.coalesce(func.sum(ProductPerformance.clicks), 0),
                 func.coalesce(func.sum(ProductPerformance.orders), 0),
                 func.coalesce(func.sum(ProductPerformance.commission_earned), 0.0),
+                func.coalesce(func.sum(ProductPerformance.commission_pending), 0.0),
             )
         ).one()
         recent = session.exec(
@@ -91,6 +102,7 @@ def collect_stats() -> dict:
             "total_clicks": totals[0],
             "total_orders": totals[1],
             "total_commission": float(totals[2]),
+            "total_commission_pending": float(totals[3]),
             "by_niche": _metrics_by(session, ProductPerformance.niche),
             "by_channel": by_channel,
             "recent_posts": [
@@ -145,18 +157,21 @@ TEMPLATE = _env.from_string("""<!DOCTYPE html>
   <div class="card"><div class="card-title">Publicados</div><div class="card-value">{{ posts_by_status.get('published', 0) }}</div></div>
   <div class="card"><div class="card-title">Na fila</div><div class="card-value">{{ posts_by_status.get('pending', 0) }}</div></div>
   <div class="card"><div class="card-title">Pedidos</div><div class="card-value">{{ total_orders }}</div></div>
-  <div class="card"><div class="card-title">Comissão</div><div class="card-value">R$ {{ "%.2f"|format(total_commission) }}</div></div>
+  <div class="card"><div class="card-title">Comissão concluída</div><div class="card-value">R$ {{ "%.2f"|format(total_commission) }}</div></div>
+  <div class="card"><div class="card-title">Comissão pendente</div><div class="card-value">R$ {{ "%.2f"|format(total_commission_pending) }}</div></div>
   <div class="card"><div class="card-title">Cliques</div><div class="card-value">{{ total_clicks }}</div></div>
 </div>
 {% for title, rows in [("Por nicho", by_niche), ("Por canal", by_channel)] %}
 <div class="section"><h2>{{ title }}</h2>
 <table><thead><tr><th></th><th class="num">Posts c/ conversão</th><th class="num">Cliques</th>
-<th class="num">Pedidos</th><th class="num">Comissão</th></tr></thead><tbody>
+<th class="num">Pedidos</th><th class="num">Comissão concluída</th><th class="num">Comissão pendente</th></tr></thead><tbody>
 {% for r in rows %}<tr><td>{{ r.key }}</td><td class="num">{{ r.posts }}</td><td class="num">{{ r.clicks }}</td>
-<td class="num">{{ r.orders }}</td><td class="num">R$ {{ "%.2f"|format(r.commission) }}</td></tr>
-{% else %}<tr><td colspan="5">Sem conversões ainda.</td></tr>{% endfor %}
+<td class="num">{{ r.orders }}</td><td class="num">R$ {{ "%.2f"|format(r.commission) }}</td>
+<td class="num">R$ {{ "%.2f"|format(r.commission_pending) }}</td></tr>
+{% else %}<tr><td colspan="6">Sem conversões ainda.</td></tr>{% endfor %}
 </tbody></table></div>
 {% endfor %}
+<p class="note">Comissão concluída: pedidos com status COMPLETED. Pendente: ainda pode ser confirmada ou cancelada (pedidos sem status informado pela Shopee também contam aqui). Pedidos cancelados não entram nos totais.</p>
 <p class="note">Cliques: o relatório de conversões da Shopee não traz cliques; o valor fica 0 até haver fonte para eles.</p>
 <div class="section"><h2>Posts recentes</h2>
 <table><thead><tr><th>#</th><th>Produto</th><th>Nicho</th><th>Canal</th><th class="num">Preço</th>
@@ -209,6 +224,7 @@ def api_products(_user: str = Depends(require_auth)):
                 "orders": p.orders,
                 "items_sold": p.items_sold,
                 "commission": p.commission_earned,
+                "commission_pending": p.commission_pending,
             }
             for p in rows
         ]

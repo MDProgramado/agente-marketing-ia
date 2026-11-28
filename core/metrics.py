@@ -9,6 +9,16 @@ dos últimos ``METRICS_LOOKBACK_DAYS`` dias e:
   2. recalcula ``product_performance`` (pedidos, itens, comissão) de cada
      post a partir de TODAS as conversões gravadas, com nicho e canal do post.
 
+Status da comissão (cada pedido é classificado separadamente, porque uma
+conversão pode misturar pedido concluído e cancelado):
+  * status do pedido = ``orders.orderStatus``; se vier nulo, usa o
+    ``conversionStatus`` da conversão; se também vier nulo ou desconhecido,
+    conta como PENDENTE (nunca como concluído);
+  * ``COMPLETED`` → concluída; ``PENDING``/``UNPAID`` → pendente;
+    ``CANCELLED`` → ignorada (não entra em comissão, pedidos nem itens);
+  * a ``netCommission`` da conversão é dividida entre os pedidos na proporção
+    da ``itemTotalCommission`` dos itens (igualmente, se ela vier zerada).
+
 Limitação: o conversionReport não traz cliques, então ``clicks`` continua 0
 enquanto não houver uma fonte de cliques na API.
 """
@@ -16,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -47,19 +58,70 @@ def _to_float(value: Any) -> float:
         return 0.0
 
 
-def _summarize(node: dict[str, Any]) -> tuple[int, int, float]:
-    """(pedidos, itens, comissão líquida) de uma conversão."""
-    orders = [o for o in node.get("orders") or [] if isinstance(o, dict)]
-    items = sum(
-        int(_to_float(i.get("qty")) or 1)
-        for o in orders
-        for i in o.get("items") or []
-        if isinstance(i, dict)
+PENDING, COMPLETED, CANCELLED = "pending", "completed", "cancelled"
+_STATUS_MAP = {
+    "COMPLETED": COMPLETED,
+    "COMPLETE": COMPLETED,
+    "PENDING": PENDING,
+    "UNPAID": PENDING,
+    "CANCELLED": CANCELLED,
+    "CANCELED": CANCELLED,
+}
+
+
+def normalize_status(raw: Any) -> str | None:
+    """Status da Shopee → pending/completed/cancelled; None se ausente/desconhecido."""
+    if raw is None:
+        return None
+    return _STATUS_MAP.get(str(raw).strip().upper())
+
+
+@dataclass
+class ConversionSummary:
+    orders: int = 0  # não cancelados
+    items: int = 0  # não cancelados
+    commission: dict[str, float] = field(
+        default_factory=lambda: {PENDING: 0.0, COMPLETED: 0.0, CANCELLED: 0.0}
     )
-    commission = node.get("netCommission")
-    if commission is None:
-        commission = node.get("totalCommission")
-    return len(orders), items, _to_float(commission)
+    unknown_status: int = 0  # pedidos sem status reconhecido (contados como pendentes)
+
+    @property
+    def net(self) -> float:
+        return self.commission[PENDING] + self.commission[COMPLETED]
+
+
+def _summarize(node: dict[str, Any]) -> ConversionSummary:
+    """Classifica cada pedido da conversão e divide a comissão líquida entre eles."""
+    summary = ConversionSummary()
+    net = node.get("netCommission")
+    if net is None:
+        net = node.get("totalCommission")
+    net = _to_float(net)
+    fallback = normalize_status(node.get("conversionStatus"))
+
+    orders = [o for o in node.get("orders") or [] if isinstance(o, dict)]
+    if not orders:
+        status = fallback or PENDING
+        summary.unknown_status += fallback is None
+        summary.commission[status] += net
+        return summary
+
+    def items_of(order: dict[str, Any]) -> list[dict[str, Any]]:
+        return [i for i in order.get("items") or [] if isinstance(i, dict)]
+
+    weights = [sum(_to_float(i.get("itemTotalCommission")) for i in items_of(o)) for o in orders]
+    total_weight = sum(weights)
+    for order, weight in zip(orders, weights, strict=True):
+        share = net * (weight / total_weight) if total_weight > 0 else net / len(orders)
+        status = normalize_status(order.get("orderStatus")) or fallback
+        if status is None:
+            summary.unknown_status += 1
+            status = PENDING
+        summary.commission[status] += share
+        if status != CANCELLED:
+            summary.orders += 1
+            summary.items += sum(int(_to_float(i.get("qty")) or 1) for i in items_of(order))
+    return summary
 
 
 class MetricsJob:
@@ -82,7 +144,12 @@ class MetricsJob:
                     continue
                 utm = str(node.get("utmContent") or "")
                 post_id = post_id_from_utm(utm)
-                orders, items, commission = _summarize(node)
+                summary = _summarize(node)
+                if summary.unknown_status:
+                    logger.warning(
+                        f"Conversão {conversion_id}: {summary.unknown_status} pedido(s) sem status "
+                        "reconhecido, contados como pendentes"
+                    )
                 purchase = node.get("purchaseTime")
                 purchase_dt = (
                     datetime.fromtimestamp(int(purchase), UTC) if purchase else None
@@ -94,9 +161,13 @@ class MetricsJob:
                     session.add(row)
                 row.post_id = post_id
                 row.utm_content = utm
-                row.orders = orders
-                row.items_sold = items
-                row.net_commission = commission
+                row.status = str(node.get("conversionStatus") or "") or None
+                row.orders = summary.orders
+                row.items_sold = summary.items
+                row.net_commission = round(summary.net, 4)
+                row.commission_pending = round(summary.commission[PENDING], 4)
+                row.commission_completed = round(summary.commission[COMPLETED], 4)
+                row.commission_cancelled = round(summary.commission[CANCELLED], 4)
                 row.purchase_time = purchase_dt
                 row.updated_at = now
                 if post_id is not None:
@@ -121,7 +192,8 @@ class MetricsJob:
             select(
                 func.coalesce(func.sum(AffiliateConversion.orders), 0),
                 func.coalesce(func.sum(AffiliateConversion.items_sold), 0),
-                func.coalesce(func.sum(AffiliateConversion.net_commission), 0.0),
+                func.coalesce(func.sum(AffiliateConversion.commission_completed), 0.0),
+                func.coalesce(func.sum(AffiliateConversion.commission_pending), 0.0),
             ).where(AffiliateConversion.post_id == post_id)
         )).one()
 
@@ -141,6 +213,7 @@ class MetricsJob:
         perf.orders = int(totals[0])
         perf.items_sold = int(totals[1])
         perf.commission_earned = round(float(totals[2]), 2)
+        perf.commission_pending = round(float(totals[3]), 2)
         perf.last_updated = now
 
     async def run_loop(self) -> None:
