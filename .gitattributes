@@ -1,0 +1,5 @@
+# Scripts e arquivos que rodam em Linux sempre com LF
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
