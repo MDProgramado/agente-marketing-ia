@@ -129,8 +129,8 @@ def test_product_offer_sucesso():
         chamada["n"] += 1
         payload = json.loads(request.content.decode("utf-8"))
         assert "productOfferV2" in payload["query"]
-        assert payload["variables"]["shopId"] == 111
-        assert payload["variables"]["itemId"] == 222
+        assert "productOfferV2(shopId: 111, itemId: 222)" in payload["query"]
+        assert "variables" not in payload
         return _json_response(200, corpo)
 
     service = _make_service(handler)
@@ -168,7 +168,8 @@ def test_search_products_normaliza_campos():
 
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content.decode("utf-8"))
-        assert payload["variables"] == {"keyword": "fone", "limit": 20}
+        assert payload["variables"] == {"keyword": "fone"}
+        assert "limit: 20, sortType: 2" in payload["query"]
         return _json_response(200, corpo)
 
     service = _make_service(handler)
@@ -238,9 +239,11 @@ def test_conversion_report_pagina_por_scroll_id():
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content.decode("utf-8"))
         assert "conversionReport" in payload["query"]
-        v = payload["variables"]
-        assert v["end"] - v["start"] == 7 * 86400
-        vistos.append(v.get("scrollId"))
+        import re
+
+        start, end = map(int, re.search(r"purchaseTimeStart: (\d+), purchaseTimeEnd: (\d+)", payload["query"]).groups())
+        assert end - start == 7 * 86400
+        vistos.append((payload.get("variables") or {}).get("scrollId"))
         return _json_response(200, {"data": {"conversionReport": paginas[len(vistos) - 1]}})
 
     service = _make_service(handler)
@@ -251,3 +254,34 @@ def test_conversion_report_pagina_por_scroll_id():
 
     assert [n["conversionId"] for n in nodes] == ["c1", "c2"]
     assert vistos == [None, "s1"]
+
+
+def test_system_error_10000_e_transitorio_e_re_tenta():
+    corpo_erro = {"errors": [{"message": "error [10000]: System Error", "extensions": {"code": 10000}}]}
+    corpo_ok = {"data": {"productOfferV2": {"nodes": [{"itemId": 1, "productName": "X"}]}}}
+    chamada = {"n": 0}
+
+    def handler(request):
+        chamada["n"] += 1
+        return _json_response(200, corpo_erro if chamada["n"] < 3 else corpo_ok)
+
+    service = _make_service(handler)
+    try:
+        nodes = asyncio.run(service.search_products("fone"))
+    finally:
+        asyncio.run(_aclose(service))
+    assert chamada["n"] == 3
+    assert nodes[0]["itemId"] == "1"
+
+
+def test_sort_type_zero_usa_relevancia():
+    def handler(request):
+        payload = json.loads(request.content.decode("utf-8"))
+        assert "sortType" not in payload["query"]
+        return _json_response(200, {"data": {"productOfferV2": {"nodes": []}}})
+
+    service = _make_service(handler)
+    try:
+        assert asyncio.run(service.search_products("fone", sort_type=0)) == []
+    finally:
+        asyncio.run(_aclose(service))

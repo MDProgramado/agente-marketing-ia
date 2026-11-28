@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     price_drop_min_pct: int = 20
     price_history_days: int = 30
 
+    # Ordenação da busca na Shopee (productOfferV2 sortType): 2 = mais vendidos,
+    # 0 = relevância. Mais vendidos tende a passar no MIN_SCORE.
+    shopee_sort_type: int = 2
+
     # Métricas: job que consulta conversionReport da Shopee
     metrics_interval_hours: int = 6
     metrics_lookback_days: int = 30
