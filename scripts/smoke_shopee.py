@@ -186,6 +186,19 @@ async def diagnose(service: ShopeeService) -> int:
             {"s": now - 7 * 86400, "e": now},
         ),
     )
+    janela = (now - 30 * 86400, now)
+    por_campo = [
+        "purchaseTime", "utmContent", "netCommission", "totalCommission", "conversionStatus",
+        "orders { orderId }", "orders { orderStatus }", "orders { items { qty } }",
+        "orders { items { itemId } }", "orders { items { itemTotalCommission } }",
+    ]
+    print("           campo a campo (30 dias):")
+    for campo in por_campo:
+        q = (
+            f"query {{ conversionReport(purchaseTimeStart: {janela[0]}, purchaseTimeEnd: {janela[1]},"
+            f" limit: 50) {{ nodes {{ conversionId {campo} }} }} }}"
+        )
+        await _try(service, f"  {campo}", service._execute(q))
     conv = await _try(service, "conversion_report (como o agente usa)", service.conversion_report(7))
     if conv is not None:
         print(f"           -> {len(conv)} conversão(ões)")
