@@ -1,8 +1,8 @@
 """Smoke test da Shopee Affiliate Open API (usa credenciais reais do .env).
 
 Uso:
-    python scripts/smoke_shopee.py                 # gera 1 link curto real e imprime
-    python scripts/smoke_shopee.py URL_DO_PRODUTO  # idem, para um produto específico
+    python scripts/smoke_shopee.py                 # diagnóstico: busca, link curto e relatório
+    python scripts/smoke_shopee.py URL_DO_PRODUTO  # só gera link curto para esse produto
     python scripts/smoke_shopee.py --introspect    # imprime os campos reais do schema
 
 O ``--introspect`` serve para confirmar os nomes de campos que o cliente usa
@@ -23,7 +23,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-from services.shopee import ShopeeService  # noqa: E402
+from services.shopee import _OFFER_FIELDS, ShopeeAPIError, ShopeeService  # noqa: E402
 
 PRODUTO_EXEMPLO = "https://shopee.com.br/Produto-de-exemplo-i.123456789.987654321"
 CAMPOS_DE_INTERESSE = ("productOfferV2", "conversionReport", "validatedReport", "generateShortLink")
@@ -60,7 +60,7 @@ async def introspect(service: ShopeeService) -> None:
     seen: set[str] = set()
 
     async def dump(type_name: str, depth: int) -> None:
-        if type_name in seen or depth > 3 or type_name.startswith("__"):
+        if type_name in seen or depth > 4 or type_name.startswith("__"):
             return
         seen.add(type_name)
         t = (await service._execute(_TYPE_QUERY, {"name": type_name})).get("__type")
@@ -91,18 +91,99 @@ async def introspect(service: ShopeeService) -> None:
                     await dump(child, 1)
 
 
+_SEARCH = (
+    "query S($keyword: String, $limit: Int{extra_vars}) {{ productOfferV2(keyword: $keyword, "
+    "limit: $limit{extra_args}) {{ nodes {{ {fields} }} pageInfo {{ hasNextPage }} }} }}"
+)
+_ESSENCIAIS = "itemId shopId productName price"
+_SEM_LINKS = _OFFER_FIELDS.replace("productLink", "").replace("offerLink", "")
+
+
+async def _try(service: ShopeeService, label: str, coro) -> object | None:
+    try:
+        result = await coro
+    except ShopeeAPIError as exc:
+        print(f"  [FALHOU] {label}: {exc} (code={exc.code})")
+        return None
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [FALHOU] {label}: {type(exc).__name__}: {exc}")
+        return None
+    print(f"  [OK]     {label}")
+    return result
+
+
+def _search(service: ShopeeService, keyword: str, fields: str, limit: int = 10, sort: int | None = None):
+    extra_vars = ", $sortType: Int" if sort is not None else ""
+    extra_args = ", sortType: $sortType" if sort is not None else ""
+    query = _SEARCH.format(fields=" ".join(fields.split()), extra_vars=extra_vars, extra_args=extra_args)
+    variables = {"keyword": keyword, "limit": limit}
+    if sort is not None:
+        variables["sortType"] = sort
+    return service._execute(query, variables)
+
+
+def _count(data) -> str:
+    nodes = ((data or {}).get("productOfferV2") or {}).get("nodes") or []
+    return f"{len(nodes)} produto(s)"
+
+
+async def diagnose(service: ShopeeService) -> int:
+    """Testa variações para isolar o que a API aceita. Não posta nada."""
+    print("1) Busca de produtos (productOfferV2)")
+    variants = [
+        ("keyword ASCII 'fone', campos essenciais", ("fone", _ESSENCIAIS, 10, None)),
+        ("keyword ASCII 'fone', todos os campos", ("fone", _OFFER_FIELDS, 10, None)),
+        ("keyword ASCII 'fone', sem productLink/offerLink", ("fone", _SEM_LINKS, 10, None)),
+        ("keyword ASCII 'fone', limit 20", ("fone", _ESSENCIAIS, 20, None)),
+        ("keyword ASCII 'fone', sortType 2", ("fone", _ESSENCIAIS, 10, 2)),
+        ("keyword com acento 'aspirador de pó vertical'", ("aspirador de pó vertical", _ESSENCIAIS, 10, None)),
+        ("keyword com espaços sem acento 'aspirador vertical'", ("aspirador vertical", _ESSENCIAIS, 10, None)),
+    ]
+    for label, (kw, fields, limit, sort) in variants:
+        data = await _try(service, label, _search(service, kw, fields, limit, sort))
+        if data is not None:
+            print(f"           -> {_count(data)}")
+
+    print("\n2) search_products('fone') como o agente usa")
+    nodes = await _try(service, "search_products", service.search_products("fone")) or []
+    link_origem = None
+    for node in nodes[:3]:
+        print(
+            f"           {node.get('productName', '')[:50]!r} | R$ {node.get('price')} | "
+            f"desc {node.get('discount')}% | nota {node.get('ratingStar')} | vendas {node.get('sales')}"
+        )
+        link_origem = link_origem or node.get("productLink")
+
+    print("\n3) Link curto (generateShortLink)")
+    origem = link_origem or PRODUTO_EXEMPLO
+    print(f"           origem: {origem}")
+    link = await _try(service, "generate_short_link", service.generate_short_link(origem, ["smoke"]))
+    if link:
+        print(f"           -> {link}")
+
+    print("\n4) Relatório de conversões (conversionReport, 7 dias)")
+    conv = await _try(service, "conversion_report", service.conversion_report(7))
+    if conv is not None:
+        print(f"           -> {len(conv)} conversão(ões)")
+        for node in conv[:3]:
+            print(f"           utmContent={node.get('utmContent')!r} netCommission={node.get('netCommission')}")
+    return 0
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("url", nargs="?", default=PRODUTO_EXEMPLO)
+    parser.add_argument("url", nargs="?", default=None)
     parser.add_argument("--introspect", action="store_true")
     args = parser.parse_args()
 
     async with ShopeeService() as service:
         if args.introspect:
             await introspect(service)
-        else:
+            return 0
+        if args.url:
             print(await service.generate_short_link(args.url, sub_ids=["smoke"]))
-    return 0
+            return 0
+        return await diagnose(service)
 
 
 if __name__ == "__main__":
