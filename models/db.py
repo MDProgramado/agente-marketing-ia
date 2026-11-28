@@ -58,6 +58,40 @@ class ScheduledPost(SQLModel, table=True):
     # Oferta relâmpago: expira por deal_ends_at, não pelo TTL normal.
     deal_kind: str = Field(default="regular", index=True)
     deal_ends_at: datetime | None = None
+    # Destino: "telegram" (publicado pelo scheduler) ou "whatsapp" (item da fila
+    # assistida; channel_id = "wa:<nicho>", status wa_queued → wa_batched).
+    destination: str = Field(default="telegram", index=True)
+    batch_id: int | None = Field(default=None, index=True)
+
+
+class WhatsAppBatch(SQLModel, table=True):
+    """Lote de ofertas do WhatsApp entregue ao admin para postar no Canal.
+
+    Status: closed → delivering → delivered_admin → posted.
+    ``slot`` (data+hora local do fechamento) garante um lote por nicho por horário.
+    """
+    __tablename__ = "whatsapp_batch"
+    id: int | None = Field(default=None, primary_key=True)
+    niche: str = Field(index=True)
+    slot: str = Field(index=True)
+    status: str = Field(default="closed", index=True)
+    text: str = ""
+    item_count: int = 0
+    created_at: datetime = Field(default_factory=_now)
+    delivered_at: datetime | None = None
+    posted_at: datetime | None = None
+    admin_message_ids: str | None = None  # JSON
+    # Envio automático não oficial (serviço whatsapp_sender), se ligado.
+    auto_status: str | None = None
+    auto_sent_at: datetime | None = None
+
+
+class AppState(SQLModel, table=True):
+    """Chave/valor pequeno para estado do processo (ex.: offset do getUpdates)."""
+    __tablename__ = "app_state"
+    key: str = Field(primary_key=True)
+    value: str = ""
+    updated_at: datetime = Field(default_factory=_now)
 
 
 class AffiliateConversion(SQLModel, table=True):

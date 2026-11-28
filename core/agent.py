@@ -27,6 +27,7 @@ from sqlmodel import select
 
 from config.niches import NICHES
 from config.settings import engine, settings
+from core.admin_bot import AdminBot
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
 from models.db import ScheduledPost, SentProduct
@@ -44,7 +45,9 @@ from services.scoring import (
     is_real_promotion,
 )
 from services.shopee import ShopeeService
+from services.sinks.whatsapp_queue import WhatsAppQueueSink
 from services.telegram import TelegramService
+from services.whatsapp_format import format_offer_whatsapp
 
 
 class ConfigError(RuntimeError):
@@ -88,7 +91,13 @@ class MarketingAgent:
         self.shopee = ShopeeService()
         self.caption = CaptionService(openai_client, settings.llm_model)
         self.telegram = TelegramService(self.http_client)
-        self.scheduler = SchedulerService(self.telegram)
+        self.whatsapp: WhatsAppQueueSink | None = None
+        if settings.whatsapp_enabled:
+            if not settings.admin_chat_id:
+                raise ConfigError("WHATSAPP_ENABLED=true exige ADMIN_CHAT_ID (chat que recebe os lotes)")
+            self.whatsapp = WhatsAppQueueSink(self.telegram)
+        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp)
+        self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
         self.metrics = MetricsJob(self.shopee)
 
     # --- Marketplace ---
@@ -158,10 +167,13 @@ class MarketingAgent:
             return ""
 
     # --- Agendamento ---
-    async def _create_draft(self, offer: Offer, niche: str, channel_id: str) -> int:
+    async def _create_draft(
+        self, offer: Offer, niche: str, channel_id: str, destination: str = "telegram"
+    ) -> int:
         """Cria o post em ``draft`` para obter o id usado no sub_id."""
         async with AsyncSession(engine) as session:
             post = ScheduledPost(
+                destination=destination,
                 product_name=offer.title,
                 item_id=offer.item_id,
                 shop_id=offer.shop_id,
@@ -254,11 +266,15 @@ class MarketingAgent:
             link = await self._resolve_affiliate_link(offer, sub_ids)
             if not link:
                 return False
-            caption = build_offer_caption(offer, await self.caption.generate(offer), link)
+            copy = await self.caption.generate(offer)
+            caption = build_offer_caption(offer, copy, link)
             logger.info(
                 f"[DRY-RUN] Postaria em {channel_id} (nicho {niche}): {offer.title} | "
                 f"score {score} | promoção={promo} | sub_ids={sub_ids}\n{caption}"
             )
+            if getattr(self, "whatsapp", None) is not None:
+                wa_text = format_offer_whatsapp(offer, copy, link)
+                logger.info(f"[DRY-RUN] Fila do WhatsApp ({niche}), texto do item:\n{wa_text}")
             return True
 
         await self._record_price(offer)
@@ -281,7 +297,36 @@ class MarketingAgent:
             post_id, offer, niche, score, status="pending", sub_ids=sub_ids, caption=caption, affiliate_link=link
         )
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
+        await self._queue_whatsapp(offer, niche, copy)
         return True
+
+    async def _queue_whatsapp(self, offer: Offer, niche: str, copy: str) -> int | None:
+        """Item da fila assistida do WhatsApp: link curto PRÓPRIO (sub_ids "wa")."""
+        sink = getattr(self, "whatsapp", None)
+        if sink is None:
+            return None
+        post_id = await self._create_draft(offer, niche, f"wa:{niche}", destination="whatsapp")
+        sub_ids = self._sub_ids(niche, post_id, destination="wa")
+        link = await self._resolve_affiliate_link(offer, sub_ids)
+        async with AsyncSession(engine) as session:
+            post = await session.get(ScheduledPost, post_id)
+            post.sub_ids = json.dumps(sub_ids)
+            if not link:
+                post.status = "link_refused"
+            else:
+                try:
+                    post.caption = format_offer_whatsapp(offer, copy, link)
+                    post.affiliate_link = link
+                except ExpiredCouponError:
+                    post.status = "expired"
+            await session.commit()
+            await session.refresh(post)
+            session.expunge(post)
+        if post.status != "draft":
+            return None
+        await sink.send(post)
+        logger.info(f"🟢 Oferta {post_id} na fila do WhatsApp ({niche})")
+        return post_id
 
     # --- Ciclo principal ---
     async def run(self, dry_run: bool = False) -> int:
@@ -394,6 +439,7 @@ class MarketingAgent:
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
         metrics_task = asyncio.create_task(self.metrics.run_loop())
         flash_task = asyncio.create_task(self.flash_loop())
+        admin_task = asyncio.create_task(self.admin_bot.run_loop()) if self.admin_bot else None
         try:
             while True:
                 try:
@@ -412,6 +458,8 @@ class MarketingAgent:
             scheduler_task.cancel()
             metrics_task.cancel()
             flash_task.cancel()
+            if admin_task:
+                admin_task.cancel()
             await self.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
 

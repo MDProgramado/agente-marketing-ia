@@ -32,6 +32,8 @@ from sqlmodel import select
 
 from config.settings import engine, settings
 from models.db import ScheduledPost
+from services.sinks.base import Sink
+from services.sinks.telegram import TelegramSink
 from services.telegram import TelegramError, TelegramService
 
 FLASH = "flash"
@@ -65,8 +67,12 @@ def start_of_local_day(now: datetime, tz: str) -> datetime:
 class SchedulerService:
     """Processa posts pendentes respeitando limites por canal."""
 
-    def __init__(self, telegram: TelegramService):
+    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None):
         self.telegram = telegram
+        # Geração e entrega separadas: o scheduler só decide QUANDO; o sink entrega.
+        self.sink: Sink = sink or TelegramSink(telegram)
+        # WhatsAppQueueSink opcional (lotes para o admin), processado no mesmo loop.
+        self.whatsapp = whatsapp
 
     # --- Manutenção ---
     async def recover_interrupted(self) -> int:
@@ -168,10 +174,8 @@ class SchedulerService:
             await session.commit()
         return result.rowcount == 1
 
-    async def _send(self, post: ScheduledPost) -> int:
-        if post.image_url:
-            return await self.telegram.send_photo(post.channel_id, post.image_url, post.caption)
-        return await self.telegram.send_message(post.channel_id, post.caption)
+    async def _send(self, post: ScheduledPost) -> int | None:
+        return await self.sink.send(post)
 
     async def _finish(self, post_id: int, status: str, message_id: int | None = None) -> None:
         async with AsyncSession(engine) as session:
@@ -232,7 +236,9 @@ class SchedulerService:
         async with AsyncSession(engine) as session:
             channels = (await session.execute(
                 select(ScheduledPost.channel_id).where(
-                    ScheduledPost.status == "pending", ScheduledPost.scheduled_time <= now
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.destination == "telegram",
+                    ScheduledPost.scheduled_time <= now,
                 ).distinct()
             )).scalars().all()
 
@@ -275,9 +281,13 @@ class SchedulerService:
     async def run_loop(self):
         """Loop infinito: recupera interrompidos uma vez e checa pendentes a cada intervalo."""
         await self.recover_interrupted()
+        if self.whatsapp is not None:
+            await self.whatsapp.recover_interrupted()
         while True:
             try:
                 await self.process_pending_posts()
+                if self.whatsapp is not None:
+                    await self.whatsapp.process()
                 self.write_heartbeat()
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro no scheduler: {exc}")

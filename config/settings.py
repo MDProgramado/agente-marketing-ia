@@ -43,6 +43,24 @@ class Settings(BaseSettings):
     flash_min_remaining_minutes: int = 30
     flash_max_posts_per_day: int = 4
 
+    # Chat privado do admin com o bot (recebe os lotes do WhatsApp e aceita
+    # comandos como /feito). Descubra com scripts/debug_telegram.py.
+    admin_chat_id: str = ""
+
+    # Fila ASSISTIDA do WhatsApp: o agente monta lotes por nicho e entrega ao
+    # admin no Telegram para colar no Canal do WhatsApp. Nada é enviado ao
+    # WhatsApp automaticamente por aqui.
+    whatsapp_enabled: bool = False
+    whatsapp_digest_size: int = 4
+    # Horas locais (TIMEZONE) em que os lotes fecham, ex.: "9,13,19".
+    whatsapp_digest_hours: Annotated[list[int], NoDecode] = [9, 13, 19]
+    whatsapp_item_ttl_hours: int = 24
+    whatsapp_digest_title: str = "🔥 *Ofertas de {nicho}* — {data}"
+    whatsapp_digest_footer: str = (
+        "_Links de afiliado: posso receber comissão pelas compras, sem custo extra para você. "
+        "Preços e estoque podem mudar a qualquer momento._"
+    )
+
     # Dashboard (HTTP Basic). Sem senha o dashboard não sobe.
     dashboard_user: str = "admin"
     dashboard_password: str = ""
@@ -137,6 +155,32 @@ class Settings(BaseSettings):
     def _hora_valida(cls, value: int) -> int:
         if not 0 <= value <= 24:
             raise ValueError("horas de postagem devem estar entre 0 e 24")
+        return value
+
+    @field_validator("whatsapp_digest_hours", mode="before")
+    @classmethod
+    def _parse_horas(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            parts = [p.strip() for p in value.replace(";", ",").split(",") if p.strip()]
+            try:
+                value = [int(p) for p in parts]
+            except ValueError:
+                raise ValueError('WHATSAPP_DIGEST_HOURS deve ser uma lista de horas, ex.: "9,13,19"') from None
+        return value
+
+    @field_validator("whatsapp_digest_hours")
+    @classmethod
+    def _horas_validas(cls, value: list[int]) -> list[int]:
+        if not value or any(not 0 <= h <= 23 for h in value):
+            raise ValueError("WHATSAPP_DIGEST_HOURS precisa de horas entre 0 e 23")
+        return sorted(set(value))
+
+    @field_validator("whatsapp_digest_size")
+    @classmethod
+    def _tamanho_lote(cls, value: int) -> int:
+        # Até 6 ofertas cabem numa mensagem do Telegram (4096) com folga.
+        if not 1 <= value <= 6:
+            raise ValueError("WHATSAPP_DIGEST_SIZE deve estar entre 1 e 6")
         return value
 
 
