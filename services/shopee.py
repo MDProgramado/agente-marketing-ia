@@ -15,7 +15,10 @@ integrações públicas independentes):
     * Endpoint Brasil: https://open-api.affiliate.shopee.com.br/graphql
 
 O repositório ``gregojoao/shopee-affiliate`` (SDK .NET, MIT) citado na tarefa
-não foi localizado (HTTP 404); o esquema de assinatura acima foi confirmado na
+não foi localizado (HTTP 404). Em 2026-11-28 a assinatura foi validada contra a
+API real (introspecção autenticada via ``scripts/smoke_shopee.py --introspect``),
+assim como os tipos e campos usados aqui (ShortLinkInput, productOfferV2,
+conversionReport). Antes disso, o esquema tinha sido conferido na
 documentação oficial e em clientes públicos equivalentes
 (bridgemekong/shopee-skill, bcat95/shopee-aff).
 """
@@ -129,7 +132,9 @@ def _build_payload(query: str, variables: dict[str, Any] | None = None) -> str:
     body: dict[str, Any] = {"query": query}
     if variables:
         body["variables"] = variables
-    return json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+    # ensure_ascii: corpo 100% ASCII (acentos viram escapes \uXXXX), sem
+    # depender de como o servidor decodifica UTF-8 antes de conferir a assinatura.
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=True)
 
 
 def _sign(app_id: str, secret: str, timestamp: int, payload: str) -> str:
@@ -237,7 +242,7 @@ class ShopeeService:
         origin = clean_shopee_url(url)
         ids = validate_sub_ids(sub_ids)
         query = (
-            "mutation GenerateShortLink($input: GenerateShortLinkInput!) "
+            "mutation GenerateShortLink($input: ShortLinkInput!) "
             "{ generateShortLink(input: $input) { shortLink } }"
         )
         data = await self._execute(
