@@ -1,0 +1,266 @@
+"""Operações do operador (expostas pelo servidor MCP para o Hermes).
+
+Exatamente seis: get_stats, list_pending_posts, approve_post, reject_post,
+add_coupon, pause_channel. Cada uma:
+  * valida a entrada e levanta ``OperatorError`` com mensagem clara;
+  * grava uma linha em ``audit_log`` (ferramenta, argumentos, ok/erro);
+  * nunca devolve segredos: nada vem do .env além de nomes de nicho e o
+    chat_id dos canais (que não é segredo); nenhum token, chave ou senha.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from config.niches import NICHES
+from config.settings import engine, settings
+from core.health import marketplace_errors, problems, published_since
+from models.db import AuditLog, ChannelPause, ProductPerformance, ScheduledPost, WhatsAppBatch
+from services.coupons import add_coupon as _add_coupon
+from services.coupons import normalize_code
+
+MAX_REASON = 200
+_ITEM_ID_RE = re.compile(r"^[0-9A-Za-z:_-]{1,40}$")
+
+
+class OperatorError(ValueError):
+    """Entrada inválida ou operação não permitida no estado atual."""
+
+
+def _actor() -> str:
+    return re.sub(r"[^\w.@-]", "", os.environ.get("OPERATOR_ACTOR", "hermes"))[:40] or "hermes"
+
+
+def _clean_args(args: dict[str, Any]) -> str:
+    safe = {k: (v[:MAX_REASON] if isinstance(v, str) else v) for k, v in args.items()}
+    return json.dumps(safe, ensure_ascii=False, default=str)[:1000]
+
+
+async def audited(tool: str, args: dict[str, Any], fn: Callable[[], Awaitable[Any]]) -> Any:
+    """Executa ``fn`` e registra a chamada (sucesso ou erro) em audit_log."""
+    ok, result = True, ""
+    try:
+        value = await fn()
+        result = "ok"
+        return value
+    except OperatorError as exc:
+        ok, result = False, str(exc)[:300]
+        raise
+    except Exception as exc:  # noqa: BLE001
+        ok, result = False, f"erro interno: {type(exc).__name__}"
+        raise OperatorError("erro interno ao executar a operação") from None
+    finally:
+        async with AsyncSession(engine) as session:
+            session.add(AuditLog(actor=_actor(), tool=tool, args=_clean_args(args), ok=ok, result=result))
+            await session.commit()
+
+
+def _niche_name(channel_id: str | None) -> str:
+    for niche, chat in settings.telegram_channels.items():
+        if chat == channel_id:
+            return niche
+    return channel_id or ""
+
+
+def _iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
+
+
+# --- 1. get_stats ---
+async def get_stats(now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    async with AsyncSession(engine) as session:
+        by_status = dict((await session.execute(
+            select(ScheduledPost.status, func.count(ScheduledPost.id))
+            .where(ScheduledPost.destination == "telegram")
+            .group_by(ScheduledPost.status)
+        )).all())
+        per_channel = (await session.execute(
+            select(ScheduledPost.channel_id, func.count(ScheduledPost.id)).where(
+                ScheduledPost.status == "published",
+                ScheduledPost.destination == "telegram",
+                ScheduledPost.posted_at >= now - timedelta(hours=24),
+            ).group_by(ScheduledPost.channel_id)
+        )).all()
+        done, pending = (await session.execute(
+            select(
+                func.coalesce(func.sum(ProductPerformance.commission_earned), 0.0),
+                func.coalesce(func.sum(ProductPerformance.commission_pending), 0.0),
+            )
+        )).one()
+        wa_to_post = (await session.execute(
+            select(func.count(WhatsAppBatch.id)).where(WhatsAppBatch.status == "delivered_admin")
+        )).scalar() or 0
+        paused = (await session.execute(
+            select(ChannelPause).where(ChannelPause.paused_until > now)
+        )).scalars().all()
+    errors, _ = await marketplace_errors("shopee")
+    return {
+        "posts_by_status": by_status,
+        "published_last_24h": await published_since(now - timedelta(hours=24)),
+        "published_last_24h_by_niche": {_niche_name(c): n for c, n in per_channel},
+        "awaiting_approval": by_status.get("awaiting_approval", 0),
+        "require_approval": settings.require_approval,
+        "commission_completed": round(float(done), 2),
+        "commission_pending": round(float(pending), 2),
+        "whatsapp_batches_to_post": wa_to_post,
+        "paused_channels": {_niche_name(p.channel_id): _iso(p.paused_until) for p in paused},
+        "shopee_consecutive_errors": errors,
+        "problems": await problems(now),
+    }
+
+
+# --- 2. list_pending_posts ---
+async def list_pending_posts(limit: int = 20) -> list[dict[str, Any]]:
+    if not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise OperatorError("limit deve ser um inteiro entre 1 e 100")
+    async with AsyncSession(engine) as session:
+        rows = (await session.execute(
+            select(ScheduledPost)
+            .where(
+                ScheduledPost.destination == "telegram",
+                ScheduledPost.status.in_(("awaiting_approval", "pending")),
+            )
+            .order_by(ScheduledPost.created_at, ScheduledPost.id)
+            .limit(limit)
+        )).scalars().all()
+    return [
+        {
+            "id": p.id,
+            "status": p.status,
+            "product": p.product_name[:120],
+            "niche": p.niche,
+            "price": p.price,
+            "coupon": p.coupon_code,
+            "deal_kind": p.deal_kind,
+            "link": p.affiliate_link,
+            "created_at": _iso(p.created_at),
+        }
+        for p in rows
+    ]
+
+
+def _post_id(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise OperatorError("post_id deve ser um inteiro positivo")
+    return value
+
+
+# --- 3. approve_post ---
+async def approve_post(post_id: int) -> dict[str, Any]:
+    post_id = _post_id(post_id)
+    async with AsyncSession(engine) as session:
+        result = await session.execute(
+            update(ScheduledPost)
+            .where(ScheduledPost.id == post_id, ScheduledPost.status == "awaiting_approval")
+            .values(status="pending")
+        )
+        await session.commit()
+        if result.rowcount != 1:
+            post = await session.get(ScheduledPost, post_id)
+            if post is None:
+                raise OperatorError(f"post {post_id} não existe")
+            raise OperatorError(f"post {post_id} não está aguardando aprovação (status: {post.status})")
+    return {"id": post_id, "status": "pending"}
+
+
+# --- 4. reject_post ---
+async def reject_post(post_id: int, reason: str = "") -> dict[str, Any]:
+    post_id = _post_id(post_id)
+    if not isinstance(reason, str) or len(reason) > MAX_REASON:
+        raise OperatorError(f"reason deve ser texto de até {MAX_REASON} caracteres")
+    async with AsyncSession(engine) as session:
+        result = await session.execute(
+            update(ScheduledPost)
+            .where(ScheduledPost.id == post_id, ScheduledPost.status.in_(("awaiting_approval", "pending")))
+            .values(status="rejected")
+        )
+        await session.commit()
+        if result.rowcount != 1:
+            post = await session.get(ScheduledPost, post_id)
+            if post is None:
+                raise OperatorError(f"post {post_id} não existe")
+            raise OperatorError(f"post {post_id} não pode ser rejeitado (status: {post.status})")
+    return {"id": post_id, "status": "rejected"}
+
+
+# --- 5. add_coupon ---
+def _parse_dt(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise OperatorError("valid_until deve ser texto ISO 8601, ex.: 2026-12-01T23:59:00-03:00")
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        raise OperatorError("valid_until inválido: use ISO 8601, ex.: 2026-12-01T23:59:00-03:00") from None
+    if dt.tzinfo is None:
+        raise OperatorError("valid_until precisa de fuso horário, ex.: -03:00")
+    return dt
+
+
+async def add_coupon(
+    code: str,
+    valid_until: str,
+    niche: str | None = None,
+    item_id: str | None = None,
+    min_value: float | None = None,
+    description: str = "",
+    source: str = "shopee",
+) -> dict[str, Any]:
+    try:
+        code = normalize_code(code if isinstance(code, str) else "")
+    except ValueError as exc:
+        raise OperatorError(str(exc)) from None
+    until = _parse_dt(valid_until)
+    if niche is not None and niche not in NICHES:
+        raise OperatorError(f"nicho desconhecido: {niche!r}; válidos: {sorted(NICHES)}")
+    if item_id is not None and not _ITEM_ID_RE.match(str(item_id)):
+        raise OperatorError("item_id inválido")
+    if min_value is not None and (not isinstance(min_value, (int, float)) or not 0 <= min_value <= 100_000):
+        raise OperatorError("min_value deve ser um número entre 0 e 100000")
+    if not isinstance(description, str) or len(description) > MAX_REASON:
+        raise OperatorError(f"description deve ter até {MAX_REASON} caracteres")
+    try:
+        coupon = await _add_coupon(
+            code, until, source=source, min_value=min_value, description=description,
+            niche=niche, item_id=str(item_id) if item_id is not None else None,
+        )
+    except ValueError as exc:
+        raise OperatorError(str(exc)) from None
+    return {"id": coupon.id, "code": coupon.code, "valid_until": _iso(coupon.valid_until), "niche": coupon.niche}
+
+
+# --- 6. pause_channel ---
+async def pause_channel(niche: str, hours: float, reason: str = "", now: datetime | None = None) -> dict[str, Any]:
+    """Pausa o canal do nicho por ``hours`` horas (0 = retomar agora; máx. 720)."""
+    now = now or datetime.now(UTC)
+    if niche not in settings.telegram_channels:
+        raise OperatorError(f"nicho sem canal configurado: {niche!r}; com canal: {sorted(settings.telegram_channels)}")
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 <= hours <= 720:
+        raise OperatorError("hours deve ser um número entre 0 (retomar) e 720")
+    if not isinstance(reason, str) or len(reason) > MAX_REASON:
+        raise OperatorError(f"reason deve ter até {MAX_REASON} caracteres")
+    channel_id = settings.telegram_channels[niche]
+    async with AsyncSession(engine) as session:
+        row = await session.get(ChannelPause, channel_id)
+        if hours == 0:
+            if row is not None:
+                await session.delete(row)
+            await session.commit()
+            return {"niche": niche, "paused_until": None}
+        until = now + timedelta(hours=float(hours))
+        if row is None:
+            session.add(ChannelPause(channel_id=channel_id, paused_until=until, reason=reason))
+        else:
+            row.paused_until, row.reason, row.updated_at = until, reason, now
+        await session.commit()
+    return {"niche": niche, "paused_until": until.isoformat()}

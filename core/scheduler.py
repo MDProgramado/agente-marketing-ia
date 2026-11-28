@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from config.settings import engine, settings
-from models.db import ScheduledPost
+from models.db import ChannelPause, ScheduledPost
 from services.sinks.base import Sink
 from services.sinks.telegram import TelegramSink
 from services.telegram import TelegramError, TelegramService
@@ -244,8 +244,15 @@ class SchedulerService:
                 ).distinct()
             )).scalars().all()
 
+        async with AsyncSession(engine) as session:
+            paused = set((await session.execute(
+                select(ChannelPause.channel_id).where(ChannelPause.paused_until > now)
+            )).scalars().all())
+
         published = 0
         for channel_id in channels:
+            if channel_id in paused:
+                continue
             if channel_id not in known_channels:
                 logger.warning(f"Posts pendentes para canal fora de TELEGRAM_CHANNELS: {channel_id}")
                 continue

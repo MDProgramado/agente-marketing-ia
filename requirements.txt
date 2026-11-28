@@ -24,3 +24,8 @@ fastapi
 uvicorn[standard]
 jinja2
 
+# ===========================
+# Servidor MCP (operador/Hermes)
+# ===========================
+# Versão fixa: a API muda entre majors (2.x renomeou FastMCP para MCPServer).
+mcp==2.3.0

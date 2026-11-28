@@ -32,3 +32,6 @@ Thumbs.db
 
 # Backups
 *.bak
+
+# Dados do Hermes (config, .env com segredos, sessões)
+hermes-data/

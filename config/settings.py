@@ -13,8 +13,10 @@ class Settings(BaseSettings):
     """Configurações do agente, carregadas do .env."""
 
     # APIs externas
-    openrouter_api_key: str
-    telegram_bot_token: str
+    # Obrigatórias para o AGENTE (validadas em MarketingAgent); opcionais aqui
+    # para que dashboard e servidor MCP rodem sem receber segredos.
+    openrouter_api_key: str = ""
+    telegram_bot_token: str = ""
 
     # Canais por nicho: JSON {"nicho": "chat_id"}, ex.:
     # TELEGRAM_CHANNELS={"pet":"-1001234567890","tecnologia":"@meu_canal_tech"}
@@ -92,6 +94,13 @@ class Settings(BaseSettings):
 
     # Máximo de produtos agendados por ciclo (os de maior score).
     max_posts_per_cycle: int = 3
+
+    # Aprovação humana: com true, posts ficam em "awaiting_approval" até
+    # approve_post (MCP/Hermes); sem aprovação, nada é publicado.
+    require_approval: bool = False
+
+    # Alerta de saúde: erros seguidos da Shopee a partir dos quais avisar.
+    shopee_error_alert_threshold: int = 3
 
     # Filtro de score mínimo para postar
     min_score: int = 75
