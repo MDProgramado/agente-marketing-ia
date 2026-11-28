@@ -23,7 +23,10 @@ from core.health import problems  # noqa: E402
 async def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # console do Windows não é UTF-8
-    found = await problems()
+    try:
+        found = await problems()
+    except Exception as exc:  # noqa: BLE001 - banco ausente/sem tabelas também é problema
+        found = [f"Não consegui ler o banco do agente ({type(exc).__name__}). O agente já rodou neste volume?"]
     if found:
         print("⚠️ Agente de afiliados:\n" + "\n".join(f"• {p}" for p in found))
     return 0

@@ -1,10 +1,10 @@
 # Hermes Agent + o servidor MCP do agente de afiliados (stdio), na mesma imagem.
 # O Hermes inicia `python -m mcp_server.server` como subprocesso (stdio).
 #
-# NÃO TESTADO: o build depende de detalhes internos da imagem oficial (usuário
-# padrão, python3 com venv). Fixe HERMES_TAG numa versão X.Y.Z publicada.
+# Testado com Hermes Agent v0.23.5 (2026-11-28): build, servidor MCP por stdio e
+# script de saúde dentro da imagem. Ao trocar de versão, rode o build de novo.
 # Build (contexto = raiz do projeto): docker compose --profile hermes build hermes
-ARG HERMES_TAG=stable
+ARG HERMES_TAG=v0.23.5
 FROM nousresearch/hermes-agent:${HERMES_TAG}
 
 USER root

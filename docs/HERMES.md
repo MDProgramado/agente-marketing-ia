@@ -44,7 +44,7 @@ em `/app/data` e a pasta de dados do Hermes em `/opt/data`.
 
 ```bash
 mkdir -p hermes-data            # ou defina HERMES_HOME_DIR=~/.hermes no .env
-# Fixe uma versão: edite ARG HERMES_TAG em hermes/Dockerfile (ex.: 1.2.3)
+# Versão fixada em hermes/Dockerfile (ARG HERMES_TAG=v0.23.5); para trocar, edite e rode o build de novo
 docker compose --profile hermes build hermes
 docker compose --profile hermes run --rm hermes setup   # assistente; grava /opt/data/.env
 ```
@@ -140,17 +140,19 @@ docker compose exec agent python -c "import sqlite3; c=sqlite3.connect('/app/dat
 
 ## O que foi e o que não foi testado
 
-**Testado:**
-- o servidor MCP, por stdio de verdade, com o cliente oficial do SDK `mcp`
-  2.3.0: handshake, lista exata das 6 ferramentas, chamadas, erro de validação
-  com mensagem e auditoria;
-- as seis operações, com as validações, o fluxo de aprovação e a pausa
-  respeitada pelo scheduler;
-- o `health_check.py`, inclusive rodando só com os arquivos que a imagem copia.
+**Testado (2026-11-28):**
+- o build de `hermes/Dockerfile` sobre `nousresearch/hermes-agent:v0.23.5`
+  (CLI em `/opt/hermes/bin/hermes`, imagem roda como root);
+- dentro dessa imagem, o servidor MCP por stdio com o cliente oficial do SDK
+  `mcp` 2.3.0: lista exata das 6 ferramentas, `pause_channel` funcionando e o
+  erro de validação chegando com a mensagem ("post 1 não existe");
+- dentro da imagem, o `agente-health.sh`, com o banco vazio e com o banco
+  migrado (imprime os problemas e sai com código 0);
+- as seis operações, com validações, auditoria, aprovação e a pausa respeitada
+  pelo scheduler (pytest).
 
-**Não testado:**
-- o build do `hermes/Dockerfile`, que depende do usuário padrão e do python3 da
-  imagem oficial;
-- o Hermes em si: `setup`, `mcp test`, `cron create` e o gateway do Telegram;
+**Não testado (exige suas chaves e o Telegram):**
+- o Hermes em si: `setup`, gateway do Telegram, `hermes mcp test`,
+  `hermes cron create` e a entrega da mensagem do cron;
 - se `tools.include` aceita exatamente os nomes acima. Confira com
   `hermes mcp test agente` e pela lista de ferramentas na conversa.
