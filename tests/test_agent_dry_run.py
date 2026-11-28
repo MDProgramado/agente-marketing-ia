@@ -208,3 +208,18 @@ def test_promocao_real_aparece_na_legenda(fresh_db):
     assert asyncio.run(agent.run()) == 1
     post = asyncio.run(_all(ScheduledPost))[0]
     assert "PROMOÇÃO" in post.caption
+
+
+def test_ciclo_respeita_maximo_e_pula_nome_repetido(fresh_db, monkeypatch):
+    monkeypatch.setattr(agent_mod.settings, "max_posts_per_cycle", 2)
+    nodes = [
+        {**NODE, "itemId": 1, "productName": "Garrafa  Térmica 900ML", "sales": 20000},
+        {**NODE, "itemId": 2, "productName": "garrafa térmica 900ml", "sales": 20000},  # mesmo produto, outra loja
+        {**NODE, "itemId": 3, "productName": "Copo Térmico", "sales": 900},
+        {**NODE, "itemId": 4, "productName": "Squeeze", "sales": 15000},
+    ]
+    agent, _ = _make_agent(nodes)
+    assert asyncio.run(agent.run()) == 2
+    names = sorted(p.product_name for p in asyncio.run(_all(ScheduledPost)))
+    # Os dois de maior score, sem repetir a garrafa.
+    assert names == ["Garrafa  Térmica 900ML", "Squeeze"]

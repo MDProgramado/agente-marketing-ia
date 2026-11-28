@@ -230,6 +230,8 @@ def test_link_recusado_sem_short_link():
 
 
 def test_conversion_report_pagina_por_scroll_id():
+    import re
+
     paginas = [
         {"nodes": [{"conversionId": "c1"}], "pageInfo": {"hasNextPage": True, "scrollId": "s1"}},
         {"nodes": [{"conversionId": "c2"}], "pageInfo": {"hasNextPage": False, "scrollId": None}},
@@ -238,12 +240,12 @@ def test_conversion_report_pagina_por_scroll_id():
 
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content.decode("utf-8"))
-        assert "conversionReport" in payload["query"]
-        import re
-
-        start, end = map(int, re.search(r"purchaseTimeStart: (\d+), purchaseTimeEnd: (\d+)", payload["query"]).groups())
+        q = payload["query"]
+        assert "conversionReport" in q and "variables" not in payload
+        start, end = map(int, re.search(r"purchaseTimeStart: (\d+), purchaseTimeEnd: (\d+)", q).groups())
         assert end - start == 7 * 86400
-        vistos.append((payload.get("variables") or {}).get("scrollId"))
+        m = re.search(r'scrollId: "([^"]+)"', q)
+        vistos.append(m.group(1) if m else None)
         return _json_response(200, {"data": {"conversionReport": paginas[len(vistos) - 1]}})
 
     service = _make_service(handler)
@@ -254,6 +256,38 @@ def test_conversion_report_pagina_por_scroll_id():
 
     assert [n["conversionId"] for n in nodes] == ["c1", "c2"]
     assert vistos == [None, "s1"]
+
+
+def test_conversion_report_cai_para_variante_sem_page_info():
+    erro = {"errors": [{"message": "graphql: got null for non-null", "extensions": {"code": 10010}}]}
+    queries = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = json.loads(request.content.decode("utf-8"))["query"]
+        queries.append(q)
+        if "pageInfo" in q:
+            return _json_response(200, erro)
+        return _json_response(200, {"data": {"conversionReport": {"nodes": [{"conversionId": "c9"}]}}})
+
+    service = _make_service(handler)
+    try:
+        assert [n["conversionId"] for n in asyncio.run(service.conversion_report(7))] == ["c9"]
+        n_primeira = len(queries)
+        asyncio.run(service.conversion_report(7))  # já sabe a variante: 1 chamada só
+    finally:
+        asyncio.run(_aclose(service))
+    assert n_primeira == 3
+    assert len(queries) == 4
+
+
+def test_conversion_report_outros_erros_nao_caem_no_fallback():
+    erro = {"errors": [{"message": "wrong type", "extensions": {"code": 10010}}]}
+    service = _make_service(lambda r: _json_response(200, erro))
+    try:
+        with pytest.raises(ShopeeAPIError, match="wrong type"):
+            asyncio.run(service.conversion_report(7))
+    finally:
+        asyncio.run(_aclose(service))
 
 
 def test_system_error_10000_e_transitorio_e_re_tenta():

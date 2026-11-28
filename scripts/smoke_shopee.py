@@ -201,7 +201,8 @@ async def diagnose(service: ShopeeService) -> int:
         await _try(service, f"  {campo}", service._execute(q))
     conv = await _try(service, "conversion_report (como o agente usa)", service.conversion_report(7))
     if conv is not None:
-        print(f"           -> {len(conv)} conversão(ões)")
+        variante = service._page_info_variant or "(nenhuma)"
+        print(f"           -> {len(conv)} conversão(ões); paginação aceita: {variante!r}")
         for node in conv[:3]:
             print(f"           utmContent={node.get('utmContent')!r} netCommission={node.get('netCommission')}")
     return 0

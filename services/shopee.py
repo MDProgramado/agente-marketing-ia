@@ -33,6 +33,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
+from loguru import logger
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from config.settings import settings
@@ -168,6 +169,7 @@ def _is_transient(error: BaseException) -> bool:
 # consulta com orderStatus/itemName/totalCommission etc. falhou com
 # "got null for non-null" (um campo "obrigatório" do schema veio nulo).
 CONVERSION_FIELDS = "conversionId purchaseTime utmContent netCommission orders { orderId items { qty } }"
+PAGE_INFO_VARIANTS = ("pageInfo { hasNextPage scrollId }", "pageInfo { scrollId }", "")
 
 
 def _int_literal(value: Any) -> str:
@@ -194,6 +196,8 @@ class ShopeeService:
             )
         self._http = http_client or httpx.AsyncClient(timeout=30.0)
         self._owns_client = http_client is None
+        # Variante de pageInfo aceita pelo conversionReport (descoberta na 1ª chamada).
+        self._page_info_variant: str | None = None
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -289,34 +293,72 @@ class ShopeeService:
         return normalize_offer(nodes[0])
 
     async def conversion_report(
-        self, dias: int, *, limit: int = 500, max_pages: int = 50
+        self, dias: int, *, limit: int = 100, max_pages: int = 50
     ) -> list[dict[str, Any]]:
         """Conversões dos últimos ``dias`` (conversionReport), todas as páginas.
 
         Cada nó traz ``utmContent`` com os sub_ids do link (ex.: ``tg-pet-p42``),
         usado por core/metrics.py para atribuir pedidos e comissão a um post.
-        A paginação segue ``pageInfo.scrollId`` enquanto ``hasNextPage``.
+
+        Comportamento observado na API real (2026-11-28):
+          * Int64 como variável → "wrong type"; por isso tudo vai como literal;
+          * cada campo de ``nodes`` funciona, mas a consulta com
+            ``pageInfo { hasNextPage scrollId }`` falhou com "got null for
+            non-null" (provável pageInfo nulo). Por isso tenta as variantes de
+            ``PAGE_INFO_VARIANTS`` em ordem e guarda a que funcionou; a última
+            não pagina (só a primeira página de ``limit`` conversões).
         """
         now = int(time.time())
         start = now - max(1, dias) * 86400
-        # Timestamps e limit vão como literais na query: como variáveis Int64 a
-        # API real respondeu "wrong type" (10010). Só o scrollId (string) é variável.
-        header = (
-            "query ConversionReport($scrollId: String) { conversionReport("
-            f"purchaseTimeStart: {_int_literal(start)}, purchaseTimeEnd: {_int_literal(now)}, "
-            f"limit: {_int_literal(limit)}, scrollId: $scrollId) {{"
+        variants = (
+            [self._page_info_variant] if self._page_info_variant is not None else list(PAGE_INFO_VARIANTS)
         )
-        query = header + " nodes { " + CONVERSION_FIELDS + " } pageInfo { hasNextPage scrollId } } }"
-        nodes: list[dict[str, Any]] = []
-        scroll_id: str | None = None
-        for _ in range(max_pages):
-            data = await self._execute(query, {"scrollId": scroll_id} if scroll_id else None)
+
+        def build(page_info: str, scroll_id: str | None) -> str:
+            scroll = f", scrollId: {json.dumps(scroll_id)}" if scroll_id else ""
+            return (
+                "query { conversionReport("
+                f"purchaseTimeStart: {_int_literal(start)}, purchaseTimeEnd: {_int_literal(now)}, "
+                f"limit: {_int_literal(limit)}{scroll}) {{ nodes {{ {CONVERSION_FIELDS} }} {page_info} }} }}"
+            )
+
+        report: dict[str, Any] = {}
+        last_error: ShopeeAPIError | None = None
+        for page_info in variants:
+            try:
+                data = await self._execute(build(page_info, None))
+            except ShopeeAPIError as exc:
+                if "null for non-null" not in str(exc):
+                    raise
+                last_error = exc
+                continue
+            self._page_info_variant = page_info
             report = data.get("conversionReport") or {}
-            nodes.extend(n for n in report.get("nodes") or [] if isinstance(n, dict))
+            break
+        else:
+            raise last_error or ShopeeAPIError("conversionReport falhou", code="report_failed")
+
+        nodes: list[dict[str, Any]] = [n for n in report.get("nodes") or [] if isinstance(n, dict)]
+        if not self._page_info_variant:
+            if len(nodes) >= limit:
+                logger.warning(
+                    f"conversionReport sem paginação: {len(nodes)} conversões (limite {limit}); "
+                    "as mais antigas da janela podem ter ficado de fora"
+                )
+            return nodes
+
+        for _ in range(max_pages - 1):
             page = report.get("pageInfo") or {}
             scroll_id = page.get("scrollId")
-            if not page.get("hasNextPage") or not scroll_id:
+            has_next = page.get("hasNextPage", True)  # variante sem hasNextPage: segue enquanto vier scrollId
+            if not has_next or not scroll_id:
                 break
+            data = await self._execute(build(self._page_info_variant, scroll_id))
+            report = data.get("conversionReport") or {}
+            batch = [n for n in report.get("nodes") or [] if isinstance(n, dict)]
+            if not batch:
+                break
+            nodes.extend(batch)
         return nodes
 
     async def search_products(

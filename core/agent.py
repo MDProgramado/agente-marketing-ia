@@ -261,11 +261,22 @@ class MarketingAgent:
 
         logger.info(f"🔎 {len(products)} produtos encontrados no nicho '{topic}'")
 
+        # Melhores primeiro; para ao atingir o máximo por ciclo e pula nomes
+        # repetidos (o mesmo produto costuma vir de lojas diferentes).
+        products.sort(key=lambda p: p.score, reverse=True)
         scheduled = 0
+        seen_names: set[str] = set()
         for product in products:
+            if scheduled >= settings.max_posts_per_cycle:
+                break
+            name_key = " ".join(product.product_name.lower().split())
+            if name_key in seen_names:
+                logger.info(f"[SKIP] Nome repetido no ciclo: {product.product_name}")
+                continue
             try:
                 if await self._process_product(product, dry_run=dry_run):
                     scheduled += 1
+                    seen_names.add(name_key)
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro ao processar {product.product_name}: {exc}")
 
