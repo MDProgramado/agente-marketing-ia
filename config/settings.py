@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     # Posts pendentes há mais que isso viram "expired" (preço pode ter mudado).
     pending_ttl_hours: int = 24
 
+    # Pista de ofertas relâmpago (deal_kind="flash"), separada da fila normal:
+    # busca a cada FLASH_POLL_MINUTES (só em marketplaces que identificam
+    # relâmpago), só posta se faltar >= FLASH_MIN_REMAINING_MINUTES para o fim,
+    # tem prioridade sobre a fila normal, não conta no limite diário normal e
+    # tem limite próprio por canal. Expira pelo deal_ends_at, não pelo TTL.
+    flash_poll_minutes: int = 15
+    flash_min_remaining_minutes: int = 30
+    flash_max_posts_per_day: int = 4
+
     # Dashboard (HTTP Basic). Sem senha o dashboard não sobe.
     dashboard_user: str = "admin"
     dashboard_password: str = ""

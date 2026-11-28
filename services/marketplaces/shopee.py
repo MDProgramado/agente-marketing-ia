@@ -9,19 +9,36 @@ Mapeamento de preço (confirmado no schema real do productOfferV2):
     vazio; a referência confiável vem do nosso histórico (``own_history``),
     aplicada pelo agente quando a regra de queda real é satisfeita.
 
-Relâmpago: o productOfferV2 não tem argumento nem campo que identifique oferta
-relâmpago (ver docs no ``search_flash_offers`` da classe base), então
-``supports_flash`` é False.
+Relâmpago: NÃO suportado. Introspecção autenticada (2026-11-28) do schema
+inteiro: productOfferV2 (argumentos listType, matchId, keyword, sortType, page,
+limit, itemId, shopId, productCatId, isAMSOffer, isKeySeller), shopeeOfferV2
+(offerType: em todas as campanhas reais = 2, categorias) e shopOfferV2 não têm
+argumento nem campo de oferta relâmpago. ``periodStartTime``/``periodEndTime``
+são o período da comissão (vêm até 2999-12-31) e vão para
+``Offer.commission_ends_at``, nunca para ``deal_ends_at``. Por isso
+``supports_flash = False`` e não há heurística por desconto.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from loguru import logger
 
 from models.offer import Offer
 from services.marketplaces.base import MarketplaceAdapter
-from services.shopee import ShopeeService
+from services.shopee import OPEN_ENDED_PERIOD_YEAR, ShopeeService
+
+
+def _period_end(value: Any) -> datetime | None:
+    """periodEndTime (unix) → datetime; o "2999-12-31" da Shopee vira None (sem fim)."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromtimestamp(int(value), UTC)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return None if dt.year >= OPEN_ENDED_PERIOD_YEAR else dt
 
 
 def offer_from_shopee(node: dict[str, Any]) -> Offer:
@@ -42,6 +59,7 @@ def offer_from_shopee(node: dict[str, Any]) -> Offer:
         sales=node.get("sales"),
         commission=node.get("commission"),
         offer_link=node.get("offerLink") or None,
+        commission_ends_at=_period_end(node.get("periodEndTime")),
     )
 
 

@@ -57,6 +57,8 @@ class Offer:
     sales: int | None = None
     commission: float | None = None
     offer_link: str | None = None
+    # Fim do período da comissão de afiliado (não é fim de promoção!).
+    commission_ends_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if self.source not in SOURCES:
@@ -75,6 +77,7 @@ class Offer:
             raise ValueError("oferta relâmpago precisa de deal_ends_at")
         _aware(self.coupon_valid_until, "coupon_valid_until")
         _aware(self.deal_ends_at, "deal_ends_at")
+        _aware(self.commission_ends_at, "commission_ends_at")
 
     @property
     def shows_from_to(self) -> bool:

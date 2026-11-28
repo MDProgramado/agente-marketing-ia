@@ -97,6 +97,11 @@ def normalize_offer(node: dict[str, Any]) -> dict[str, Any]:
     for key in ("itemId", "shopId"):
         if out.get(key) is not None:
             out[key] = str(out[key])
+    for key in ("periodStartTime", "periodEndTime"):
+        try:
+            out[key] = int(out[key]) if out.get(key) not in (None, "") else None
+        except (TypeError, ValueError):
+            out[key] = None
     return out
 
 
@@ -112,7 +117,15 @@ _OFFER_FIELDS = """
               imageUrl
               productLink
               offerLink
+              periodStartTime
+              periodEndTime
 """
+
+# periodStartTime/periodEndTime do productOfferV2 são o período da OFERTA DE
+# COMISSÃO, não de uma promoção: nos produtos reais vêm 2026-08-26 → 2999-12-31
+# (sem fim). Não identificam oferta relâmpago; a API não tem campo nem argumento
+# para isso (introspecção autenticada em 2026-11-28).
+OPEN_ENDED_PERIOD_YEAR = 2900
 
 
 class ShopeeAPIError(MarketplaceError):
