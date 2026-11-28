@@ -154,8 +154,19 @@ def _auth_headers(app_id: str, secret: str, payload: str) -> dict[str, str]:
     }
 
 
-def _is_rate_limit(error: ShopeeAPIError) -> bool:
-    return error.code == 10030
+# 10030: rate limit. 10000: "System Error" — nos testes reais (2026-11-28) a
+# mesma consulta alternou entre sucesso e 10000 em chamadas seguidas, ou seja,
+# é transitório (provável throttling) e vale re-tentar com backoff.
+TRANSIENT_CODES = {10000, 10030}
+
+
+def _is_transient(error: BaseException) -> bool:
+    return isinstance(error, ShopeeAPIError) and error.code in TRANSIENT_CODES
+
+
+def _int_literal(value: Any) -> str:
+    """Inteiro para inserir direto na query (Int64 via variável deu "wrong type")."""
+    return str(int(value))
 
 
 class ShopeeService:
@@ -194,7 +205,7 @@ class ShopeeService:
         return bool(self._app_id and self._secret)
 
     @retry(
-        retry=retry_if_exception(_is_rate_limit),
+        retry=retry_if_exception(_is_transient),
         wait=wait_exponential(multiplier=1, min=1, max=60),
         stop=stop_after_attempt(5),
         reraise=True,
@@ -260,14 +271,10 @@ class ShopeeService:
     async def product_offer(self, shop_id: str, item_id: str) -> dict[str, Any]:
         """Consulta oferta de produto via productOfferV2."""
         query = (
-            "query ProductOfferV2($shopId: Int64, $itemId: Int64) {"
-            " productOfferV2(shopId: $shopId, itemId: $itemId) { nodes {"
-            + _OFFER_FIELDS
-            + "} } }"
+            f"query {{ productOfferV2(shopId: {_int_literal(shop_id)}, itemId: {_int_literal(item_id)})"
+            " { nodes {" + _OFFER_FIELDS + "} } }"
         )
-        data = await self._execute(
-            query, {"shopId": int(shop_id), "itemId": int(item_id)}
-        )
+        data = await self._execute(query)
         nodes = (data.get("productOfferV2") or {}).get("nodes") or []
         if not nodes:
             raise ShopeeAPIError(
@@ -286,10 +293,14 @@ class ShopeeService:
         """
         now = int(time.time())
         start = now - max(1, dias) * 86400
-        query = """
-        query ConversionReport($start: Int64, $end: Int64, $limit: Int, $scrollId: String) {
-          conversionReport(purchaseTimeStart: $start, purchaseTimeEnd: $end,
-                           limit: $limit, scrollId: $scrollId) {
+        # Timestamps e limit vão como literais na query: como variáveis Int64 a
+        # API real respondeu "wrong type" (10010). Só o scrollId (string) é variável.
+        header = (
+            "query ConversionReport($scrollId: String) { conversionReport("
+            f"purchaseTimeStart: {_int_literal(start)}, purchaseTimeEnd: {_int_literal(now)}, "
+            f"limit: {_int_literal(limit)}, scrollId: $scrollId) {{"
+        )
+        query = header + """
             nodes {
               conversionId
               purchaseTime
@@ -309,10 +320,7 @@ class ShopeeService:
         nodes: list[dict[str, Any]] = []
         scroll_id: str | None = None
         for _ in range(max_pages):
-            variables: dict[str, Any] = {"start": start, "end": now, "limit": limit}
-            if scroll_id:
-                variables["scrollId"] = scroll_id
-            data = await self._execute(query, variables)
+            data = await self._execute(query, {"scrollId": scroll_id} if scroll_id else None)
             report = data.get("conversionReport") or {}
             nodes.extend(n for n in report.get("nodes") or [] if isinstance(n, dict))
             page = report.get("pageInfo") or {}
@@ -322,22 +330,22 @@ class ShopeeService:
         return nodes
 
     async def search_products(
-        self, keyword: str, limit: int = 20
+        self, keyword: str, limit: int = 20, sort_type: int | None = None
     ) -> list[dict[str, Any]]:
         """Busca ofertas de produtos por keyword (nichos) via productOfferV2.
 
-        Retorna lista de dicionários com os campos da oferta, prontos para
-        calcular o score determinístico.
+        ``sort_type`` (padrão: SHOPEE_SORT_TYPE; 2 = mais vendidos) ordena o
+        resultado; 0 desliga a ordenação e usa a relevância da Shopee.
         """
+        sort = settings.shopee_sort_type if sort_type is None else sort_type
+        sort_arg = f", sortType: {_int_literal(sort)}" if sort else ""
         query = (
-            "query ProductSearch($keyword: String, $limit: Int) {"
-            " productOfferV2(keyword: $keyword, limit: $limit) { nodes {"
+            "query ProductSearch($keyword: String) {"
+            f" productOfferV2(keyword: $keyword, limit: {_int_literal(limit)}{sort_arg}) {{ nodes {{"
             + _OFFER_FIELDS
             + "} } }"
         )
-        data = await self._execute(
-            query, {"keyword": keyword, "limit": limit}
-        )
+        data = await self._execute(query, {"keyword": keyword})
         nodes = (data.get("productOfferV2") or {}).get("nodes") or []
         if not isinstance(nodes, list):
             return []

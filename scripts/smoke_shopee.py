@@ -144,15 +144,25 @@ async def diagnose(service: ShopeeService) -> int:
         if data is not None:
             print(f"           -> {_count(data)}")
 
-    print("\n2) search_products('fone') como o agente usa")
+    print("\n2) search_products('fone') como o agente usa (mais vendidos, com retry)")
     nodes = await _try(service, "search_products", service.search_products("fone")) or []
     link_origem = None
-    for node in nodes[:3]:
+    primeiro = None
+    for node in nodes[:5]:
         print(
             f"           {node.get('productName', '')[:50]!r} | R$ {node.get('price')} | "
             f"desc {node.get('discount')}% | nota {node.get('ratingStar')} | vendas {node.get('sales')}"
         )
         link_origem = link_origem or node.get("productLink")
+        primeiro = primeiro or node
+
+    if primeiro and primeiro.get("shopId") and primeiro.get("itemId"):
+        print("\n2b) product_offer(shopId, itemId)")
+        oferta = await _try(
+            service, "product_offer", service.product_offer(primeiro["shopId"], primeiro["itemId"])
+        )
+        if oferta:
+            print(f"           -> {oferta.get('productName', '')[:50]!r} R$ {oferta.get('price')}")
 
     print("\n3) Link curto (generateShortLink)")
     origem = link_origem or PRODUTO_EXEMPLO
@@ -162,7 +172,21 @@ async def diagnose(service: ShopeeService) -> int:
         print(f"           -> {link}")
 
     print("\n4) Relatório de conversões (conversionReport, 7 dias)")
-    conv = await _try(service, "conversion_report", service.conversion_report(7))
+    import time
+
+    now = int(time.time())
+    minimo = "{ conversionReport(purchaseTimeStart: %d, purchaseTimeEnd: %d, limit: 10) { nodes { conversionId } } }"
+    await _try(service, "consulta mínima, literais", service._execute("query " + minimo % (now - 7 * 86400, now)))
+    await _try(
+        service,
+        "consulta mínima, variáveis Int64",
+        service._execute(
+            "query R($s: Int64, $e: Int64) { conversionReport(purchaseTimeStart: $s, purchaseTimeEnd: $e,"
+            " limit: 10) { nodes { conversionId } } }",
+            {"s": now - 7 * 86400, "e": now},
+        ),
+    )
+    conv = await _try(service, "conversion_report (como o agente usa)", service.conversion_report(7))
     if conv is not None:
         print(f"           -> {len(conv)} conversão(ões)")
         for node in conv[:3]:
