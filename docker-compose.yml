@@ -1,6 +1,13 @@
-# Dois serviços com a mesma imagem e o mesmo volume de banco (SQLite em WAL).
+# agent e dashboard: mesma imagem e mesmo volume de banco (SQLite em WAL).
 # O dashboard só escuta em 127.0.0.1: exponha-o via proxy reverso com HTTPS
 # (ver docs/DEPLOY.md), nunca diretamente.
+#
+# whatsapp (opcional, NÃO OFICIAL): só sobe com
+#   docker compose --profile whatsapp up -d
+# e só envia com WHATSAPP_AUTO=true. Fica isolado: imagem própria, sem o .env
+# (recebe só as variáveis dele), sem acesso ao banco e sem token do Telegram;
+# troca arquivos com o agente pelo volume wa_exchange. Queda ou ban dele não
+# afeta o agente.
 
 x-app: &app
   build: .
@@ -9,8 +16,10 @@ x-app: &app
   environment:
     DATABASE_URL: sqlite+aiosqlite:////app/data/marketing_agent.db
     HEARTBEAT_PATH: /app/data/agent_heartbeat
+    WA_DIR: /app/data/wa
   volumes:
     - data:/app/data
+    - wa_exchange:/app/data/wa
   restart: unless-stopped
   logging:
     driver: json-file
@@ -55,5 +64,44 @@ services:
       retries: 3
       start_period: 20s
 
+  whatsapp:
+    profiles: ["whatsapp"]
+    build: ./whatsapp_sender
+    image: agente-whatsapp-sender:latest
+    # Sem env_file: só o necessário (interpolado do .env pelo compose).
+    environment:
+      WHATSAPP_AUTO: ${WHATSAPP_AUTO:-false}
+      WHATSAPP_TARGET_JID: ${WHATSAPP_TARGET_JID:-}
+      WHATSAPP_MAX_MESSAGES_PER_DAY: ${WHATSAPP_MAX_MESSAGES_PER_DAY:-10}
+      WHATSAPP_MIN_SECONDS_BETWEEN: ${WHATSAPP_MIN_SECONDS_BETWEEN:-600}
+      POSTING_HOURS_START: ${POSTING_HOURS_START:-8}
+      POSTING_HOURS_END: ${POSTING_HOURS_END:-22}
+      TIMEZONE: ${TIMEZONE:-America/Sao_Paulo}
+      WA_DIR: /app/data/wa
+      WA_AUTH_DIR: /auth
+    volumes:
+      - wa_exchange:/app/data/wa
+      - wa_auth:/auth
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const f=require('fs');try{process.exit(Date.now()-f.statSync('/app/data/wa/heartbeat').mtimeMs<300000?0:1)}catch{process.exit(1)}"
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
 volumes:
   data:
+  # Troca de lotes/resultados/alertas entre agent e whatsapp (sem o banco).
+  wa_exchange:
+  # Sessão do WhatsApp (pareamento). Apague para desparear.
+  wa_auth:
