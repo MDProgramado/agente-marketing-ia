@@ -2,9 +2,10 @@
 # container do Hermes sem o resto do agente. Versões exatas, testadas juntas.
 mcp==2.3.0
 sqlmodel==0.0.37
-SQLAlchemy==2.0.48
+SQLAlchemy[asyncio]==2.0.48
 aiosqlite==0.22.1
 pydantic==2.12.5
 pydantic-settings==2.13.1
 loguru==0.7.3
 tzdata==2026.6
+greenlet==3.3.2

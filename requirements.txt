@@ -14,7 +14,7 @@ tzdata
 # Banco de Dados
 # ===========================
 sqlmodel
-sqlalchemy
+sqlalchemy[asyncio]
 aiosqlite
 
 # ===========================
