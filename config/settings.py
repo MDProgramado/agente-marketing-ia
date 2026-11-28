@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     score_weight_discount: float = 0.20
     score_weight_commission: float = 0.10
 
+    # Máximo de produtos agendados por ciclo (os de maior score).
+    max_posts_per_cycle: int = 3
+
     # Filtro de score mínimo para postar
     min_score: int = 75
 
