@@ -37,6 +37,7 @@ from loguru import logger
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from config.settings import settings
+from services.marketplaces.base import MarketplaceError
 
 API_URL = "https://open-api.affiliate.shopee.com.br/graphql"
 
@@ -114,7 +115,7 @@ _OFFER_FIELDS = """
 """
 
 
-class ShopeeAPIError(RuntimeError):
+class ShopeeAPIError(MarketplaceError):
     """Erro retornado pela Shopee Affiliate Open API."""
 
     def __init__(
@@ -123,8 +124,7 @@ class ShopeeAPIError(RuntimeError):
         code: str | int | None = None,
         errors: list[dict[str, Any]] | None = None,
     ) -> None:
-        super().__init__(message)
-        self.code = code
+        super().__init__(message, code)
         self.errors = errors or []
 
 

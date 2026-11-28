@@ -5,18 +5,34 @@ Divisão de responsabilidades:
   * o código monta a legenda final com nome, preço, desconto e link curto
     vindos da API da Shopee (``build_post_caption``).
 
-A copy do LLM é sanitizada: URLs, valores em R$ e percentuais são removidos,
-e as palavras "promoção"/"queda" só podem aparecer quando a regra de queda
-real de preço (``services.scoring.is_real_promotion``) foi satisfeita.
+A copy do LLM é sanitizada: URLs, valores em R$, percentuais e menções a
+cupom são removidos, e as palavras "promoção"/"queda" só podem aparecer quando
+a regra de queda real de preço (``services.scoring.is_real_promotion``) foi
+satisfeita.
+
+Regras de preço (``build_offer_caption``):
+  * "de R$ X por R$ Y" só quando ``price_ref_type`` é own_history, was ou
+    lowest (``Offer.shows_from_to``); para list e seller_discount, só o preço
+    atual;
+  * o percentual de desconto do marketplace aparece para seller_discount (é o
+    desconto que a própria Shopee exibe) e nunca para list (preço de lista
+    costuma ser inflado).
+
+Cupom: o código vem sempre do banco (``Offer.coupon_code``, preenchido por
+``services.coupons``), nunca do LLM; legenda com cupom vencido não é montada.
 """
 from __future__ import annotations
 
 import html
 import re
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 from openai import AsyncOpenAI
 
+from config.settings import settings
+from models.offer import Offer
 from models.schemas import ProductOpportunity
 
 COPY_MAX_CHARS = 280
@@ -25,6 +41,14 @@ NAME_MAX_CHARS = 200
 _URL_RE = re.compile(r"(https?://\S+|www\.\S+|\b\S+\.(?:com|br|ee|net|io)(?:/\S*)?)", re.I)
 _MONEY_RE = re.compile(r"R\$\s*\d[\d.,]*", re.I)
 _PCT_RE = re.compile(r"\d+[\d.,]*\s*%")
+_COUPON_RE = re.compile(r"\b(cupom|cupons|cupon|coupon|c[oó]digo)\b\s*:?\s*[A-Z0-9_-]*", re.I)
+SOURCE_LABELS = {"shopee": "na Shopee", "ml": "no Mercado Livre", "amazon": "na Amazon"}
+
+
+class ExpiredCouponError(ValueError):
+    """Oferta com cupom cuja validade já passou: o post não pode sair."""
+
+
 _PROMO_RE = re.compile(
     r"\b(promo[cç][aã]o|promo[cç][oõ]es|promo|queda|baixou|caiu|menor\s+pre[cç]o)\b",
     re.I,
@@ -36,6 +60,7 @@ def sanitize_copy(text: str, is_promo: bool) -> str:
     text = _URL_RE.sub("", text or "")
     text = _MONEY_RE.sub("", text)
     text = _PCT_RE.sub("", text)
+    text = _COUPON_RE.sub("", text)
     if not is_promo:
         text = _PROMO_RE.sub("", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
@@ -49,13 +74,42 @@ def format_brl(value: float) -> str:
     return "R$ " + whole.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def build_post_caption(
-    product: ProductOpportunity, copy: str, link: str, is_promo: bool
-) -> str:
-    """Monta a legenda HTML final do post (limite do Telegram: 1024)."""
+def offer_from_product(product: ProductOpportunity, is_promo: bool, *, source: str = "shopee") -> Offer:
+    """Compatibilidade: ``ProductOpportunity`` (modelo antigo) → ``Offer``."""
+    discount = product.discount
+    return Offer(
+        source=source,
+        item_id=product.item_id or "legacy",
+        title=product.product_name,
+        image=product.image,
+        link_product=product.product_link,
+        price_now=product.price,
+        price_ref_type="own_history" if is_promo else ("seller_discount" if discount else "none"),
+        discount_pct=discount,
+        rating=product.rating,
+        sales=product.sales,
+        commission=product.commission,
+        shop_id=product.shop_id,
+    )
+
+
+def _format_local(dt: datetime) -> str:
+    return dt.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m às %H:%M")
+
+
+def build_offer_caption(offer: Offer, copy: str, link: str, *, now: datetime | None = None) -> str:
+    """Monta a legenda HTML final do post (limite do Telegram: 1024).
+
+    Levanta ``ExpiredCouponError`` se a oferta tem cupom e ele não está válido.
+    """
+    now = now or datetime.now(UTC)
+    if offer.has_coupon and not offer.coupon_is_valid(now):
+        raise ExpiredCouponError(f"cupom {offer.coupon_code} sem validade futura")
+
+    is_promo = offer.price_ref_type == "own_history"
     # Orçamentos fixos (nome 200 + copy 280 + linhas fixas/link) cabem em 1024
     # mesmo após html.escape, sem nunca cortar preço ou link.
-    name = product.product_name[:NAME_MAX_CHARS]
+    name = offer.title[:NAME_MAX_CHARS]
     lines = [f"<b>{html.escape(name)}</b>"]
     clean = sanitize_copy(copy, is_promo)
     if clean:
@@ -63,15 +117,32 @@ def build_post_caption(
     lines.append("")
     if is_promo:
         lines.append("🔻 <b>PROMOÇÃO</b>: preço abaixo da média recente")
-    if product.price is not None:
-        lines.append(f"💰 {format_brl(float(product.price))}")
-    if product.discount:
-        lines.append(f"🏷️ {int(round(product.discount))}% de desconto na Shopee")
-    if product.rating:
-        lines.append(f"⭐ {product.rating:.1f}/5")
+    if offer.price_now is not None:
+        if offer.shows_from_to:
+            lines.append(f"💰 de {format_brl(float(offer.price_ref))} por <b>{format_brl(float(offer.price_now))}</b>")
+        else:
+            lines.append(f"💰 {format_brl(float(offer.price_now))}")
+    if offer.discount_pct and offer.price_ref_type != "list":
+        label = SOURCE_LABELS.get(offer.source, f"em {offer.source}")
+        lines.append(f"🏷️ {int(round(offer.discount_pct))}% de desconto {label}")
+    if offer.coupon_code:
+        coupon = f"🎟️ Cupom: <code>{html.escape(offer.coupon_code)}</code>"
+        if offer.coupon_min_value:
+            coupon += f" (compras a partir de {format_brl(float(offer.coupon_min_value))})"
+        lines.append(coupon)
+        lines.append(f"⏳ Cupom válido até {_format_local(offer.coupon_valid_until)}")
+    if offer.rating:
+        lines.append(f"⭐ {offer.rating:.1f}/5")
     lines.append("")
     lines.append(f"👉 {html.escape(link)}")
     return "\n".join(lines)
+
+
+def build_post_caption(
+    product: ProductOpportunity, copy: str, link: str, is_promo: bool
+) -> str:
+    """Compatibilidade com o modelo antigo; delega para ``build_offer_caption``."""
+    return build_offer_caption(offer_from_product(product, is_promo), copy, link)
 
 
 class CaptionService:
@@ -81,13 +152,17 @@ class CaptionService:
         self.client = openai_client
         self.model = model
 
-    async def generate(self, product: ProductOpportunity, tone: str = "entusiasmado") -> str:
-        """Retorna uma frase curta de copy. Fallback fixo se o LLM falhar."""
+    async def generate(self, product: ProductOpportunity | Offer, tone: str = "entusiasmado") -> str:
+        """Retorna uma frase curta de copy. Fallback fixo se o LLM falhar.
+
+        O LLM recebe só o nome do produto: nunca preço, desconto, link ou cupom.
+        """
+        name = product.title if isinstance(product, Offer) else product.product_name
         prompt = (
-            f"Produto: {product.product_name}\n\n"
+            f"Produto: {name}\n\n"
             "Escreva UMA frase curta (até 160 caracteres) em português para "
             "divulgar este produto num canal de ofertas do Telegram. Use 1 ou 2 "
-            "emojis. NÃO cite preço, valores, percentuais, links, nem as palavras "
+            "emojis. NÃO cite preço, valores, percentuais, links, cupons, nem as palavras "
             f"'promoção' ou 'queda'. Tom: {tone}. Responda só com a frase."
         )
         try:

@@ -20,7 +20,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from loguru import logger
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -83,8 +83,18 @@ class SchedulerService:
                 .where(ScheduledPost.status == "pending", ScheduledPost.created_at < limit)
                 .values(status="expired")
             )
+            # Post com cupom só sai com o cupom ainda válido.
+            coupons = await session.execute(
+                update(ScheduledPost)
+                .where(
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.coupon_code.is_not(None),
+                    or_(ScheduledPost.coupon_valid_until.is_(None), ScheduledPost.coupon_valid_until <= now),
+                )
+                .values(status="expired")
+            )
             await session.commit()
-        return result.rowcount or 0
+        return (result.rowcount or 0) + (coupons.rowcount or 0)
 
     # --- Limites por canal ---
     async def _channel_allows(self, session: AsyncSession, channel_id: str, now: datetime) -> bool:

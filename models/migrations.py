@@ -168,10 +168,30 @@ def _m003_status_da_comissao(conn: Connection) -> None:
     })
 
 
+def _m004_offer_nos_posts(conn: Connection) -> None:
+    """Posts ganham origem (marketplace), cupom e dados de oferta relâmpago.
+
+    Linhas antigas: ``source='shopee'`` e ``deal_kind='regular'``. A tabela
+    ``coupon`` é nova e fica a cargo do ``create_all``.
+    """
+    _add_missing_columns(conn, "scheduled_posts", {
+        "source": "VARCHAR NOT NULL DEFAULT 'shopee'",
+        "coupon_code": "VARCHAR",
+        "coupon_valid_until": "DATETIME",
+        "deal_kind": "VARCHAR NOT NULL DEFAULT 'regular'",
+        "deal_ends_at": "DATETIME",
+    })
+    if _columns(conn, "scheduled_posts"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_scheduled_posts_deal_kind ON scheduled_posts (deal_kind)"
+        ))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
     (3, "separa comissão pendente, concluída e cancelada", _m003_status_da_comissao),
+    (4, "marketplace, cupom e oferta relâmpago nos posts", _m004_offer_nos_posts),
 ]
 
 

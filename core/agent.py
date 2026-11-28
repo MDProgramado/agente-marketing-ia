@@ -1,19 +1,22 @@
 """Agente de Marketing — Orquestrador principal.
 
 Fluxo:
-  1. Descobre produtos via API da Shopee (productOfferV2 por keyword do nicho).
+  1. Descobre ofertas via ``MarketplaceAdapter`` (hoje: ShopeeAdapter,
+     productOfferV2 por keyword do nicho), já normalizadas como ``Offer``.
   2. Calcula score determinístico a partir de dados reais.
-  3. Avalia a regra de promoção real (preço X% abaixo da mediana recente) e
-     grava o preço em price_history.
-  4. Gera link curto de afiliado pela API oficial; sem link, não posta.
-  5. Usa o LLM só para a frase de copy; a legenda final é montada em código.
-  6. Agenda o post. Quem publica no Telegram é o SchedulerService.
+  3. Avalia a regra de promoção real (preço X% abaixo da mediana recente); se
+     valer, a mediana vira ``price_ref`` com ``price_ref_type="own_history"``.
+  4. Anexa o cupom válido mais específico cadastrado no banco (se houver).
+  5. Gera link curto de afiliado pela API oficial; sem link, não posta.
+  6. Usa o LLM só para a frase de copy; a legenda final é montada em código.
+  7. Agenda o post. Quem publica no Telegram é o SchedulerService.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import random
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -28,10 +31,19 @@ from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
 from models.db import ScheduledPost, SentProduct
 from models.migrations import run_migrations
-from models.schemas import ProductOpportunity
-from services.caption import CaptionService, build_post_caption
-from services.scoring import calculate_score, capture_price, get_recent_prices, is_real_promotion
-from services.shopee import ShopeeAPIError, ShopeeService
+from models.offer import Offer
+from services.caption import CaptionService, ExpiredCouponError, build_offer_caption
+from services.coupons import find_coupon, with_coupon
+from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
+from services.marketplaces.shopee import ShopeeAdapter
+from services.scoring import (
+    _median,
+    calculate_score,
+    capture_price,
+    get_recent_prices,
+    is_real_promotion,
+)
+from services.shopee import ShopeeService
 from services.telegram import TelegramService
 
 
@@ -39,8 +51,22 @@ class ConfigError(RuntimeError):
     """Configuração obrigatória ausente ou inválida."""
 
 
+def dedup_key(offer: Offer) -> str:
+    """Chave de dedup/histórico. Shopee mantém o itemId puro (compatível com o banco)."""
+    return offer.item_id if offer.source == "shopee" else f"{offer.source}:{offer.item_id}"
+
+
+def score_offer(offer: Offer) -> int:
+    return calculate_score(
+        sales=offer.sales,
+        rating=offer.rating,
+        discount=offer.discount_pct,
+        commission=offer.commission,
+    )
+
+
 class MarketingAgent:
-    """Agente autônomo de marketing de afiliados para a Shopee."""
+    """Agente autônomo de marketing de afiliados."""
 
     def __init__(self):
         if not settings.telegram_channels:
@@ -65,28 +91,45 @@ class MarketingAgent:
         self.scheduler = SchedulerService(self.telegram)
         self.metrics = MetricsJob(self.shopee)
 
-    # --- Memória de produtos (dedup por item_id da Shopee) ---
-    async def _check_memory(self, product: ProductOpportunity) -> bool:
+    # --- Marketplace ---
+    @property
+    def marketplace(self) -> MarketplaceAdapter:
+        """Adapter ativo. Padrão: Shopee, montado sobre ``self.shopee``."""
+        adapter = getattr(self, "_marketplace", None)
+        if adapter is None or (isinstance(adapter, ShopeeAdapter) and adapter.service is not self.shopee):
+            adapter = ShopeeAdapter(self.shopee)
+            self._marketplace = adapter
+        return adapter
+
+    @marketplace.setter
+    def marketplace(self, adapter: MarketplaceAdapter) -> None:
+        self._marketplace = adapter
+
+    # --- Memória de produtos (dedup por item_id) ---
+    async def _check_memory(self, offer: Offer) -> bool:
         """True se o item já foi agendado/enviado."""
         async with AsyncSession(engine) as session:
             result = await session.execute(
-                select(SentProduct.id).where(SentProduct.item_id == product.item_id)
+                select(SentProduct.id).where(SentProduct.item_id == dedup_key(offer))
             )
             if result.first():
-                logger.info(f"🚫 [SKIP] Já enviado: {product.product_name} ({product.item_id})")
+                logger.info(f"🚫 [SKIP] Já enviado: {offer.title} ({offer.item_id})")
                 return True
             return False
 
     # --- Preço e promoção ---
-    async def _is_promotion(self, product: ProductOpportunity) -> bool:
-        if not product.item_id or product.price is None:
-            return False
-        recent = await get_recent_prices(product.item_id)
-        return is_real_promotion(product.item_id, float(product.price), recent)
+    async def _apply_price_reference(self, offer: Offer) -> Offer:
+        """Se o preço caiu de verdade (vs. mediana do NOSSO histórico), vira own_history."""
+        if offer.price_now is None:
+            return offer
+        recent = await get_recent_prices(dedup_key(offer))
+        if not is_real_promotion(dedup_key(offer), float(offer.price_now), recent):
+            return offer
+        return replace(offer, price_ref=_median(sorted(recent)), price_ref_type="own_history")
 
-    async def _record_price(self, product: ProductOpportunity) -> None:
-        if product.item_id and product.price is not None:
-            await capture_price(product.item_id, float(product.price))
+    async def _record_price(self, offer: Offer) -> None:
+        if offer.price_now is not None:
+            await capture_price(dedup_key(offer), float(offer.price_now))
 
     # --- Canal ---
     @staticmethod
@@ -95,35 +138,40 @@ class MarketingAgent:
         return settings.telegram_channels.get(niche or "")
 
     @staticmethod
-    def _sub_ids(niche: str | None, post_id: int | str) -> list[str]:
-        """sub_ids do link: canal, nicho e post (o post_id fecha a atribuição)."""
-        return ["tg", niche or "geral", f"p{post_id}"]
+    def _sub_ids(niche: str | None, post_id: int | str, destination: str = "tg") -> list[str]:
+        """sub_ids do link: destino, nicho e post (o post_id fecha a atribuição)."""
+        return [destination, niche or "geral", f"p{post_id}"]
 
     # --- Link de afiliado (API oficial, nunca URL crua) ---
-    async def _resolve_affiliate_link(self, product: ProductOpportunity, sub_ids: list[str]) -> str:
-        """Link curto gerado pela API oficial a partir do productLink, ou ''."""
-        if not product.product_link:
+    async def _resolve_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
+        """Link curto gerado pela API oficial do marketplace, ou ''."""
+        if not offer.link_product:
             return ""
         try:
-            return await self.shopee.generate_short_link(product.product_link, sub_ids) or ""
-        except ShopeeAPIError as exc:
-            logger.error(f"Shopee recusou o link de {product.product_name}: {exc}")
+            return await self.marketplace.make_affiliate_link(offer, sub_ids) or ""
+        except MarketplaceError as exc:
+            logger.error(f"{offer.source} recusou o link de {offer.title}: {exc}")
             return ""
 
     # --- Agendamento ---
-    async def _create_draft(self, product: ProductOpportunity, channel_id: str) -> int:
+    async def _create_draft(self, offer: Offer, niche: str, channel_id: str) -> int:
         """Cria o post em ``draft`` para obter o id usado no sub_id."""
         async with AsyncSession(engine) as session:
             post = ScheduledPost(
-                product_name=product.product_name,
-                item_id=product.item_id,
-                shop_id=product.shop_id,
-                niche=product.niche,
+                product_name=offer.title,
+                item_id=offer.item_id,
+                shop_id=offer.shop_id,
+                niche=niche,
                 channel_id=channel_id,
-                price=product.price,
-                image_url=product.image or "",
+                price=offer.price_now,
+                image_url=offer.image or "",
                 scheduled_time=datetime.now(UTC),
                 status="draft",
+                source=offer.source,
+                coupon_code=offer.coupon_code,
+                coupon_valid_until=offer.coupon_valid_until,
+                deal_kind=offer.deal_kind,
+                deal_ends_at=offer.deal_ends_at,
             )
             session.add(post)
             await session.commit()
@@ -133,14 +181,16 @@ class MarketingAgent:
     async def _finish_post(
         self,
         post_id: int,
-        product: ProductOpportunity,
+        offer: Offer,
+        niche: str,
+        score: int,
         *,
         status: str,
         sub_ids: list[str],
         caption: str = "",
         affiliate_link: str = "",
     ) -> None:
-        """Fecha o draft: ``pending`` (+ registro de dedup) ou ``link_refused``."""
+        """Fecha o draft: ``pending`` (+ registro de dedup), ``link_refused`` ou ``expired``."""
         async with AsyncSession(engine) as session:
             post = await session.get(ScheduledPost, post_id)
             post.status = status
@@ -150,135 +200,109 @@ class MarketingAgent:
             post.scheduled_time = datetime.now(UTC)
             if status == "pending":
                 session.add(SentProduct(
-                    item_id=product.item_id,
-                    product_name=product.product_name,
-                    score=product.score,
-                    niche=product.niche,
+                    item_id=dedup_key(offer),
+                    product_name=offer.title,
+                    score=score,
+                    niche=niche,
                 ))
             await session.commit()
 
-    # --- Processamento de um único produto ---
-    async def _process_product(self, product: ProductOpportunity, dry_run: bool = False) -> bool:
-        """Processa um produto. Retorna True se ele foi (ou seria) agendado."""
-        if not product.item_id:
-            logger.info(f"[SKIP] Sem itemId: {product.product_name}")
+    # --- Processamento de uma única oferta ---
+    async def _process_offer(self, offer: Offer, niche: str, dry_run: bool = False) -> bool:
+        """Processa uma oferta. Retorna True se ela foi (ou seria) agendada."""
+        if await self._check_memory(offer):
             return False
 
-        if await self._check_memory(product):
+        score = score_offer(offer)
+        if score < settings.min_score:
+            logger.info(f"📉 [SKIP] Score {score} < {settings.min_score}: {offer.title}")
             return False
 
-        if product.score < settings.min_score:
-            logger.info(f"📉 [SKIP] Score {product.score} < {settings.min_score}: {product.product_name}")
+        if not offer.image:
+            logger.info(f"🖼️ [SKIP] Sem imagem: {offer.title}")
             return False
 
-        if not product.image:
-            logger.info(f"🖼️ [SKIP] Sem imagem: {product.product_name}")
+        if not offer.link_product:
+            logger.info(f"[SKIP] Sem link do produto para gerar link de afiliado: {offer.title}")
             return False
 
-        if not product.product_link:
-            logger.info(f"[SKIP] Sem productLink para gerar link de afiliado: {product.product_name}")
-            return False
-
-        channel_id = self._channel_for(product.niche)
+        channel_id = self._channel_for(niche)
         if not channel_id:
-            logger.info(f"[SKIP] Nicho '{product.niche}' sem canal configurado")
+            logger.info(f"[SKIP] Nicho '{niche}' sem canal configurado")
             return False
 
         # Promoção avaliada com o histórico ANTERIOR; só depois grava o preço atual.
-        promo = await self._is_promotion(product)
+        offer = await self._apply_price_reference(offer)
+        offer = with_coupon(offer, await find_coupon(offer, niche))
+        promo = offer.price_ref_type == "own_history"
 
         if dry_run:
-            sub_ids = self._sub_ids(product.niche, "dryrun")
-            link = await self._resolve_affiliate_link(product, sub_ids)
+            sub_ids = self._sub_ids(niche, "dryrun")
+            link = await self._resolve_affiliate_link(offer, sub_ids)
             if not link:
                 return False
-            caption = build_post_caption(product, await self.caption.generate(product), link, promo)
+            caption = build_offer_caption(offer, await self.caption.generate(offer), link)
             logger.info(
-                f"[DRY-RUN] Postaria em {channel_id} (nicho {product.niche}): {product.product_name} | "
-                f"score {product.score} | promoção={promo} | sub_ids={sub_ids}\n{caption}"
+                f"[DRY-RUN] Postaria em {channel_id} (nicho {niche}): {offer.title} | "
+                f"score {score} | promoção={promo} | sub_ids={sub_ids}\n{caption}"
             )
             return True
 
-        await self._record_price(product)
-        post_id = await self._create_draft(product, channel_id)
-        sub_ids = self._sub_ids(product.niche, post_id)
-        link = await self._resolve_affiliate_link(product, sub_ids)
+        await self._record_price(offer)
+        post_id = await self._create_draft(offer, niche, channel_id)
+        sub_ids = self._sub_ids(niche, post_id)
+        link = await self._resolve_affiliate_link(offer, sub_ids)
         if not link:
-            await self._finish_post(post_id, product, status="link_refused", sub_ids=sub_ids)
-            logger.warning(f"Produto '{product.product_name}' sem link de afiliado: não será postado")
+            await self._finish_post(post_id, offer, niche, score, status="link_refused", sub_ids=sub_ids)
+            logger.warning(f"Produto '{offer.title}' sem link de afiliado: não será postado")
             return False
 
-        copy = await self.caption.generate(product, tone="entusiasmado")
-        caption = build_post_caption(product, copy, link, promo)
+        copy = await self.caption.generate(offer, tone="entusiasmado")
+        try:
+            caption = build_offer_caption(offer, copy, link)
+        except ExpiredCouponError as exc:
+            await self._finish_post(post_id, offer, niche, score, status="expired", sub_ids=sub_ids)
+            logger.warning(f"Post {post_id} não agendado: {exc}")
+            return False
         await self._finish_post(
-            post_id, product, status="pending", sub_ids=sub_ids, caption=caption, affiliate_link=link
+            post_id, offer, niche, score, status="pending", sub_ids=sub_ids, caption=caption, affiliate_link=link
         )
-        logger.info(f"📅 Post {post_id} agendado: {product.product_name} → {channel_id}")
+        logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
         return True
-
-    @staticmethod
-    def _to_opportunity(raw: dict, niche: str | None = None) -> ProductOpportunity:
-        return ProductOpportunity(
-            niche=niche,
-            product_name=raw.get("productName") or "Produto sem nome",
-            score=calculate_score(
-                sales=raw.get("sales"),
-                rating=raw.get("ratingStar"),
-                discount=raw.get("discount"),
-                commission=raw.get("commission"),
-            ),
-            source_url=raw.get("offerLink"),
-            product_link=raw.get("productLink"),
-            price=raw.get("price"),
-            discount=raw.get("discount"),
-            commission=raw.get("commission"),
-            sales=raw.get("sales"),
-            rating=raw.get("ratingStar"),
-            image=raw.get("imageUrl"),
-            shop_id=raw.get("shopId"),
-            item_id=raw.get("itemId"),
-        )
 
     # --- Ciclo principal ---
     async def run(self, dry_run: bool = False) -> int:
-        """Um ciclo: descobre → score → promoção → link → copy → agenda."""
+        """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda."""
         niche = random.choice(sorted(settings.telegram_channels))
         topic = random.choice(NICHES[niche])
         logger.info(f"🎲 Nicho: {niche} | keyword: {topic}")
 
         try:
-            products_raw = await self.shopee.search_products(topic)
-        except ShopeeAPIError as exc:
-            logger.error(f"Falha ao buscar produtos da Shopee: {exc}")
+            offers = await self.marketplace.search_offers(topic)
+        except MarketplaceError as exc:
+            logger.error(f"Falha ao buscar ofertas ({self.marketplace.source}): {exc}")
             return 0
 
-        products: list[ProductOpportunity] = []
-        for raw in products_raw:
-            try:
-                products.append(self._to_opportunity(raw, niche))
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(f"Produto ignorado (dados inválidos): {exc}")
-
-        logger.info(f"🔎 {len(products)} produtos encontrados no nicho '{topic}'")
+        logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}'")
 
         # Melhores primeiro; para ao atingir o máximo por ciclo e pula nomes
         # repetidos (o mesmo produto costuma vir de lojas diferentes).
-        products.sort(key=lambda p: p.score, reverse=True)
+        offers.sort(key=score_offer, reverse=True)
         scheduled = 0
         seen_names: set[str] = set()
-        for product in products:
+        for offer in offers:
             if scheduled >= settings.max_posts_per_cycle:
                 break
-            name_key = " ".join(product.product_name.lower().split())
+            name_key = " ".join(offer.title.lower().split())
             if name_key in seen_names:
-                logger.info(f"[SKIP] Nome repetido no ciclo: {product.product_name}")
+                logger.info(f"[SKIP] Nome repetido no ciclo: {offer.title}")
                 continue
             try:
-                if await self._process_product(product, dry_run=dry_run):
+                if await self._process_offer(offer, niche, dry_run=dry_run):
                     scheduled += 1
                     seen_names.add(name_key)
             except Exception as exc:  # noqa: BLE001
-                logger.error(f"Erro ao processar {product.product_name}: {exc}")
+                logger.error(f"Erro ao processar {offer.title}: {exc}")
 
         verb = "simulado(s)" if dry_run else "agendado(s)"
         logger.info(f"✅ Ciclo concluído: {scheduled} produto(s) {verb}.")

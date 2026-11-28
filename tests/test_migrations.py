@@ -196,7 +196,7 @@ def test_migracao_003_em_banco_que_ja_tinha_affiliate_conversion(tmp_path):
         ))
         conn.execute(text("INSERT INTO schema_version VALUES (1, 'a', :t), (2, 'b', :t)"), {"t": T0})
     with engine.begin() as conn:
-        assert run_migrations(conn) == 3
+        assert run_migrations(conn) == MIGRATIONS[-1][0]
     with engine.connect() as conn:
         row = conn.execute(text(
             "SELECT net_commission, commission_pending, commission_completed FROM affiliate_conversion"

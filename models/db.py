@@ -49,6 +49,15 @@ class ScheduledPost(SQLModel, table=True):
     sending_at: datetime | None = None
     posted_at: datetime | None = None
     telegram_message_id: int | None = None
+    # Marketplace de origem (models.offer.SOURCES).
+    source: str = "shopee"
+    # Cupom anexado (sempre vindo da tabela coupon, nunca do LLM). Post com
+    # cupom só sai se coupon_valid_until ainda estiver no futuro.
+    coupon_code: str | None = None
+    coupon_valid_until: datetime | None = None
+    # Oferta relâmpago: expira por deal_ends_at, não pelo TTL normal.
+    deal_kind: str = Field(default="regular", index=True)
+    deal_ends_at: datetime | None = None
 
 
 class AffiliateConversion(SQLModel, table=True):
@@ -94,6 +103,25 @@ class ProductPerformance(SQLModel, table=True):
     commission_pending: float = 0.0
     items_sold: int = 0
     last_updated: datetime = Field(default_factory=_now)
+
+
+class Coupon(SQLModel, table=True):
+    """Cupom cadastrado pelo admin. Única fonte de código de cupom nos posts.
+
+    Escopo, do mais específico ao mais geral: ``item_id`` > ``niche`` > global
+    (ambos nulos). ``valid_until`` é obrigatório: cupom sem validade não é usado.
+    """
+    __tablename__ = "coupon"
+    id: int | None = Field(default=None, primary_key=True)
+    source: str = Field(default="shopee", index=True)
+    code: str
+    description: str = ""
+    min_value: float | None = None
+    valid_until: datetime
+    niche: str | None = Field(default=None, index=True)
+    item_id: str | None = Field(default=None, index=True)
+    active: bool = True
+    created_at: datetime = Field(default_factory=_now)
 
 
 class PriceHistory(SQLModel, table=True):
