@@ -187,11 +187,24 @@ def _m004_offer_nos_posts(conn: Connection) -> None:
         ))
 
 
+def _m005_destino_e_lotes(conn: Connection) -> None:
+    """Posts ganham destino (telegram/whatsapp) e lote; as tabelas whatsapp_batch
+    e app_state são novas (create_all). Linhas antigas: destination='telegram'."""
+    _add_missing_columns(conn, "scheduled_posts", {
+        "destination": "VARCHAR NOT NULL DEFAULT 'telegram'",
+        "batch_id": "INTEGER",
+    })
+    if _columns(conn, "scheduled_posts"):
+        for col in ("destination", "batch_id"):
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_scheduled_posts_{col} ON scheduled_posts ({col})"))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
     (3, "separa comissão pendente, concluída e cancelada", _m003_status_da_comissao),
     (4, "marketplace, cupom e oferta relâmpago nos posts", _m004_offer_nos_posts),
+    (5, "destino dos posts e lotes do WhatsApp", _m005_destino_e_lotes),
 ]
 
 

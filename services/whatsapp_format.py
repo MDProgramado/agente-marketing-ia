@@ -1,0 +1,76 @@
+"""Texto de oferta no formato do WhatsApp (*negrito*, _itálico_, sem HTML).
+
+Mesmas regras da legenda do Telegram (``services.caption``):
+  * preço, desconto, cupom e link vêm do ``Offer`` (dados do marketplace e do
+    banco), nunca do LLM. A copy do LLM passa por ``sanitize_copy`` (remove
+    URLs, R$, %, cupom e "promoção" sem queda real);
+  * "de R$ X por R$ Y" só para own_history, was e lowest;
+  * oferta com cupom vencido não é formatada (``ExpiredCouponError``).
+
+Título e copy têm os marcadores do WhatsApp (* _ ~ `) e sinais < > removidos,
+para não quebrar a formatação nem sobrar nada parecido com HTML.
+"""
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+
+from models.offer import Offer
+from services.caption import (
+    NAME_MAX_CHARS,
+    SOURCE_LABELS,
+    ExpiredCouponError,
+    _format_local,
+    format_brl,
+    sanitize_copy,
+)
+
+_UNSAFE = re.compile(r"[*_~`<>]")
+
+
+def clean_text(text: str) -> str:
+    """Remove marcadores do WhatsApp e < > (evita formatação quebrada e HTML)."""
+    return re.sub(r"\s{2,}", " ", _UNSAFE.sub("", text or "")).strip()
+
+
+def format_offer_whatsapp(offer: Offer, copy: str, link: str, *, now: datetime | None = None) -> str:
+    """Bloco de uma oferta para o WhatsApp, com o link curto no fim."""
+    now = now or datetime.now(UTC)
+    if offer.has_coupon and not offer.coupon_is_valid(now):
+        raise ExpiredCouponError(f"cupom {offer.coupon_code} sem validade futura")
+
+    is_promo = offer.price_ref_type == "own_history"
+    lines = [f"*{clean_text(offer.title)[:NAME_MAX_CHARS]}*"]
+    clean = clean_text(sanitize_copy(copy, is_promo))
+    if clean:
+        lines.append(f"_{clean}_")
+    if is_promo:
+        lines.append("🔻 *PROMOÇÃO*: preço abaixo da média recente")
+    if offer.price_now is not None:
+        if offer.shows_from_to:
+            lines.append(f"💰 de {format_brl(float(offer.price_ref))} por *{format_brl(float(offer.price_now))}*")
+        else:
+            lines.append(f"💰 *{format_brl(float(offer.price_now))}*")
+    if offer.discount_pct and offer.price_ref_type != "list":
+        label = SOURCE_LABELS.get(offer.source, f"em {offer.source}")
+        lines.append(f"🏷️ {int(round(offer.discount_pct))}% de desconto {label}")
+    if offer.coupon_code:
+        coupon = f"🎟️ Cupom: *{clean_text(offer.coupon_code)}*"
+        if offer.coupon_min_value:
+            coupon += f" (compras a partir de {format_brl(float(offer.coupon_min_value))})"
+        lines.append(coupon)
+        lines.append(f"⏳ Cupom válido até {_format_local(offer.coupon_valid_until)}")
+    if offer.rating:
+        lines.append(f"⭐ {offer.rating:.1f}/5")
+    lines.append(f"👉 {link}")
+    return "\n".join(lines)
+
+
+def build_digest(title: str, footer: str, items: list[str]) -> str:
+    """Lote: título fixo, ofertas numeradas e rodapé fixo."""
+    parts = [title.strip(), ""]
+    for i, item in enumerate(items, 1):
+        parts.append(f"{i}️⃣ {item}" if i <= 9 else f"{i}. {item}")
+        parts.append("")
+    parts.append(footer.strip())
+    return "\n".join(parts)

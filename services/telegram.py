@@ -92,6 +92,25 @@ class TelegramService:
         )
         return int(result.get("message_id", 0))
 
+    async def get_updates(self, offset: int | None = None, timeout: int = 25) -> list[dict[str, Any]]:
+        """Long polling de mensagens recebidas pelo bot (comandos do admin)."""
+        payload: dict[str, Any] = {"timeout": timeout, "allowed_updates": ["message"]}
+        if offset is not None:
+            payload["offset"] = offset
+        result = await self._call_with_timeout("getUpdates", payload, timeout + 10)
+        return result if isinstance(result, list) else []
+
+    async def _call_with_timeout(self, method: str, payload: dict[str, Any], timeout: float) -> Any:
+        url = f"https://api.telegram.org/bot{self._token}/{method}"
+        try:
+            response = await self.http_client.post(url, json=payload, timeout=timeout)
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise TelegramError(f"{method}: {type(exc).__name__}") from None
+        if response.status_code >= 400 or not body.get("ok"):
+            raise TelegramError(f"{method}: {body.get('description') or response.status_code}")
+        return body.get("result")
+
     async def send_message(self, chat_id: str, text: str) -> int:
         """Publica mensagem de texto HTML. Retorna o message_id."""
         result = await self._call(

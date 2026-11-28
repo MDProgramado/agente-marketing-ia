@@ -20,7 +20,7 @@ from sqlalchemy import func
 from sqlmodel import Session, desc, select
 
 from config.settings import create_sync_engine, settings
-from models.db import ProductPerformance, ScheduledPost, SentProduct
+from models.db import ProductPerformance, ScheduledPost, SentProduct, WhatsAppBatch
 
 if not settings.dashboard_password:
     raise RuntimeError("DASHBOARD_PASSWORD é obrigatório para subir o dashboard (veja .env.example).")
@@ -105,6 +105,17 @@ def collect_stats() -> dict:
             "total_commission_pending": float(totals[3]),
             "by_niche": _metrics_by(session, ProductPerformance.niche),
             "by_channel": by_channel,
+            "wa_to_post": [
+                {"id": b.id, "niche": b.niche, "items": b.item_count, "when": b.delivered_at or b.created_at}
+                for b in session.exec(
+                    select(WhatsAppBatch)
+                    .where(WhatsAppBatch.status == "delivered_admin")
+                    .order_by(WhatsAppBatch.id)
+                ).all()
+            ],
+            "wa_waiting": session.exec(
+                select(func.count()).select_from(ScheduledPost).where(ScheduledPost.status == "wa_queued")
+            ).one(),
             "recent_posts": [
                 {
                     "id": p.id,
@@ -173,6 +184,13 @@ TEMPLATE = _env.from_string("""<!DOCTYPE html>
 {% endfor %}
 <p class="note">Comissão concluída: pedidos com status COMPLETED. Pendente: ainda pode ser confirmada ou cancelada (pedidos sem status informado pela Shopee também contam aqui). Pedidos cancelados não entram nos totais.</p>
 <p class="note">Cliques: o relatório de conversões da Shopee não traz cliques; o valor fica 0 até haver fonte para eles.</p>
+<div class="section"><h2>WhatsApp: lotes para postar</h2>
+<p class="note">{{ wa_waiting }} oferta(s) na fila aguardando o próximo horário de fechamento. Depois de colar no Canal, responda <code>/feito &lt;lote&gt;</code> ao bot.</p>
+<table><thead><tr><th>Lote</th><th>Nicho</th><th class="num">Ofertas</th><th>Entregue ao admin (UTC)</th></tr></thead><tbody>
+{% for b in wa_to_post %}<tr><td>#{{ b.id }}</td><td>{{ b.niche }}</td><td class="num">{{ b.items }}</td>
+<td>{{ b.when.strftime('%d/%m/%Y %H:%M') }}</td></tr>
+{% else %}<tr><td colspan="4">Nada pendente.</td></tr>{% endfor %}
+</tbody></table></div>
 <div class="section"><h2>Posts recentes</h2>
 <table><thead><tr><th>#</th><th>Produto</th><th>Nicho</th><th>Canal</th><th class="num">Preço</th>
 <th>Status</th><th>Data (UTC)</th><th>Link</th></tr></thead><tbody>
