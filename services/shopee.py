@@ -164,6 +164,12 @@ def _is_transient(error: BaseException) -> bool:
     return isinstance(error, ShopeeAPIError) and error.code in TRANSIENT_CODES
 
 
+# Só o que core/metrics.py usa. Pedir campos a mais é arriscado: na API real a
+# consulta com orderStatus/itemName/totalCommission etc. falhou com
+# "got null for non-null" (um campo "obrigatório" do schema veio nulo).
+CONVERSION_FIELDS = "conversionId purchaseTime utmContent netCommission orders { orderId items { qty } }"
+
+
 def _int_literal(value: Any) -> str:
     """Inteiro para inserir direto na query (Int64 via variável deu "wrong type")."""
     return str(int(value))
@@ -300,23 +306,7 @@ class ShopeeService:
             f"purchaseTimeStart: {_int_literal(start)}, purchaseTimeEnd: {_int_literal(now)}, "
             f"limit: {_int_literal(limit)}, scrollId: $scrollId) {{"
         )
-        query = header + """
-            nodes {
-              conversionId
-              purchaseTime
-              utmContent
-              netCommission
-              totalCommission
-              orders {
-                orderId
-                orderStatus
-                items { itemId itemName qty itemTotalCommission }
-              }
-            }
-            pageInfo { hasNextPage scrollId }
-          }
-        }
-        """
+        query = header + " nodes { " + CONVERSION_FIELDS + " } pageInfo { hasNextPage scrollId } } }"
         nodes: list[dict[str, Any]] = []
         scroll_id: str | None = None
         for _ in range(max_pages):
