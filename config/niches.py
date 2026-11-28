@@ -65,6 +65,39 @@ NICHES: dict[str, list[str]] = {
         "câmera ré sem fio",
         "purificador ar veicular",
     ],
+    "eletrodomesticos": [
+        "air fryer",
+        "aspirador de pó vertical",
+        "liquidificador portátil",
+        "cafeteira elétrica",
+        "ventilador de mesa",
+        "panela elétrica de arroz",
+    ],
+    "saude": [
+        "massageador elétrico",
+        "medidor de pressão digital",
+        "termômetro digital",
+        "oxímetro de dedo",
+        "escova de dente elétrica",
+        "umidificador de ar",
+    ],
+    "esporte": [
+        "garrafa térmica academia",
+        "corda de pular",
+        "luva de academia",
+        "faixa elástica exercício",
+        "bola de futebol",
+        "acessórios bicicleta",
+    ],
+    # Mesmas buscas de "pet", para quem nomeou o canal como "petshop".
+    "petshop": [
+        "brinquedos interativos para cães",
+        "cama pet conforto",
+        "acessórios gatos",
+        "produtos banho pet",
+        "comedouro automático pet",
+        "arranhador para gatos",
+    ],
 }
 
 # Compatibilidade: lista plana de todas as keywords.
