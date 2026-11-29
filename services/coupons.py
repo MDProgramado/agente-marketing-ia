@@ -19,6 +19,7 @@ from models.db import Coupon
 from models.offer import SOURCES, Offer
 
 CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{2,29}$")
+COUPON_STATUSES = ("active", "pending_review", "rejected")
 
 
 def normalize_code(code: str) -> str:
@@ -39,8 +40,15 @@ async def add_coupon(
     niche: str | None = None,
     item_id: str | None = None,
     now: datetime | None = None,
+    status: str = "active",
 ) -> Coupon:
-    """Cadastra um cupom. Recusa validade no passado ou sem fuso horário."""
+    """Cadastra um cupom. Recusa validade no passado ou sem fuso horário.
+
+    ``status="pending_review"`` para cupons de origem não confiável (Hermes/MCP):
+    só entram em post depois de aprovados pelo admin (``review_coupon``).
+    """
+    if status not in COUPON_STATUSES:
+        raise ValueError(f"status inválido: {status!r}")
     if source not in SOURCES:
         raise ValueError(f"source inválido: {source!r}")
     if valid_until.tzinfo is None:
@@ -57,6 +65,7 @@ async def add_coupon(
         description=description.strip()[:200],
         niche=niche or None,
         item_id=item_id or None,
+        status=status,
     )
     async with AsyncSession(engine) as session:
         session.add(coupon)
@@ -79,6 +88,7 @@ async def find_coupon(offer: Offer, niche: str | None, now: datetime | None = No
         rows = (await session.execute(
             select(Coupon).where(
                 Coupon.active.is_(True),
+                Coupon.status == "active",
                 Coupon.source == offer.source,
                 Coupon.valid_until > now,
                 or_(Coupon.item_id.is_(None), Coupon.item_id == offer.item_id),
@@ -108,3 +118,23 @@ def with_coupon(offer: Offer, coupon: Coupon | None) -> Offer:
         coupon_min_value=coupon.min_value,
         coupon_valid_until=_aware(coupon.valid_until),
     )
+
+
+async def pending_coupons() -> list[Coupon]:
+    async with AsyncSession(engine) as session:
+        return list((await session.execute(
+            select(Coupon).where(Coupon.status == "pending_review").order_by(Coupon.id)
+        )).scalars().all())
+
+
+async def review_coupon(coupon_id: int, approve: bool) -> str:
+    """pending_review → active (aprovado) ou rejected. Retorna resultado curto."""
+    async with AsyncSession(engine) as session:
+        coupon = await session.get(Coupon, coupon_id)
+        if coupon is None:
+            return "não existe"
+        if coupon.status != "pending_review":
+            return f"não está pendente ({coupon.status})"
+        coupon.status = "active" if approve else "rejected"
+        await session.commit()
+    return "ok"

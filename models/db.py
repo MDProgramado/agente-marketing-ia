@@ -181,6 +181,9 @@ class Coupon(SQLModel, table=True):
     niche: str | None = Field(default=None, index=True)
     item_id: str | None = Field(default=None, index=True)
     active: bool = True
+    # active (vale nos posts) | pending_review (veio do Hermes/MCP: espera o
+    # admin no bot) | rejected. Só "active" entra em post.
+    status: str = Field(default="active", index=True)
     created_at: datetime = Field(default_factory=_now)
 
 

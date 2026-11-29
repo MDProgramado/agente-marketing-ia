@@ -65,8 +65,10 @@ async def reject_post(post_id: int, reason: str = "") -> dict[str, Any]:
 
 @server.tool(
     description=(
-        "Cadastra cupom. code: 3-30 caracteres A-Z0-9_-; valid_until: ISO 8601 com fuso "
-        "(ex.: 2026-12-01T23:59:00-03:00), precisa estar no futuro; niche/item_id opcionais."
+        "Cadastra cupom PENDENTE DE REVISÃO: só vale nos posts depois que o admin aprovar no bot "
+        "(/cupom_ok <id>). code: 3-30 caracteres A-Z0-9_-; valid_until: ISO 8601 com fuso "
+        "(ex.: 2026-12-01T23:59:00-03:00), no futuro; source: shopee, mercadolivre ou amazon; "
+        "niche/item_id opcionais."
     )
 )
 async def add_coupon(
@@ -76,11 +78,13 @@ async def add_coupon(
     item_id: str | None = None,
     min_value: float | None = None,
     description: str = "",
+    source: str = "shopee",
 ) -> dict[str, Any]:
     args = {"code": code, "valid_until": valid_until, "niche": niche, "item_id": item_id,
-            "min_value": min_value, "description": description}
+            "min_value": min_value, "description": description, "source": source}
     return await _call(
-        "add_coupon", args, lambda: op.add_coupon(code, valid_until, niche, item_id, min_value, description)
+        "add_coupon", args,
+        lambda: op.add_coupon(code, valid_until, niche, item_id, min_value, description, source),
     )
 
 

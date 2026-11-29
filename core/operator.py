@@ -28,6 +28,7 @@ from services.coupons import add_coupon as _add_coupon
 from services.coupons import normalize_code
 
 MAX_REASON = 200
+COUPON_SOURCES = frozenset({"shopee", "mercadolivre", "amazon"})
 _ITEM_ID_RE = re.compile(r"^[0-9A-Za-z:_-]{1,40}$")
 
 
@@ -216,6 +217,10 @@ async def add_coupon(
     description: str = "",
     source: str = "shopee",
 ) -> dict[str, Any]:
+    """Cupom vindo do operador (Hermes) entra como pending_review: só vai ao
+    público depois de /cupom_ok do admin no bot."""
+    if source not in COUPON_SOURCES:
+        raise OperatorError(f"source inválido: {source!r}; válidos: {sorted(COUPON_SOURCES)}")
     try:
         code = normalize_code(code if isinstance(code, str) else "")
     except ValueError as exc:
@@ -233,10 +238,15 @@ async def add_coupon(
         coupon = await _add_coupon(
             code, until, source=source, min_value=min_value, description=description,
             niche=niche, item_id=str(item_id) if item_id is not None else None,
+            status="pending_review",
         )
     except ValueError as exc:
         raise OperatorError(str(exc)) from None
-    return {"id": coupon.id, "code": coupon.code, "valid_until": _iso(coupon.valid_until), "niche": coupon.niche}
+    return {
+        "id": coupon.id, "code": coupon.code, "valid_until": _iso(coupon.valid_until), "niche": coupon.niche,
+        "source": coupon.source, "status": coupon.status,
+        "next_step": f"o admin precisa aprovar no bot: /cupom_ok {coupon.id}",
+    }
 
 
 # --- 6. pause_channel ---

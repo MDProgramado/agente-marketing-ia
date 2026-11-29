@@ -6,6 +6,9 @@ Só mensagens do chat ADMIN_CHAT_ID são atendidas; as demais são ignoradas
 Comandos:
   /feito <lote>  marca o lote do WhatsApp como postado no Canal
   /lotes         lista os lotes entregues que ainda faltam postar
+  /cupons        lista cupons pendentes de revisão (vindos do Hermes/MCP)
+  /cupom_ok <id> aprova o cupom (passa a valer nos posts)
+  /cupom_no <id> rejeita o cupom
   /ajuda         mostra os comandos
 Comandos extras podem ser registrados com ``AdminBot.register`` (ex.: o kill
 switch do envio automático do WhatsApp).
@@ -23,6 +26,7 @@ from sqlmodel import select
 
 from config.settings import engine, settings
 from models.db import AppState, WhatsAppBatch
+from services.coupons import pending_coupons, review_coupon
 from services.sinks.whatsapp_queue import mark_batch_posted
 from services.telegram import TelegramError, TelegramService
 
@@ -69,11 +73,43 @@ async def _cmd_lotes(_: str) -> str:
     return "Lotes a postar:\n" + "\n".join(f"#{b.id} · {b.niche} · {b.item_count} oferta(s)" for b in rows)
 
 
+async def _cmd_cupons(_: str) -> str:
+    rows = await pending_coupons()
+    if not rows:
+        return "Nenhum cupom pendente de revisão."
+    lines = []
+    for c in rows:
+        scope = c.item_id and f"item {c.item_id}" or c.niche and f"nicho {c.niche}" or "todos"
+        minimo = f", mín. R$ {c.min_value:.2f}" if c.min_value else ""
+        lines.append(f"#{c.id} · {c.code} · {c.source} · {scope}{minimo} · até {c.valid_until:%d/%m %H:%M} UTC")
+    return "Cupons para revisar (/cupom_ok <id> ou /cupom_no <id>):\n" + "\n".join(lines)
+
+
+def _review(approve: bool):
+    async def handler(arg: str) -> str:
+        name = "cupom_ok" if approve else "cupom_no"
+        if not arg.strip().isdigit():
+            return f"Uso: /{name} <número do cupom>"
+        coupon_id = int(arg.strip())
+        result = await review_coupon(coupon_id, approve)
+        if result == "ok":
+            return f"✅ Cupom #{coupon_id} aprovado." if approve else f"🚫 Cupom #{coupon_id} rejeitado."
+        return f"Cupom #{coupon_id}: {result}."
+
+    return handler
+
+
 class AdminBot:
     def __init__(self, telegram: TelegramService, admin_chat_id: str | None = None):
         self.telegram = telegram
         self.admin_chat_id = str(admin_chat_id or settings.admin_chat_id)
-        self.handlers: dict[str, Handler] = {"feito": _cmd_feito, "lotes": _cmd_lotes}
+        self.handlers: dict[str, Handler] = {
+            "feito": _cmd_feito,
+            "lotes": _cmd_lotes,
+            "cupons": _cmd_cupons,
+            "cupom_ok": _review(True),
+            "cupom_no": _review(False),
+        }
         self.handlers["ajuda"] = self._cmd_ajuda
 
     def register(self, name: str, handler: Handler) -> None:
