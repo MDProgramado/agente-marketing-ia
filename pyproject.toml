@@ -1,5 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Raiz do projeto no sys.path: o comando `pytest` (como no CI) não adiciona o cwd.
+pythonpath = ["."]
 addopts = "-p no:cacheprovider"
 filterwarnings = ["ignore::DeprecationWarning", "ignore::PendingDeprecationWarning"]
 
