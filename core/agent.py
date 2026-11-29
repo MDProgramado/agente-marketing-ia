@@ -131,16 +131,51 @@ class MarketingAgent:
         self._marketplace_explicit = adapter
 
     # --- Memória de produtos (dedup por item_id) ---
-    async def _check_memory(self, offer: Offer) -> bool:
-        """True se o item já foi agendado/enviado."""
+    async def _check_memory(self, offer: Offer, now: datetime | None = None) -> str | None:
+        """Motivo para NÃO postar agora (ou None). Dedup temporal, não eterno.
+
+        * post do item em draft/pending/awaiting_approval/sending → bloqueia
+          (não duplica rascunho);
+        * enviado há menos de REPOST_COOLDOWN_DAYS → bloqueia, EXCETO se houver
+          queda real (own_history) E o preço atual estiver pelo menos
+          REPOST_MIN_DROP_PCT abaixo do último preço enviado;
+        * enviado há mais tempo → elegível de novo.
+        Espera ``offer`` já avaliada por ``_apply_price_reference``.
+        """
+        now = now or datetime.now(UTC)
         async with AsyncSession(engine) as session:
-            result = await session.execute(
-                select(SentProduct.id).where(SentProduct.item_id == dedup_key(offer))
+            open_post = (await session.execute(
+                select(ScheduledPost.id).where(
+                    ScheduledPost.source == offer.source,
+                    ScheduledPost.item_id == offer.item_id,
+                    ScheduledPost.destination == "telegram",
+                    ScheduledPost.status.in_(("draft", "pending", "awaiting_approval", "sending")),
+                )
+            )).first()
+            if open_post:
+                return "já há post deste item na fila"
+            sent = (await session.execute(
+                select(SentProduct).where(SentProduct.item_id == dedup_key(offer))
+            )).scalars().first()
+        if sent is None:
+            return None
+        last = sent.last_sent_at or sent.sent_at
+        last = last if last.tzinfo else last.replace(tzinfo=UTC)
+        if now - last >= timedelta(days=settings.repost_cooldown_days):
+            return None
+        limit = (sent.last_sent_price or 0) * (1 - settings.repost_min_drop_pct / 100)
+        if (
+            offer.price_ref_type == "own_history"
+            and sent.last_sent_price
+            and offer.price_now is not None
+            and offer.price_now <= limit
+        ):
+            logger.info(
+                f"🔁 Republicando dentro do cooldown: {offer.title} caiu de R$ {sent.last_sent_price:.2f} "
+                f"para R$ {offer.price_now:.2f} (queda real)"
             )
-            if result.first():
-                logger.info(f"🚫 [SKIP] Já enviado: {offer.title} ({offer.item_id})")
-                return True
-            return False
+            return None
+        return f"enviado há {(now - last).days} dia(s) (cooldown de {settings.repost_cooldown_days})"
 
     # --- Preço e promoção ---
     async def _apply_price_reference(self, offer: Offer, now: datetime | None = None) -> Offer:
@@ -182,9 +217,11 @@ class MarketingAgent:
 
     # --- Agendamento ---
     async def _create_draft(
-        self, offer: Offer, niche: str, channel_id: str, destination: str = "telegram"
+        self, offer: Offer, niche: str, channel_id: str, destination: str = "telegram",
+        now: datetime | None = None,
     ) -> int:
         """Cria o post em ``draft`` para obter o id usado no sub_id."""
+        when = now or datetime.now(UTC)
         async with AsyncSession(engine) as session:
             post = ScheduledPost(
                 destination=destination,
@@ -195,7 +232,8 @@ class MarketingAgent:
                 channel_id=channel_id,
                 price=offer.price_now,
                 image_url=offer.image or "",
-                scheduled_time=datetime.now(UTC),
+                scheduled_time=when,
+                created_at=when,
                 status="draft",
                 source=offer.source,
                 coupon_code=offer.coupon_code,
@@ -219,22 +257,27 @@ class MarketingAgent:
         sub_ids: list[str],
         caption: str = "",
         affiliate_link: str = "",
+        now: datetime | None = None,
     ) -> None:
         """Fecha o draft: ``pending`` (+ registro de dedup), ``link_refused`` ou ``expired``."""
+        when = now or datetime.now(UTC)
         async with AsyncSession(engine) as session:
             post = await session.get(ScheduledPost, post_id)
             post.status = status
             post.sub_ids = json.dumps(sub_ids)
             post.caption = caption
             post.affiliate_link = affiliate_link
-            post.scheduled_time = datetime.now(UTC)
+            post.scheduled_time = when
             if status in ("pending", "awaiting_approval"):
-                session.add(SentProduct(
-                    item_id=dedup_key(offer),
-                    product_name=offer.title,
-                    score=score,
-                    niche=niche,
-                ))
+                key = dedup_key(offer)
+                sent = (await session.execute(
+                    select(SentProduct).where(SentProduct.item_id == key)
+                )).scalars().first()
+                if sent is None:
+                    sent = SentProduct(item_id=key, product_name=offer.title, sent_at=when)
+                    session.add(sent)
+                sent.product_name, sent.score, sent.niche = offer.title, score, niche
+                sent.last_sent_at, sent.last_sent_price = when, offer.price_now
             await session.commit()
 
     # --- Processamento de uma única oferta ---
@@ -249,7 +292,11 @@ class MarketingAgent:
                 logger.info(f"⚡ [SKIP] Relâmpago acaba em {remaining}: {offer.title}")
                 return False
 
-        if await self._check_memory(offer):
+        # Referência de preço ANTES do dedup: a queda real libera republicação no cooldown.
+        offer = await self._apply_price_reference(offer, now)
+        blocked = await self._check_memory(offer, now)
+        if blocked:
+            logger.info(f"🚫 [SKIP] {blocked}: {offer.title} ({offer.item_id})")
             return False
 
         score = score_offer(offer)
@@ -270,8 +317,6 @@ class MarketingAgent:
             logger.info(f"[SKIP] Nicho '{niche}' sem canal configurado")
             return False
 
-        # Promoção avaliada com o histórico ANTERIOR; só depois grava o preço atual.
-        offer = await self._apply_price_reference(offer, now)
         offer = with_coupon(offer, await find_coupon(offer, niche))
         promo = offer.price_ref_type == "own_history"
 
@@ -291,11 +336,11 @@ class MarketingAgent:
                 logger.info(f"[DRY-RUN] Fila do WhatsApp ({niche}), texto do item:\n{wa_text}")
             return True
 
-        post_id = await self._create_draft(offer, niche, channel_id)
+        post_id = await self._create_draft(offer, niche, channel_id, now=now)
         sub_ids = self._sub_ids(niche, post_id)
         link = await self._resolve_affiliate_link(offer, sub_ids)
         if not link:
-            await self._finish_post(post_id, offer, niche, score, status="link_refused", sub_ids=sub_ids)
+            await self._finish_post(post_id, offer, niche, score, status="link_refused", sub_ids=sub_ids, now=now)
             logger.warning(f"Produto '{offer.title}' sem link de afiliado: não será postado")
             return False
 
@@ -303,12 +348,13 @@ class MarketingAgent:
         try:
             caption = build_offer_caption(offer, copy, link)
         except ExpiredCouponError as exc:
-            await self._finish_post(post_id, offer, niche, score, status="expired", sub_ids=sub_ids)
+            await self._finish_post(post_id, offer, niche, score, status="expired", sub_ids=sub_ids, now=now)
             logger.warning(f"Post {post_id} não agendado: {exc}")
             return False
         status = "awaiting_approval" if settings.require_approval else "pending"
         await self._finish_post(
-            post_id, offer, niche, score, status=status, sub_ids=sub_ids, caption=caption, affiliate_link=link
+            post_id, offer, niche, score, status=status, sub_ids=sub_ids, caption=caption,
+            affiliate_link=link, now=now,
         )
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
         await self._queue_whatsapp(offer, niche, copy)
@@ -343,9 +389,9 @@ class MarketingAgent:
         return post_id
 
     @staticmethod
-    async def _recent_titles(niche: str) -> list[str]:
+    async def _recent_titles(niche: str, now: datetime | None = None) -> list[str]:
         """Títulos agendados/publicados no nicho nos últimos NEAR_DUPLICATE_DAYS dias."""
-        since = datetime.now(UTC) - timedelta(days=settings.near_duplicate_days)
+        since = (now or datetime.now(UTC)) - timedelta(days=settings.near_duplicate_days)
         async with AsyncSession(engine) as session:
             rows = (await session.execute(
                 select(ScheduledPost.product_name).where(
@@ -358,7 +404,7 @@ class MarketingAgent:
         return list(rows)
 
     # --- Ciclo principal ---
-    async def run(self, dry_run: bool = False) -> int:
+    async def run(self, dry_run: bool = False, now: datetime | None = None) -> int:
         """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda."""
         niche = random.choice(sorted(settings.telegram_channels))
         topic = random.choice(NICHES[niche])
@@ -373,7 +419,7 @@ class MarketingAgent:
         await record_marketplace_result(self.marketplace.source, ok=True)
         if not dry_run:
             # Todo resultado vira observação de preço ANTES de qualquer filtro.
-            await record_observations(offers, niche=niche)
+            await record_observations(offers, niche=niche, now=now)
 
         logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}'")
 
@@ -382,7 +428,7 @@ class MarketingAgent:
         # títulos parecidos), no ciclo e entre os posts recentes do nicho.
         offers.sort(key=score_offer, reverse=True)
         scheduled = 0
-        seen_titles: list[str] = await self._recent_titles(niche)
+        seen_titles: list[str] = await self._recent_titles(niche, now)
         for offer in offers:
             if scheduled >= settings.max_posts_per_cycle:
                 break
@@ -391,7 +437,7 @@ class MarketingAgent:
                 logger.info(f"[SKIP] Quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
                 continue
             try:
-                if await self._process_offer(offer, niche, dry_run=dry_run):
+                if await self._process_offer(offer, niche, dry_run=dry_run, now=now):
                     scheduled += 1
                     seen_titles.append(offer.title)
             except Exception as exc:  # noqa: BLE001

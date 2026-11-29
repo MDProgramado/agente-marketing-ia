@@ -253,6 +253,28 @@ def _m007_price_history_por_dia(conn: Connection) -> None:
         conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_price_history_{col} ON price_history ({col})"))
 
 
+def _m008_ultimo_envio(conn: Connection) -> None:
+    """sent_product ganha last_sent_at/last_sent_price (cooldown de republicação).
+
+    Preenche a partir do post publicado mais recente do item; sem post
+    publicado, usa sent_at. Só toca linhas ainda vazias (idempotente).
+    """
+    _add_missing_columns(conn, "sent_product", {"last_sent_at": "DATETIME", "last_sent_price": "FLOAT"})
+    if not _columns(conn, "sent_product"):
+        return
+    if {"item_id", "posted_at", "price"} <= _columns(conn, "scheduled_posts"):
+        conn.execute(text("""
+            UPDATE sent_product SET
+                last_sent_at = (SELECT MAX(p.posted_at) FROM scheduled_posts p
+                                WHERE p.item_id = sent_product.item_id AND p.status = 'published'),
+                last_sent_price = (SELECT p.price FROM scheduled_posts p
+                                   WHERE p.item_id = sent_product.item_id AND p.status = 'published'
+                                   ORDER BY p.posted_at DESC LIMIT 1)
+            WHERE last_sent_at IS NULL AND item_id IS NOT NULL
+        """))
+    conn.execute(text("UPDATE sent_product SET last_sent_at = sent_at WHERE last_sent_at IS NULL"))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
@@ -262,6 +284,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     # 6: channel_pause e audit_log são tabelas novas (create_all); nada a migrar.
     (6, "pausa de canal e auditoria do operador", lambda conn: None),
     (7, "histórico de preço por fonte, item e dia", _m007_price_history_por_dia),
+    (8, "último envio por produto (cooldown)", _m008_ultimo_envio),
 ]
 
 
