@@ -111,8 +111,21 @@ class Settings(BaseSettings):
     min_score: int = 75
 
     # Regra de promoção: preço atual deve estar X% abaixo da mediana dos últimos N dias
+    # (legado, usados só por services.scoring.is_real_promotion; o agente usa os de baixo)
     price_drop_min_pct: int = 20
     price_history_days: int = 30
+
+    # Queda real com histórico próprio (services/price_history.py):
+    # mínimo de observações na janela
+    price_history_min_points: int = 5
+    # a base precisa cobrir pelo menos N dias (da observação mais antiga até hoje)
+    price_history_min_days: int = 7
+    # janela de observações consideradas, em dias
+    price_history_window_days: int = 30
+    # dias recentes excluídos da referência (anti-inflação antes da "promoção")
+    price_ref_exclude_recent_days: int = 3
+    # queda mínima, em %, sobre a mediana para ser promoção real
+    real_promo_min_drop_pct: float = 10
 
     # Ordenação da busca na Shopee (productOfferV2 sortType): 2 = mais vendidos,
     # 0 = relevância. Mais vendidos tende a passar no MIN_SCORE.

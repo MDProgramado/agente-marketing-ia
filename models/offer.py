@@ -59,6 +59,9 @@ class Offer:
     offer_link: str | None = None
     # Fim do período da comissão de afiliado (não é fim de promoção!).
     commission_ends_at: datetime | None = None
+    # Preenchidos pela regra de queda real (services/price_history.evaluate).
+    price_is_lowest: bool = False
+    price_ref_points: int | None = None
 
     def __post_init__(self) -> None:
         if self.source not in SOURCES:

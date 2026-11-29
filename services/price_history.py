@@ -8,11 +8,13 @@ Um registro por item por dia, mantendo o MENOR preço do dia (upsert com índice
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import case
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from config.settings import engine, settings
 from models.db import PriceHistory
@@ -79,3 +81,95 @@ async def record_observations(
         await session.execute(stmt)
         await session.commit()
     return len(rows)
+
+
+# --- Regra de queda real ---------------------------------------------------
+
+class PromoResult(NamedTuple):
+    is_real: bool
+    ref: float | None  # mediana de referência (None se não houve base para calcular)
+    n: int  # observações na janela, antes de hoje
+    is_lowest: bool  # preço atual <= mínimo da janela (só com base suficiente)
+    drop_pct: float | None
+
+
+def _median(values: list[float]) -> float:
+    values = sorted(values)
+    mid = len(values) // 2
+    return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2.0
+
+
+def evaluate(
+    price_now: float,
+    observations: Iterable[tuple[str, float]],
+    *,
+    today: str,
+    min_points: int | None = None,
+    min_days: int | None = None,
+    window_days: int | None = None,
+    exclude_recent_days: int | None = None,
+    min_drop_pct: float | None = None,
+) -> PromoResult:
+    """Avalia ``price_now`` contra observações anteriores [(dia AAAA-MM-DD, preço)].
+
+    Só é queda real se:
+      * houver >= PRICE_HISTORY_MIN_POINTS observações na janela de
+        PRICE_HISTORY_WINDOW_DAYS dias (antes de hoje), cobrindo pelo menos
+        PRICE_HISTORY_MIN_DAYS dias (da mais antiga até hoje);
+      * a referência for a mediana dessas observações EXCLUINDO hoje e os
+        últimos PRICE_REF_EXCLUDE_RECENT_DAYS dias (alta de preço logo antes da
+        "promoção" não conta);
+      * a queda for >= REAL_PROMO_MIN_DROP_PCT.
+    """
+    min_points = settings.price_history_min_points if min_points is None else min_points
+    min_days = settings.price_history_min_days if min_days is None else min_days
+    window_days = settings.price_history_window_days if window_days is None else window_days
+    exclude = settings.price_ref_exclude_recent_days if exclude_recent_days is None else exclude_recent_days
+    min_drop = settings.real_promo_min_drop_pct if min_drop_pct is None else min_drop_pct
+
+    today_d = date.fromisoformat(today)
+    start = today_d - timedelta(days=window_days)
+    window = [(date.fromisoformat(d), float(p)) for d, p in observations
+              if p is not None and start <= date.fromisoformat(d) < today_d]
+    n = len(window)
+    if n == 0:
+        return PromoResult(False, None, 0, False, None)
+
+    enough = n >= min_points and (today_d - min(d for d, _ in window)).days >= min_days
+    is_lowest = enough and price_now <= min(p for _, p in window)
+    ref_cutoff = today_d - timedelta(days=exclude)
+    ref_basis = [p for d, p in window if d < ref_cutoff]
+    if not ref_basis:
+        return PromoResult(False, None, n, is_lowest, None)
+    ref = _median(ref_basis)
+    if ref <= 0:
+        return PromoResult(False, None, n, is_lowest, None)
+    drop = (ref - price_now) / ref * 100.0
+    return PromoResult(enough and drop >= min_drop, ref, n, is_lowest, drop)
+
+
+def is_real_promotion(
+    price_now: float, observations: Iterable[tuple[str, float]], *, today: str
+) -> tuple[bool, float | None, int]:
+    """(é queda real, preço de referência, nº de observações)."""
+    res = evaluate(price_now, observations, today=today)
+    return res.is_real, res.ref, res.n
+
+
+async def get_observations(
+    source: str, item_id: str, *, today: str | None = None, window_days: int | None = None
+) -> list[tuple[str, float]]:
+    """Observações (dia, preço) da janela, ANTES de hoje."""
+    today = today or local_day()
+    window_days = settings.price_history_window_days if window_days is None else window_days
+    start = (date.fromisoformat(today) - timedelta(days=window_days)).isoformat()
+    async with AsyncSession(engine) as session:
+        rows = (await session.execute(
+            select(PriceHistory.day, PriceHistory.price).where(
+                PriceHistory.source == source,
+                PriceHistory.product_id == item_id,
+                PriceHistory.day >= start,
+                PriceHistory.day < today,
+            )
+        )).all()
+    return [(d, float(p)) for d, p in rows]

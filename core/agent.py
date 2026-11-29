@@ -39,12 +39,9 @@ from services.coupons import find_coupon, with_coupon
 from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
 from services.marketplaces.shopee import ShopeeAdapter
-from services.price_history import record_observations
+from services.price_history import evaluate, get_observations, local_day, record_observations
 from services.scoring import (
-    _median,
     calculate_score,
-    get_recent_prices,
-    is_real_promotion,
 )
 from services.shopee import ShopeeService
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
@@ -146,14 +143,20 @@ class MarketingAgent:
             return False
 
     # --- Preço e promoção ---
-    async def _apply_price_reference(self, offer: Offer) -> Offer:
-        """Se o preço caiu de verdade (vs. mediana do NOSSO histórico), vira own_history."""
+    async def _apply_price_reference(self, offer: Offer, now: datetime | None = None) -> Offer:
+        """Queda real contra o NOSSO histórico → own_history (única fonte do "de")."""
         if offer.price_now is None:
             return offer
-        recent = await get_recent_prices(dedup_key(offer))
-        if not is_real_promotion(dedup_key(offer), float(offer.price_now), recent):
-            return offer
-        return replace(offer, price_ref=_median(sorted(recent)), price_ref_type="own_history")
+        today = local_day(now)
+        observations = await get_observations(offer.source, offer.item_id, today=today)
+        res = evaluate(float(offer.price_now), observations, today=today)
+        if res.is_real:
+            return replace(
+                offer, price_ref=res.ref, price_ref_type="own_history",
+                price_is_lowest=res.is_lowest, price_ref_points=res.n,
+            )
+        # Sem queda real, o "preço original" do marketplace nunca vira "de".
+        return replace(offer, price_is_lowest=res.is_lowest, price_ref_points=res.n)
 
     # --- Canal ---
     @staticmethod
@@ -268,7 +271,7 @@ class MarketingAgent:
             return False
 
         # Promoção avaliada com o histórico ANTERIOR; só depois grava o preço atual.
-        offer = await self._apply_price_reference(offer)
+        offer = await self._apply_price_reference(offer, now)
         offer = with_coupon(offer, await find_coupon(offer, niche))
         promo = offer.price_ref_type == "own_history"
 
