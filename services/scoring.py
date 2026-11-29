@@ -106,21 +106,16 @@ def _median(values: list[float]) -> float:
 async def capture_price(
     product_id: str,
     price: float,
+    *,
+    source: str = "shopee",
+    now: datetime | None = None,
 ) -> None:
-    """Grava um ponto de preço no histórico (tabela price_history)."""
-    from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession
+    """Grava uma observação de preço (upsert por dia; mantém o menor). Ver services/price_history."""
+    from models.offer import Offer
+    from services.price_history import record_observations
 
-    from config.settings import engine
-
-    async with SAAsyncSession(engine) as session:
-        session.add(
-            PriceHistory(
-                product_id=product_id,
-                price=price,
-                captured_at=datetime.now(UTC),
-            )
-        )
-        await session.commit()
+    offer = Offer(source=source, item_id=product_id, title="", image=None, link_product=None, price_now=price)
+    await record_observations([offer], now=now)
 
 
 async def get_recent_prices(

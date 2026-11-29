@@ -4,6 +4,7 @@ O schema de bancos legados é levado até aqui por ``models/migrations.py``.
 """
 from datetime import UTC, datetime
 
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -180,10 +181,20 @@ class Coupon(SQLModel, table=True):
 
 
 class PriceHistory(SQLModel, table=True):
-    """Histórico de preços capturados por produto (para regra de promoção real)."""
+    """Observações de preço: um registro por (fonte, item, dia local), com o MENOR preço do dia.
+
+    Alimentado por TODO resultado de busca/watchlist, antes de qualquer filtro,
+    para que a regra de queda real (services/price_history.py) tenha base.
+    ``product_id`` é o id do item no marketplace (sem prefixo).
+    """
 
     __tablename__ = "price_history"
+    __table_args__ = (UniqueConstraint("source", "product_id", "day", name="uq_price_history_obs"),)
     id: int | None = Field(default=None, primary_key=True)
-    product_id: str = Field(index=True, description="ID do item na Shopee.")
-    price: float = Field(..., description="Preço capturado no momento.")
+    source: str = Field(default="shopee", index=True)
+    product_id: str = Field(index=True, description="ID do item no marketplace.")
+    shop_id: str | None = None
+    niche: str | None = None
+    price: float = Field(..., description="Menor preço observado no dia.")
+    day: str = Field(index=True, description="Dia local (TIMEZONE), AAAA-MM-DD.")
     captured_at: datetime = Field(default_factory=_now)

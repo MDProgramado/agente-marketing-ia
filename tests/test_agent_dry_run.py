@@ -200,10 +200,13 @@ def test_produto_com_dados_invalidos_e_ignorado(fresh_db):
 
 
 def test_promocao_real_aparece_na_legenda(fresh_db):
+    from datetime import UTC, datetime, timedelta
+
     from services.scoring import capture_price
 
-    for price in (100.0, 100.0, 100.0):
-        asyncio.run(capture_price("1001", price))
+    # Base suficiente: 7 dias de observações a R$ 100, todas com mais de 3 dias.
+    for days_ago in range(4, 11):
+        asyncio.run(capture_price("1001", 100.0, now=datetime.now(UTC) - timedelta(days=days_ago)))
     agent, _ = _make_agent([NODE])  # preço atual 49.90: queda de ~50%
     assert asyncio.run(agent.run()) == 1
     post = asyncio.run(_all(ScheduledPost))[0]

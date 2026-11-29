@@ -39,10 +39,10 @@ from services.coupons import find_coupon, with_coupon
 from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
 from services.marketplaces.shopee import ShopeeAdapter
+from services.price_history import record_observations
 from services.scoring import (
     _median,
     calculate_score,
-    capture_price,
     get_recent_prices,
     is_real_promotion,
 )
@@ -154,10 +154,6 @@ class MarketingAgent:
         if not is_real_promotion(dedup_key(offer), float(offer.price_now), recent):
             return offer
         return replace(offer, price_ref=_median(sorted(recent)), price_ref_type="own_history")
-
-    async def _record_price(self, offer: Offer) -> None:
-        if offer.price_now is not None:
-            await capture_price(dedup_key(offer), float(offer.price_now))
 
     # --- Canal ---
     @staticmethod
@@ -292,7 +288,6 @@ class MarketingAgent:
                 logger.info(f"[DRY-RUN] Fila do WhatsApp ({niche}), texto do item:\n{wa_text}")
             return True
 
-        await self._record_price(offer)
         post_id = await self._create_draft(offer, niche, channel_id)
         sub_ids = self._sub_ids(niche, post_id)
         link = await self._resolve_affiliate_link(offer, sub_ids)
@@ -373,6 +368,9 @@ class MarketingAgent:
             await record_marketplace_result(self.marketplace.source, ok=False, error=str(exc))
             return 0
         await record_marketplace_result(self.marketplace.source, ok=True)
+        if not dry_run:
+            # Todo resultado vira observação de preço ANTES de qualquer filtro.
+            await record_observations(offers, niche=niche)
 
         logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}'")
 

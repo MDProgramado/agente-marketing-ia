@@ -44,3 +44,11 @@ def fresh_db():
     asyncio.run(_reset_db())
     yield engine
     asyncio.run(engine.dispose())
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Apaga o banco temporário da sessão de testes (não acumula no disco)."""
+    import shutil
+
+    asyncio.run(engine.dispose())
+    shutil.rmtree(_TMP, ignore_errors=True)

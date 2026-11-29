@@ -135,7 +135,7 @@ def test_relampago_respeita_janela_de_horario(fresh_db):
 # --- agente ---
 
 class FlashAdapter(MarketplaceAdapter):
-    source = "ml"
+    source = "mercadolivre"
     supports_flash = True
 
     def __init__(self, offers):
@@ -158,7 +158,7 @@ class FlashAdapter(MarketplaceAdapter):
 
 def _flash(item_id, ends_in, **kw):
     base = dict(
-        source="ml", item_id=item_id, title="Fone bluetooth sem fio", image="https://cdn/x.jpg",
+        source="mercadolivre", item_id=item_id, title="Fone bluetooth sem fio", image="https://cdn/x.jpg",
         link_product=f"https://produto.mercadolivre.com.br/{item_id}", price_now=50.0,
         sales=5000, rating=4.8, discount_pct=60, commission=5.0,
         deal_kind="flash", deal_ends_at=NOW + ends_in,
@@ -189,12 +189,13 @@ def test_agente_agenda_relampago_com_tempo_suficiente(fresh_db):
             return (await s.execute(select(ScheduledPost))).scalars().all()
 
     (post,) = run(posts())
-    assert (post.deal_kind, post.source, post.niche, post.status) == ("flash", "ml", "tecnologia", "pending")
+    assert (post.deal_kind, post.source, post.niche, post.status) == ("flash", "mercadolivre", "tecnologia", "pending")
     assert post.deal_ends_at.replace(tzinfo=UTC) == NOW + timedelta(hours=2)
 
 
 def test_agente_ignora_oferta_nao_relampago_na_pista_relampago(fresh_db):
-    regular = Offer(source="ml", item_id="9", title="Fone bluetooth", image="i", link_product="l", price_now=1)
+    regular = Offer(source="mercadolivre", item_id="9", title="Fone bluetooth", image="i",
+                    link_product="l", price_now=1)
     agent = _agent(FlashAdapter([regular]))
     assert run(agent.run_flash(now=NOW)) == 0
 
