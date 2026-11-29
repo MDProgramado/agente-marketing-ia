@@ -6,9 +6,15 @@ ao bot:
     /ml <nicho> | <título> | <preço> | <link de afiliado> | <cupom opcional>
 
 Campos extras opcionais, em qualquer ordem depois do link:
+  * código do anúncio: ``mlb MLB123456789`` (com ou sem hífen) ou a URL do
+    ANÚNCIO (contendo MLB...). Dá um id estável ao produto: links meli.la
+    diferentes do mesmo produto compartilham histórico de preço e cooldown.
+    Sem isso, o id de um link meli.la é um hash do próprio link;
   * cupom:  ``CODIGO até 31/12 23:59`` (validade OBRIGATÓRIA; sem ano = ano
     corrente; sem hora = 23:59; fuso TIMEZONE);
-  * imagem: uma URL https (ou mande a foto junto, na mesma mensagem);
+  * imagem: URL https de imagem (.jpg/.png/.webp... ou mlstatic.com), ou
+    a foto junto, na mesma mensagem. URL https que não é imagem nem anúncio
+    com MLB dá erro (não adivinhamos);
   * preço riscado informado: ``de 129,90``. É guardado como
     ``price_ref_type="informado_pelo_admin"`` e NUNCA aparece como "de"
     (só o histórico próprio vira "de").
@@ -39,6 +45,10 @@ ALLOWED_HOSTS = ("mercadolivre.com.br", "mercadolivre.com", "meli.la")
 _TRACKING_PREFIXES = ("utm_", "af_", "fbclid", "gclid")
 _ITEM_RE = re.compile(r"MLB-?(\d{6,})", re.I)
 _INFORMED_RE = re.compile(r"^de\s+(.+)$", re.I)
+_MLB_FIELD_RE = re.compile(r"^mlb\s+(\S+)$", re.I)
+_MLB_CODE_RE = re.compile(r"^MLB-?(\d{6,})$", re.I)
+_IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
+_IMAGE_HOSTS = ("mlstatic.com",)
 _COUPON_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_-]{2,29})(?:\s+(?:at[eé]|valid[oa]?\s+at[eé])?\s*(.*))?$", re.I)
 
 
@@ -52,6 +62,20 @@ class ManualEntry:
     offer: Offer
     coupon_code: str | None = None
     coupon_valid_until: datetime | None = None
+    # True quando não veio MLB (link meli.la sem código): o id é um hash do link,
+    # então histórico e cooldown ficam presos a ESTE link.
+    id_from_hash: bool = False
+
+
+def is_image_url(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.path.lower().endswith(_IMAGE_EXT) or any(host == h or host.endswith("." + h) for h in _IMAGE_HOSTS)
+
+
+def _allowed_host(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS)
 
 
 def parse_price(text: str) -> float:
@@ -140,11 +164,28 @@ def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime |
     link = validate_link(link)
 
     image, informed, coupon_code, coupon_until = photo_file_id, None, None, None
+    explicit_id: str | None = None
     for extra in (f for f in fields[4:] if f):
+        match = _MLB_FIELD_RE.match(extra)
+        if match:
+            code = _MLB_CODE_RE.match(match.group(1))
+            if not code:
+                raise ManualEntryError(f"código MLB inválido: {match.group(1)!r} (ex.: mlb MLB123456789)")
+            explicit_id = f"MLB{code.group(1)}"
+            continue
         if extra.lower().startswith("http"):
             if urlsplit(extra).scheme != "https":
-                raise ManualEntryError("a URL da imagem precisa ser https")
-            image = image or extra
+                raise ManualEntryError("a URL precisa ser https")
+            if is_image_url(extra):
+                image = image or extra
+            elif _allowed_host(extra) and _ITEM_RE.search(extra):
+                # URL do ANÚNCIO: só dá o id; o post continua com o link de afiliado.
+                explicit_id = item_id_from_link(extra)
+            else:
+                raise ManualEntryError(
+                    f"URL não parece imagem nem anúncio com código MLB: {extra!r}. Para imagem, use um "
+                    "link .jpg/.png/.webp ou do mlstatic.com; para o id, a URL do anúncio ou 'mlb MLB...'"
+                )
             continue
         match = _INFORMED_RE.match(extra)
         if match:
@@ -163,9 +204,10 @@ def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime |
 
     if not image:
         raise ManualEntryError("falta a imagem: mande a foto junto com o comando ou uma URL https")
+    item_id = explicit_id or item_id_from_link(link)
     offer = Offer(
         source=SOURCE,
-        item_id=item_id_from_link(link),
+        item_id=item_id,
         title=title,
         image=image,
         link_product=link,
@@ -174,7 +216,10 @@ def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime |
         price_ref=informed,
         price_ref_type="informado_pelo_admin" if informed else "none",
     )
-    return ManualEntry(niche=niche, offer=offer, coupon_code=coupon_code, coupon_valid_until=coupon_until)
+    return ManualEntry(
+        niche=niche, offer=offer, coupon_code=coupon_code, coupon_valid_until=coupon_until,
+        id_from_hash=item_id.startswith("link-"),
+    )
 
 
 class ManualMarketplaceAdapter(MarketplaceAdapter):
