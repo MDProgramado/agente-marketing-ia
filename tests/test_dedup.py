@@ -85,3 +85,57 @@ def test_mesmo_modelo_de_lojas_diferentes_continua_duplicado():
     assert find_near_duplicate("Smartwatch D20 Bluetooth Preto", ["Smartwatch D20 Bluetooth Esportivo"], 0.5)
     assert find_near_duplicate(MODELADOR_B, [MODELADOR_A], 0.5)
     assert find_near_duplicate(GARRAFA_B, [GARRAFA_A], 0.5)
+
+
+# --- Tarefa 2: tabela de calibração (o teste falha se algum par cair do lado errado) ---
+
+DEVEM_SER_DUPLICADOS = [
+    (MODELADOR_A, MODELADOR_B),  # par real do dry-run
+    (GARRAFA_A, GARRAFA_B),      # par real do dry-run
+    ("Fone de Ouvido Bluetooth TWS i12 Branco", "Fone Bluetooth i12 TWS Sem Fio Branco"),
+    ("Smartwatch D20 Relógio Inteligente Bluetooth Preto", "Relógio Smartwatch D20 Inteligente Bluetooth"),
+    ("Air Fryer Mondial 4L Preta 1500W", "Fritadeira Air Fryer Mondial 4L 1500W Preta"),
+    ("Garrafa Térmica Inox 500ml Preta", "Garrafa Térmica Inox 500ml Branca"),  # só cor: intencional
+    ("Tênis Esportivo Masculino Corrida Leve Preto", "Tênis Masculino Esportivo Leve Corrida Branco"),
+    ("Cabo USB Tipo C 2m Turbo Carregamento Rápido", "Cabo Tipo C USB 2 m Carregamento Rápido Turbo"),
+    ("Ração Premier Pet Cães Adultos 15kg", "Ração Premier Pet Para Cães Adultos 15 kg"),
+    ("Kit 3 Potes Herméticos Vidro 1,5L Tampa", "Kit 3 Potes Herméticos De Vidro 1.5 L Com Tampa"),
+    ("Mouse Sem Fio Logitech M170 Cinza", "Mouse Logitech M170 Sem Fio Wireless Cinza"),
+]
+
+NAO_SAO_DUPLICADOS = [
+    ("Samsung Galaxy S24 128GB Preto", "Samsung Galaxy S24 256GB Preto"),
+    ("Smartwatch D20 Relógio Inteligente Bluetooth", "Smartwatch Y68 Relógio Inteligente Bluetooth"),
+    ("Ração Premier Pet Cães Adultos 15kg", "Ração Premier Pet Cães Adultos 10,1kg"),
+    ("Tênis Esportivo Masculino Corrida Leve 40", "Tênis Esportivo Masculino Corrida Leve 42"),
+    ("Garrafa Térmica Inox 500ml Preta", "Garrafa Térmica Inox 1L Preta"),
+    ("Cabo USB Tipo C 1m Turbo", "Cabo USB Tipo C 2m Turbo"),
+    ("Air Fryer Mondial 4L 1500W", "Air Fryer Mondial 8L 1900W"),
+    ("iPhone 13 128GB Azul", "iPhone 14 128GB Azul"),
+    (LIZZE, MODELADOR_A),
+    (CAMERA, MULTIMIDIA),
+    ("Fone de Ouvido Bluetooth TWS i12 Branco", "Caixa de Som Bluetooth Portátil Prova d'Água"),
+    ("Kit 3 Potes Herméticos Vidro 1,5L", "Kit 5 Potes Herméticos Vidro 1,5L"),
+]
+
+
+def test_tabela_tem_tamanho_minimo():
+    assert len(DEVEM_SER_DUPLICADOS) >= 10 and len(NAO_SAO_DUPLICADOS) >= 10
+
+
+def test_calibracao_duplicados():
+    errados = [(a, b) for a, b in DEVEM_SER_DUPLICADOS if not find_near_duplicate(a, [b], 0.5)]
+    assert errados == []
+
+
+def test_calibracao_nao_duplicados():
+    errados = [(a, b) for a, b in NAO_SAO_DUPLICADOS if find_near_duplicate(a, [b], 0.5)]
+    assert errados == []
+
+
+def test_numero_e_unidade_normalizados():
+    from services.dedup import model_tokens
+
+    assert model_tokens(title_tokens("Cabo 128 GB")) == model_tokens(title_tokens("Cabo 128gb"))
+    assert model_tokens(title_tokens("Ração 10,1 kg")) == model_tokens(title_tokens("Ração 10.1kg")) == {"10.1kg"}
+    assert "1.5l" in title_tokens("Pote 1,5 L")
