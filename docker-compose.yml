@@ -12,14 +12,6 @@
 x-app: &app
   build: .
   image: agente-afiliados:latest
-  env_file: .env
-  environment:
-    DATABASE_URL: sqlite+aiosqlite:////app/data/marketing_agent.db
-    HEARTBEAT_PATH: /app/data/agent_heartbeat
-    WA_DIR: /app/data/wa
-  volumes:
-    - data:/app/data
-    - wa_exchange:/app/data/wa
   restart: unless-stopped
   logging:
     driver: json-file
@@ -30,6 +22,15 @@ x-app: &app
 services:
   agent:
     <<: *app
+    # O agente precisa das chaves (Shopee, OpenRouter, Telegram): lê o .env inteiro.
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:////app/data/marketing_agent.db
+      HEARTBEAT_PATH: /app/data/agent_heartbeat
+      WA_DIR: /app/data/wa
+    volumes:
+      - data:/app/data
+      - wa_exchange:/app/data/wa
     command: ["python", "main.py"]
     healthcheck:
       # O scheduler grava o heartbeat a cada SCHEDULER_INTERVAL_SECONDS (600s);
@@ -47,6 +48,17 @@ services:
   dashboard:
     <<: *app
     command: ["uvicorn", "dashboard.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    # Sem env_file: só as variáveis que o dashboard usa (grep em dashboard/,
+    # core/health.py e config/settings.py). Nenhuma chave de API nem token.
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:////app/data/marketing_agent.db
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?defina DASHBOARD_PASSWORD no .env}
+      TELEGRAM_CHANNELS: ${TELEGRAM_CHANNELS:-{}}
+      HEARTBEAT_PATH: /app/data/agent_heartbeat
+      SHOPEE_ERROR_ALERT_THRESHOLD: ${SHOPEE_ERROR_ALERT_THRESHOLD:-3}
+    volumes:
+      - data:/app/data
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
