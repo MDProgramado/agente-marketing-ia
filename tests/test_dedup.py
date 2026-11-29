@@ -70,3 +70,18 @@ def test_ciclo_pula_quase_duplicado_de_post_recente_do_nicho(fresh_db):
         asyncio.run(seed(niche))
     assert asyncio.run(agent.run()) == 0
     assert len(asyncio.run(_all(ScheduledPost))) == 2
+
+
+def test_variantes_e_modelos_diferentes_nao_sao_duplicados():
+    """Revisão: Jaccard dá 0,67 nestes pares, mas são produtos diferentes (modelo/variante)."""
+    for a, b in (
+        ("Samsung Galaxy S24 128GB Preto", "Samsung Galaxy S24 256GB Preto"),
+        ("Smartwatch D20 Bluetooth Esportivo", "Smartwatch Y68 Bluetooth Esportivo"),
+    ):
+        assert find_near_duplicate(a, [b], 0.5) is None
+
+
+def test_mesmo_modelo_de_lojas_diferentes_continua_duplicado():
+    assert find_near_duplicate("Smartwatch D20 Bluetooth Preto", ["Smartwatch D20 Bluetooth Esportivo"], 0.5)
+    assert find_near_duplicate(MODELADOR_B, [MODELADOR_A], 0.5)
+    assert find_near_duplicate(GARRAFA_B, [GARRAFA_A], 0.5)
