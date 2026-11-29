@@ -24,10 +24,26 @@ _STOP = frozenset({
 })
 
 
+_DECIMAL = re.compile(r"(\d)[,.](\d)")
+# Número + unidade separados por espaço viram um token só ("128 gb" → "128gb").
+_UNIT = re.compile(
+    r"(\d)\s+(gb|tb|mb|kg|g|mg|ml|l|lt|litros?|cm|mm|m|w|v|mah|hz|pol|polegadas|un|pcs|pecas)\b"
+)
+_TOKEN = re.compile(r"[a-z0-9]+(?:\.[0-9]+[a-z]*)?")
+
+
 def title_tokens(title: str) -> frozenset[str]:
+    """Palavras do título sem acento, minúsculas, sem palavras vazias.
+
+    Medidas são normalizadas: "10,1 kg" e "10.1kg" viram "10.1kg"; "128 GB" e
+    "128gb" viram "128gb"; "litro(s)" vira "l".
+    """
     text = unicodedata.normalize("NFKD", (title or "").lower())
     text = "".join(c for c in text if not unicodedata.combining(c))
-    return frozenset(w for w in re.findall(r"[a-z0-9]+", text) if w not in _STOP)
+    text = _DECIMAL.sub(r"\1.\2", text)
+    text = _UNIT.sub(lambda m: m.group(1) + ("l" if m.group(2).startswith(("lt", "litro")) else m.group(2)), text)
+    text = re.sub(r"(\d)(?:lt|litros?)\b", r"\1l", text)
+    return frozenset(w for w in _TOKEN.findall(text) if w not in _STOP)
 
 
 def similarity(a: frozenset[str], b: frozenset[str]) -> float:
