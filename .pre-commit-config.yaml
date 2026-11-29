@@ -1,0 +1,16 @@
+# Ganchos locais antes de cada commit. Instalação:
+#   pip install pre-commit && pre-commit install
+# O gitleaks varre só o que está sendo commitado (--staged) e bloqueia o
+# commit se encontrar chave, token ou senha.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: ruff check
+        language: system
+        types: [python]
