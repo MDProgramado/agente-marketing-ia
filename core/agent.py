@@ -36,9 +36,11 @@ from models.db import ScheduledPost, SentProduct
 from models.migrations import run_migrations
 from models.offer import Offer
 from services.caption import CaptionService, ExpiredCouponError, build_offer_caption
-from services.coupons import find_coupon, with_coupon
+from services.coupons import add_coupon, find_coupon, with_coupon
 from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
+from services.marketplaces.manual import SOURCE as SOURCE_ML
+from services.marketplaces.manual import ManualEntry, ManualEntryError, ManualMarketplaceAdapter, parse_ml_command
 from services.marketplaces.shopee import ShopeeAdapter
 from services.price_history import evaluate, get_observations, local_day, record_observations
 from services.scoring import (
@@ -107,6 +109,10 @@ class MarketingAgent:
             self.whatsapp_auto = WhatsAppUnofficialSink(self.telegram)
         self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, whatsapp_auto=self.whatsapp_auto)
         self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
+        # Mercado Livre sem API: ofertas entram pelo /ml do admin.
+        self.extra_adapters = {SOURCE_ML: ManualMarketplaceAdapter()}
+        if self.admin_bot:
+            self.admin_bot.register("ml", self._cmd_ml)
         if self.admin_bot and self.whatsapp_auto:
             self.admin_bot.register("wa_off", self.whatsapp_auto.cmd_off)
             self.admin_bot.register("wa_on", self.whatsapp_auto.cmd_on)
@@ -216,7 +222,8 @@ class MarketingAgent:
         if not offer.link_product:
             return ""
         try:
-            return await self.marketplace.make_affiliate_link(offer, sub_ids) or ""
+            adapter = self.adapters.get(offer.source, self.marketplace)
+            return await adapter.make_affiliate_link(offer, sub_ids) or ""
         except MarketplaceError as exc:
             logger.error(f"{offer.source} recusou o link de {offer.title}: {exc}")
             return ""
@@ -287,41 +294,48 @@ class MarketingAgent:
             await session.commit()
 
     # --- Processamento de uma única oferta ---
+    def _skip(self, reason: str, offer: Offer) -> bool:
+        """Registra o motivo de não agendar (lido pelo bot do admin no /ml) e retorna False."""
+        self.last_skip_reason = reason
+        logger.info(f"[SKIP] {reason}: {offer.title}")
+        return False
+
     async def _process_offer(
-        self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None
+        self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None,
+        curated: bool = False,
     ) -> bool:
-        """Processa uma oferta. Retorna True se ela foi (ou seria) agendada."""
+        """Processa uma oferta. Retorna True se ela foi (ou seria) agendada.
+
+        ``curated=True`` (oferta escolhida pelo admin, ex.: /ml) dispensa só o
+        score, que depende de vendas/nota/comissão que a entrada manual não tem.
+        Histórico de preço, cooldown, canal, cupom e aprovação valem igual.
+        """
         now = now or datetime.now(UTC)
+        self.last_skip_reason, self.last_post_id = None, None
         if offer.deal_kind == "flash":
             remaining = offer.deal_ends_at - now
             if remaining < timedelta(minutes=settings.flash_min_remaining_minutes):
-                logger.info(f"⚡ [SKIP] Relâmpago acaba em {remaining}: {offer.title}")
-                return False
+                return self._skip(f"⚡ relâmpago acaba em {remaining}", offer)
 
         # Referência de preço ANTES do dedup: a queda real libera republicação no cooldown.
         offer = await self._apply_price_reference(offer, now)
         blocked = await self._check_memory(offer, now)
         if blocked:
-            logger.info(f"🚫 [SKIP] {blocked}: {offer.title} ({offer.item_id})")
-            return False
+            return self._skip(f"🚫 {blocked} ({offer.item_id})", offer)
 
         score = score_offer(offer)
-        if score < settings.min_score:
-            logger.info(f"📉 [SKIP] Score {score} < {settings.min_score}: {offer.title}")
-            return False
+        if not curated and score < settings.min_score:
+            return self._skip(f"📉 score {score} < {settings.min_score}", offer)
 
         if not offer.image:
-            logger.info(f"🖼️ [SKIP] Sem imagem: {offer.title}")
-            return False
+            return self._skip("🖼️ sem imagem", offer)
 
         if not offer.link_product:
-            logger.info(f"[SKIP] Sem link do produto para gerar link de afiliado: {offer.title}")
-            return False
+            return self._skip("sem link do produto para gerar link de afiliado", offer)
 
         channel_id = self._channel_for(niche)
         if not channel_id:
-            logger.info(f"[SKIP] Nicho '{niche}' sem canal configurado")
-            return False
+            return self._skip(f"nicho '{niche}' sem canal configurado", offer)
 
         offer = with_coupon(offer, await find_coupon(offer, niche))
         promo = offer.price_ref_type == "own_history"
@@ -347,21 +361,20 @@ class MarketingAgent:
         link = await self._resolve_affiliate_link(offer, sub_ids)
         if not link:
             await self._finish_post(post_id, offer, niche, score, status="link_refused", sub_ids=sub_ids, now=now)
-            logger.warning(f"Produto '{offer.title}' sem link de afiliado: não será postado")
-            return False
+            return self._skip("o marketplace recusou o link de afiliado", offer)
 
         copy = await self.caption.generate(offer, tone="entusiasmado")
         try:
             caption = build_offer_caption(offer, copy, link)
         except ExpiredCouponError as exc:
             await self._finish_post(post_id, offer, niche, score, status="expired", sub_ids=sub_ids, now=now)
-            logger.warning(f"Post {post_id} não agendado: {exc}")
-            return False
+            return self._skip(f"post {post_id} não agendado: {exc}", offer)
         status = "awaiting_approval" if settings.require_approval else "pending"
         await self._finish_post(
             post_id, offer, niche, score, status=status, sub_ids=sub_ids, caption=caption,
             affiliate_link=link, now=now,
         )
+        self.last_post_id = post_id
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
         await self._queue_whatsapp(offer, niche, copy)
         return True
@@ -455,6 +468,31 @@ class MarketingAgent:
         verb = "simulado(s)" if dry_run else "agendado(s)"
         logger.info(f"✅ Ciclo concluído: {scheduled} produto(s) {verb}.")
         return scheduled
+
+    # --- Mercado Livre manual (/ml) ---
+    async def add_manual_offer(self, entry: ManualEntry, now: datetime | None = None) -> str:
+        """Oferta manual pelo MESMO fluxo: histórico de preço, cooldown, fila e aprovação."""
+        now = now or datetime.now(UTC)
+        offer = entry.offer
+        await record_observations([offer], niche=entry.niche, now=now)
+        if entry.coupon_code:
+            # Veio do admin autenticado: entra ativo, preso a este item, com validade.
+            await add_coupon(
+                entry.coupon_code, entry.coupon_valid_until, source=offer.source,
+                item_id=offer.item_id, niche=entry.niche, now=now, status="active",
+            )
+        if await self._process_offer(offer, entry.niche, now=now, curated=True):
+            status = "aguardando aprovação" if settings.require_approval else "na fila de publicação"
+            return f"✅ Oferta do Mercado Livre agendada: post #{self.last_post_id} ({status}), nicho {entry.niche}."
+        return f"Não agendei: {getattr(self, 'last_skip_reason', None) or 'filtro do agente'}."
+
+    async def _cmd_ml(self, arg: str) -> str:
+        photo = getattr(self.admin_bot, "current_photo", None) if getattr(self, "admin_bot", None) else None
+        try:
+            entry = parse_ml_command(arg, photo_file_id=photo)
+        except ManualEntryError as exc:
+            return f"❌ {exc}"
+        return await self.add_manual_offer(entry)
 
     # --- Pista relâmpago ---
     @staticmethod

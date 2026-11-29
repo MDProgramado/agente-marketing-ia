@@ -9,6 +9,7 @@ Comandos:
   /cupons        lista cupons pendentes de revisão (vindos do Hermes/MCP)
   /cupom_ok <id> aprova o cupom (passa a valer nos posts)
   /cupom_no <id> rejeita o cupom
+  /ml ...        oferta manual do Mercado Livre (registrado pelo agente; ver docs/MERCADOLIVRE.md)
   /ajuda         mostra os comandos
 Comandos extras podem ser registrados com ``AdminBot.register`` (ex.: o kill
 switch do envio automático do WhatsApp).
@@ -111,6 +112,7 @@ class AdminBot:
             "cupom_no": _review(False),
         }
         self.handlers["ajuda"] = self._cmd_ajuda
+        self.current_photo: str | None = None
 
     def register(self, name: str, handler: Handler) -> None:
         self.handlers[name] = handler
@@ -122,7 +124,11 @@ class AdminBot:
         """Processa um update. Retorna a resposta enviada (ou None se ignorado)."""
         message = update.get("message") or {}
         chat_id = str((message.get("chat") or {}).get("id", ""))
-        text = (message.get("text") or "").strip()
+        # Foto com legenda: o comando vem em "caption" e a foto em "photo"
+        # (vários tamanhos; o último é o maior).
+        text = (message.get("text") or message.get("caption") or "").strip()
+        photos = message.get("photo") or []
+        self.current_photo = photos[-1].get("file_id") if photos else None
         if not text:
             return None
         if chat_id != self.admin_chat_id:
