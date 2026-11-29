@@ -109,6 +109,13 @@ services:
     command: ["gateway", "run"]
     # Segredos do Hermes (chave do LLM, token do BOT PRÓPRIO dele, allowlist)
     # ficam em ${HERMES_HOME_DIR}/.env, não no .env do agente.
+    # A imagem oficial inicia como root só para o init (s6) e roda os serviços
+    # como o usuário "hermes" (s6-setuidgid); "--user" não é suportado. O UID
+    # 1000 é o mesmo do usuário "app" do agente, dono do volume do banco: sem
+    # isso o Hermes (UID padrão 10000) não conseguiria gravar no banco.
+    environment:
+      HERMES_UID: "1000"
+      HERMES_GID: "1000"
     volumes:
       - ${HERMES_HOME_DIR:-./hermes-data}:/opt/data
       - data:/app/data
