@@ -395,19 +395,19 @@ class MarketingAgent:
         return post_id
 
     @staticmethod
-    async def _recent_titles(niche: str, now: datetime | None = None) -> list[str]:
-        """Títulos agendados/publicados no nicho nos últimos NEAR_DUPLICATE_DAYS dias."""
+    async def _recent_titles(niche: str, now: datetime | None = None) -> list[tuple[str, str, str]]:
+        """(fonte, item, título) agendados/publicados no nicho nos últimos NEAR_DUPLICATE_DAYS dias."""
         since = (now or datetime.now(UTC)) - timedelta(days=settings.near_duplicate_days)
         async with AsyncSession(engine) as session:
             rows = (await session.execute(
-                select(ScheduledPost.product_name).where(
+                select(ScheduledPost.source, ScheduledPost.item_id, ScheduledPost.product_name).where(
                     ScheduledPost.niche == niche,
                     ScheduledPost.destination == "telegram",
                     ScheduledPost.status.in_(("pending", "awaiting_approval", "sending", "published")),
                     ScheduledPost.created_at >= since,
                 )
-            )).scalars().all()
-        return list(rows)
+            )).all()
+        return [(src, item or "", title) for src, item, title in rows]
 
     # --- Ciclo principal ---
     async def run(self, dry_run: bool = False, now: datetime | None = None) -> int:
@@ -434,18 +434,21 @@ class MarketingAgent:
         # títulos parecidos), no ciclo e entre os posts recentes do nicho.
         offers.sort(key=score_offer, reverse=True)
         scheduled = 0
-        seen_titles: list[str] = await self._recent_titles(niche, now)
+        seen: list[tuple[str, str, str]] = await self._recent_titles(niche, now)
         for offer in offers:
             if scheduled >= settings.max_posts_per_cycle:
                 break
-            dup = find_near_duplicate(offer.title, seen_titles, settings.near_duplicate_threshold)
+            # Só compara com OUTROS itens: o próprio item é decidido pelo cooldown
+            # (que permite republicar com queda real).
+            others = [title for src, item, title in seen if (src, item) != (offer.source, offer.item_id)]
+            dup = find_near_duplicate(offer.title, others, settings.near_duplicate_threshold)
             if dup:
                 logger.info(f"[SKIP] Quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
                 continue
             try:
                 if await self._process_offer(offer, niche, dry_run=dry_run, now=now):
                     scheduled += 1
-                    seen_titles.append(offer.title)
+                    seen.append((offer.source, offer.item_id, offer.title))
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro ao processar {offer.title}: {exc}")
 
