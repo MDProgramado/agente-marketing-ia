@@ -35,3 +35,14 @@ Thumbs.db
 
 # Dados do Hermes (config, .env com segredos, sessões)
 hermes-data/
+
+# Testes, cobertura e lint
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+
+# Node
+node_modules/
