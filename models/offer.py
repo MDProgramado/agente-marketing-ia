@@ -11,6 +11,7 @@ Cada adapter (``services/marketplaces``) converte o formato da sua API para
 * ``lowest``       menor preço recente informado pelo marketplace;
 * ``list``         preço de lista/tabela (do fabricante, costuma ser inflado);
 * ``seller_discount`` desconto declarado pelo próprio vendedor;
+* ``informado_pelo_admin`` preço riscado digitado no /ml (só registro);
 * ``none``         sem referência.
 
 Só ``own_history`` vira "de" na legenda (ver ``SHOWS_FROM_TO``): ele só é
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 SOURCES = ("shopee", "mercadolivre", "amazon")
-PRICE_REF_TYPES = ("own_history", "was", "lowest", "list", "seller_discount", "none")
+PRICE_REF_TYPES = ("own_history", "was", "lowest", "list", "seller_discount", "informado_pelo_admin", "none")
 SHOWS_FROM_TO = frozenset({"own_history"})
 DEAL_KINDS = ("regular", "flash")
 

@@ -1,0 +1,198 @@
+"""Mercado Livre por entrada manual (/ml no bot do admin). Sem rede."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from config.settings import engine
+from core.admin_bot import AdminBot
+from models.db import Coupon, PriceHistory, ScheduledPost
+from services.marketplaces.manual import (
+    ManualEntryError,
+    ManualMarketplaceAdapter,
+    item_id_from_link,
+    parse_ml_command,
+    parse_price,
+    validate_link,
+)
+from tests.test_whatsapp_queue import ADMIN, FakeTelegram
+
+NOW = datetime(2026, 11, 28, 15, 0, tzinfo=UTC)  # 12:00 em São Paulo
+LINK = "https://produto.mercadolivre.com.br/MLB-1234567890-fone-bluetooth-_JM"
+SHORT = "https://meli.la/1AbCdEf"
+PHOTO = "AgACAgEAAxkBAAIB-file-id"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# --- parse ---
+
+def test_parse_completo_com_cupom_e_foto():
+    e = parse_ml_command(f"tecnologia | Fone Bluetooth X | R$ 89,90 | {LINK} | FONE10 até 30/11 23:59",
+                         photo_file_id=PHOTO, now=NOW)
+    assert e.niche == "tecnologia"
+    o = e.offer
+    assert (o.source, o.item_id, o.title, o.price_now, o.image) == (
+        "mercadolivre", "MLB1234567890", "Fone Bluetooth X", 89.9, PHOTO,
+    )
+    assert e.coupon_code == "FONE10"
+    assert e.coupon_valid_until == datetime(2026, 12, 1, 2, 59, tzinfo=UTC)  # 23:59 em SP
+
+
+def test_parse_tolerante_espacos_maiusculas_e_imagem_por_url():
+    e = parse_ml_command(f"  PET|Cama pet|59.9|{SHORT}|https://http2.mlstatic.com/foto.jpg  ", now=NOW)
+    assert (e.niche, e.offer.price_now, e.offer.image) == ("pet", 59.9, "https://http2.mlstatic.com/foto.jpg")
+    assert e.offer.item_id.startswith("link-")
+    assert e.coupon_code is None
+
+
+@pytest.mark.parametrize(("text", "valor"), [
+    ("R$ 1.234,56", 1234.56), ("89,90", 89.9), ("89.90", 89.9), ("1.299", 1299.0), ("15", 15.0),
+])
+def test_parse_price(text, valor):
+    assert parse_price(text) == valor
+
+
+@pytest.mark.parametrize(("arg", "msg"), [
+    ("tecnologia | Fone | 89,90", "formato"),
+    ("jardim | Fone | 89,90 | " + LINK, "nicho desconhecido"),
+    ("moda | Fone | 89,90 | " + LINK, "não tem canal"),
+    ("tecnologia | Fone | grátis | " + LINK, "preço inválido"),
+    ("tecnologia | Fone | 0 | " + LINK, "maior que zero"),
+    ("tecnologia | Fone | 89,90 | https://amazon.com.br/x", "link não permitido"),
+    ("tecnologia | Fone | 89,90 | http://produto.mercadolivre.com.br/MLB-1", "link não permitido"),
+    ("tecnologia | Fone | 89,90 | https://mercadolivre.com.br.golpe.com/x", "link não permitido"),
+    ("tecnologia | Fone | 89,90 | " + LINK + "?utm_source=x", "rastreio"),
+    ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10", "sem validade"),
+    ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10 até 01/11 10:00", "já passou"),
+    ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10 até amanhã", "validade do cupom inválida"),
+    ("tecnologia | Fone | 89,90 | " + LINK, "falta a imagem"),
+    ("tecnologia | Fone | 89,90 | " + LINK + " | http://img.com/x.jpg", "https"),
+])
+def test_parse_invalido_com_mensagem_clara(arg, msg):
+    with pytest.raises(ManualEntryError, match=msg):
+        parse_ml_command(arg, now=NOW)
+
+
+def test_preco_riscado_informado_nunca_vira_de():
+    from services.caption import build_offer_caption
+
+    e = parse_ml_command(f"tecnologia | Fone | 89,90 | {LINK} | de 129,90", photo_file_id=PHOTO, now=NOW)
+    assert (e.offer.price_ref, e.offer.price_ref_type) == (129.9, "informado_pelo_admin")
+    cap = build_offer_caption(e.offer, "", LINK)
+    assert "129,90" not in cap and "<s>" not in cap
+    assert "💰 R$ 89,90" in cap
+
+
+def test_validacao_de_link_e_id():
+    assert validate_link(SHORT) == SHORT
+    assert validate_link("https://www.mercadolivre.com.br/p/MLB123456789") == "https://www.mercadolivre.com.br/p/MLB123456789"
+    assert item_id_from_link("https://www.mercadolivre.com.br/p/MLB123456789") == "MLB123456789"
+    assert item_id_from_link(SHORT) == item_id_from_link(SHORT + "/")  # estável
+
+
+def test_adapter_devolve_o_proprio_link_e_nao_busca():
+    adapter = ManualMarketplaceAdapter()
+    offer = parse_ml_command(f"tecnologia | Fone | 89,90 | {LINK}", photo_file_id=PHOTO, now=NOW).offer
+    assert run(adapter.make_affiliate_link(offer, ["tg", "x", "p1"])) == LINK
+    assert run(adapter.search_offers("fone")) == []
+    with pytest.raises(NotImplementedError):
+        run(adapter.get_offers_by_ids(["MLB1"]))  # watchlist pula o ML
+
+
+# --- fluxo ---
+
+def _agent():
+    from core.agent import MarketingAgent
+    from services.marketplaces.shopee import ShopeeAdapter
+    from tests.test_agent_dry_run import FakeCaption
+
+    agent = MarketingAgent.__new__(MarketingAgent)
+    agent.marketplace = ShopeeAdapter.__new__(ShopeeAdapter)
+    agent.extra_adapters = {"mercadolivre": ManualMarketplaceAdapter()}
+    agent.caption = FakeCaption()
+    agent.admin_bot = AdminBot(FakeTelegram(), ADMIN)
+    agent.admin_bot.register("ml", agent._cmd_ml)
+    return agent
+
+
+async def _all(model):
+    async with AsyncSession(engine) as s:
+        return (await s.execute(select(model))).scalars().all()
+
+
+def test_oferta_manual_atravessa_o_fluxo(fresh_db):
+    agent = _agent()
+    valid = (datetime.now(UTC) + timedelta(days=2)).astimezone().strftime("%d/%m/%Y 23:59")
+    entry = parse_ml_command(f"tecnologia | Fone Bluetooth X | 89,90 | {LINK} | ML10 até {valid}",
+                             photo_file_id=PHOTO)
+    reply = run(agent.add_manual_offer(entry))
+    assert reply.startswith("✅") and "na fila" in reply
+    (post,) = run(_all(ScheduledPost))
+    assert (post.source, post.item_id, post.status) == ("mercadolivre", "MLB1234567890", "pending")
+    assert post.image_url == PHOTO
+    assert post.affiliate_link == LINK and LINK in post.caption
+    assert "<code>ML10</code>" in post.caption
+    (coupon,) = run(_all(Coupon))
+    assert (coupon.source, coupon.status, coupon.item_id) == ("mercadolivre", "active", "MLB1234567890")
+    obs = run(_all(PriceHistory))
+    assert [(o.source, o.product_id, o.price) for o in obs] == [("mercadolivre", "MLB1234567890", 89.9)]
+
+
+def test_oferta_manual_respeita_cooldown(fresh_db):
+    agent = _agent()
+    entry = parse_ml_command(f"tecnologia | Fone | 89,90 | {LINK}", photo_file_id=PHOTO, now=NOW)
+    assert run(agent.add_manual_offer(entry, now=NOW)).startswith("✅")
+
+    async def publish():
+        async with AsyncSession(engine) as s:
+            for p in (await s.execute(select(ScheduledPost))).scalars():
+                p.status, p.posted_at = "published", NOW
+            await s.commit()
+
+    run(publish())
+    again = parse_ml_command(f"tecnologia | Fone | 85,00 | {LINK}", photo_file_id=PHOTO, now=NOW)
+    reply = run(agent.add_manual_offer(again, now=NOW + timedelta(days=2)))
+    assert reply.startswith("Não agendei") and "cooldown" in reply
+    assert len(run(_all(ScheduledPost))) == 1
+
+
+def test_oferta_manual_com_aprovacao(fresh_db, monkeypatch):
+    import core.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod.settings, "require_approval", True)
+    entry = parse_ml_command(f"pet | Cama | 59,90 | {SHORT}", photo_file_id=PHOTO, now=NOW)
+    assert "aguardando aprovação" in run(_agent().add_manual_offer(entry, now=NOW))
+    assert [p.status for p in run(_all(ScheduledPost))] == ["awaiting_approval"]
+
+
+def test_comando_ml_pelo_bot_com_foto(fresh_db):
+    agent = _agent()
+    update = {"update_id": 1, "message": {
+        "chat": {"id": int(ADMIN)},
+        "caption": f"/ml tecnologia | Fone | 89,90 | {LINK}",
+        "photo": [{"file_id": "pequena"}, {"file_id": "grande"}],
+    }}
+    reply = run(agent.admin_bot.handle_update(update))
+    assert reply.startswith("✅")
+    assert run(_all(ScheduledPost))[0].image_url == "grande"
+
+
+def test_comando_ml_invalido_responde_erro_e_nao_grava(fresh_db):
+    agent = _agent()
+    update = {"update_id": 1, "message": {"chat": {"id": int(ADMIN)}, "text": "/ml tecnologia | Fone"}}
+    assert run(agent.admin_bot.handle_update(update)).startswith("❌ formato")
+    assert run(_all(ScheduledPost)) == [] and run(_all(PriceHistory)) == []
+
+
+def test_comando_ml_so_do_admin(fresh_db):
+    agent = _agent()
+    update = {"update_id": 1, "message": {"chat": {"id": 999}, "text": f"/ml tecnologia | Fone | 9 | {LINK}"}}
+    assert run(agent.admin_bot.handle_update(update)) is None
+    assert run(_all(ScheduledPost)) == []
