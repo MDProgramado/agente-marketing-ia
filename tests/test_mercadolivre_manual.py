@@ -196,3 +196,90 @@ def test_comando_ml_so_do_admin(fresh_db):
     update = {"update_id": 1, "message": {"chat": {"id": 999}, "text": f"/ml tecnologia | Fone | 9 | {LINK}"}}
     assert run(agent.admin_bot.handle_update(update)) is None
     assert run(_all(ScheduledPost)) == []
+
+
+# --- Tarefa 3: id estável (MLB informado) para links meli.la ---
+
+SHORT_B = "https://meli.la/9ZzYyXx"
+ANUNCIO = "https://produto.mercadolivre.com.br/MLB-987654321-fone-bluetooth-x-_JM"
+
+
+@pytest.mark.parametrize("campo", ["mlb MLB123456789", "mlb MLB-123456789", "MLB mlb123456789", "mlb  mlb-123456789"])
+def test_campo_mlb_define_o_id(campo):
+    e = parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT} | {campo}", photo_file_id=PHOTO, now=NOW)
+    assert e.offer.item_id == "MLB123456789"
+    assert e.offer.link_product == SHORT  # o link de afiliado continua sendo o do post
+    assert e.id_from_hash is False
+
+
+def test_url_do_anuncio_define_o_id_sem_virar_imagem():
+    e = parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT} | {ANUNCIO}", photo_file_id=PHOTO, now=NOW)
+    assert (e.offer.item_id, e.offer.image, e.offer.link_product) == ("MLB987654321", PHOTO, SHORT)
+
+
+@pytest.mark.parametrize("img", [
+    "https://http2.mlstatic.com/D_NQ_NP_foto.webp",
+    "https://cdn.exemplo.com.br/produtos/foto.JPG",
+    "https://cdn.exemplo.com.br/produtos/foto.png?v=2",
+])
+def test_url_de_imagem_continua_imagem(img):
+    e = parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT} | {img}", now=NOW)
+    assert e.offer.image == img
+    assert e.id_from_hash is True
+
+
+@pytest.mark.parametrize("url", ["https://www.mercadolivre.com.br/ofertas", "https://exemplo.com/pagina"])
+def test_url_https_ambigua_da_erro_claro(url):
+    with pytest.raises(ManualEntryError, match="não parece imagem nem anúncio"):
+        parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT} | {url}", photo_file_id=PHOTO, now=NOW)
+
+
+def test_mlb_invalido_da_erro():
+    with pytest.raises(ManualEntryError, match="MLB"):
+        parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT} | mlb 12345", photo_file_id=PHOTO, now=NOW)
+
+
+def test_link_meli_la_sem_mlb_usa_hash():
+    e = parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT}", photo_file_id=PHOTO, now=NOW)
+    assert e.offer.item_id.startswith("link-") and e.id_from_hash is True
+
+
+def test_dois_links_meli_la_com_mesmo_mlb_compartilham_historico_e_cooldown(fresh_db):
+    agent = _agent()
+    a = parse_ml_command(f"tecnologia | Fone X | 89,90 | {SHORT} | mlb MLB555666777", photo_file_id=PHOTO, now=NOW)
+    assert run(agent.add_manual_offer(a, now=NOW)).startswith("✅")
+
+    async def publish():
+        async with AsyncSession(engine) as s:
+            for p in (await s.execute(select(ScheduledPost))).scalars():
+                p.status, p.posted_at = "published", NOW
+            await s.commit()
+
+    run(publish())
+    b = parse_ml_command(f"tecnologia | Fone X | 87,00 | {SHORT_B} | mlb MLB-555666777", photo_file_id=PHOTO, now=NOW)
+    reply = run(agent.add_manual_offer(b, now=NOW + timedelta(days=1)))
+    assert "cooldown" in reply
+    obs = run(_all(PriceHistory))
+    assert {o.product_id for o in obs} == {"MLB555666777"} and len(obs) == 2
+
+
+def test_resposta_avisa_quando_falta_mlb(fresh_db):
+    e = parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT}", photo_file_id=PHOTO, now=NOW)
+    reply = run(_agent().add_manual_offer(e, now=NOW))
+    assert reply.startswith("✅")
+    assert "⚠️ Sem código MLB: o histórico de preço deste produto fica preso a este link." in reply
+    e2 = parse_ml_command(f"tecnologia | Fone | 89,90 | {SHORT} | mlb MLB123456789", photo_file_id=PHOTO, now=NOW)
+    assert "Sem código MLB" not in run(_agent().add_manual_offer(e2, now=NOW + timedelta(days=30)))
+
+
+def test_aviso_de_provavel_repeticao_sem_bloquear(fresh_db):
+    agent = _agent()
+    a = parse_ml_command(f"tecnologia | Fone Bluetooth X Preto | 89,90 | {SHORT}", photo_file_id=PHOTO, now=NOW)
+    run(agent.add_manual_offer(a, now=NOW))
+    first_id = run(_all(ScheduledPost))[0].id
+    b = parse_ml_command(f"tecnologia | Fone Bluetooth X Preto Original | 85,00 | {SHORT_B}",
+                         photo_file_id=PHOTO, now=NOW)
+    reply = run(agent.add_manual_offer(b, now=NOW + timedelta(hours=2)))
+    assert reply.startswith("✅")  # não bloqueia
+    assert f"parece o mesmo produto do post #{first_id}" in reply
+    assert len(run(_all(ScheduledPost))) == 2

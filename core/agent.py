@@ -481,10 +481,42 @@ class MarketingAgent:
                 entry.coupon_code, entry.coupon_valid_until, source=offer.source,
                 item_id=offer.item_id, niche=entry.niche, now=now, status="active",
             )
+        warnings: list[str] = []
+        if entry.id_from_hash:
+            warnings.append(
+                "⚠️ Sem código MLB: o histórico de preço deste produto fica preso a este link. "
+                "Informe 'mlb MLB...' ou a URL do anúncio para acumular histórico."
+            )
+            similar = await self._similar_manual_post(offer, entry.niche, now)
+            if similar is not None:
+                warnings.append(
+                    f"⚠️ Este título parece o mesmo produto do post #{similar}; "
+                    "use 'mlb MLB...' para unificar o histórico."
+                )
         if await self._process_offer(offer, entry.niche, now=now, curated=True):
             status = "aguardando aprovação" if settings.require_approval else "na fila de publicação"
-            return f"✅ Oferta do Mercado Livre agendada: post #{self.last_post_id} ({status}), nicho {entry.niche}."
-        return f"Não agendei: {getattr(self, 'last_skip_reason', None) or 'filtro do agente'}."
+            head = f"✅ Oferta do Mercado Livre agendada: post #{self.last_post_id} ({status}), nicho {entry.niche}."
+        else:
+            head = f"Não agendei: {getattr(self, 'last_skip_reason', None) or 'filtro do agente'}."
+        return "\n".join([head, *warnings])
+
+    @staticmethod
+    async def _similar_manual_post(offer: Offer, niche: str, now: datetime) -> int | None:
+        """Post recente do ML no nicho com título parecido e OUTRO id (provável mesmo produto)."""
+        since = now - timedelta(days=settings.near_duplicate_days)
+        async with AsyncSession(engine) as session:
+            rows = (await session.execute(
+                select(ScheduledPost.id, ScheduledPost.item_id, ScheduledPost.product_name).where(
+                    ScheduledPost.source == offer.source,
+                    ScheduledPost.niche == niche,
+                    ScheduledPost.destination == "telegram",
+                    ScheduledPost.created_at >= since,
+                    ScheduledPost.status.in_(("pending", "awaiting_approval", "sending", "published")),
+                )
+            )).all()
+        by_title = {title: post_id for post_id, item_id, title in rows if item_id != offer.item_id}
+        dup = find_near_duplicate(offer.title, list(by_title), settings.near_duplicate_threshold)
+        return by_title[dup[0]] if dup else None
 
     async def _cmd_ml(self, arg: str) -> str:
         photo = getattr(self.admin_bot, "current_photo", None) if getattr(self, "admin_bot", None) else None
