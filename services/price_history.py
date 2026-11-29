@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
-from statistics import quantiles
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -95,6 +94,22 @@ class PromoResult(NamedTuple):
     n: int  # observações na janela, antes de hoje
     is_lowest: bool  # preço atual <= mínimo da janela (só com base suficiente)
     drop_pct: float | None
+    # preço atual < percentil REAL_PROMO_MAX_PERCENTILE da janela (piso anti "preço habitual")
+    percentile_ok: bool = False
+    percentile_value: float | None = None
+
+
+def percentile(values: Iterable[float], pct: float) -> float:
+    """Percentil com interpolação linear (mesmo método do numpy padrão / Excel PERCENTIL.INC)."""
+    data = sorted(float(v) for v in values)
+    if not data:
+        raise ValueError("percentil de lista vazia")
+    if not 0 <= pct <= 100:
+        raise ValueError("pct deve estar entre 0 e 100")
+    pos = (len(data) - 1) * pct / 100.0
+    low = int(pos)
+    high = min(low + 1, len(data) - 1)
+    return data[low] + (data[high] - data[low]) * (pos - low)
 
 
 def _median(values: list[float]) -> float:
@@ -123,12 +138,13 @@ def evaluate(
       * a referência for a mediana dessas observações EXCLUINDO hoje e os
         últimos PRICE_REF_EXCLUDE_RECENT_DAYS dias (alta de preço logo antes da
         "promoção" não conta);
-      * a referência tiver pelo menos PRICE_REF_MIN_POINTS observações (fora dos
-        dias recentes), para não se apoiar em 1 ou 2 pontos;
+      * a referência tiver pelo menos PRICE_REF_MIN_BASIS_POINTS observações
+        (fora dos dias recentes), para não se apoiar em 1 ou 2 pontos;
       * a queda for >= REAL_PROMO_MIN_DROP_PCT;
-      * o preço atual estiver no QUARTIL INFERIOR da janela. Sem isso, um
-        produto que alterna R$ 80/120 (mediana 100) "cairia 15%" a R$ 85, que
-        é só o preço normal dele.
+      * o preço atual for MENOR (estrito) que o percentil
+        REAL_PROMO_MAX_PERCENTILE de TODAS as observações da janela (inclusive
+        as recentes). Sem isso, um produto que alterna R$ 80/120 (mediana 100)
+        "cairia 15%" a R$ 85, que é só o preço habitual dele.
     """
     min_points = settings.price_history_min_points if min_points is None else min_points
     min_days = settings.price_history_min_days if min_days is None else min_days
@@ -143,26 +159,27 @@ def evaluate(
     n = len(window)
     if n == 0:
         return PromoResult(False, None, 0, False, None)
+    prices = [p for _, p in window]
+    floor = percentile(prices, settings.real_promo_max_percentile)
+    percentile_ok = price_now < floor
 
     enough = n >= min_points and (today_d - min(d for d, _ in window)).days >= min_days
     is_lowest = enough and price_now <= min(p for _, p in window)
     ref_cutoff = today_d - timedelta(days=exclude)
     ref_basis = [p for d, p in window if d < ref_cutoff]
     if not ref_basis:
-        return PromoResult(False, None, n, is_lowest, None)
+        return PromoResult(False, None, n, is_lowest, None, percentile_ok, floor)
     ref = _median(ref_basis)
     if ref <= 0:
-        return PromoResult(False, None, n, is_lowest, None)
+        return PromoResult(False, None, n, is_lowest, None, percentile_ok, floor)
     drop = (ref - price_now) / ref * 100.0
-    prices = [p for _, p in window]
-    lower_quartile = quantiles(prices, n=4, method="inclusive")[0] if len(prices) >= 2 else prices[0]
     is_real = (
         enough
-        and len(ref_basis) >= settings.price_ref_min_points
+        and len(ref_basis) >= settings.price_ref_min_basis_points
         and drop >= min_drop
-        and price_now <= lower_quartile
+        and percentile_ok
     )
-    return PromoResult(is_real, ref, n, is_lowest, drop)
+    return PromoResult(is_real, ref, n, is_lowest, drop, percentile_ok, floor)
 
 
 def is_real_promotion(

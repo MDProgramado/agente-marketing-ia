@@ -12,6 +12,9 @@ Cenários:
   * Garrafa:  R$ 50, o vendedor "infla" para R$ 70 nos dias 7-9 e volta a R$ 50
               no dia 10 → NÃO é queda real (a alta recente fica fora da referência).
   * Airfryer: aparece no dia 3 a R$ 300 e cai só 5% no dia 10 → não é queda real.
+  * Mochila:  alterna R$ 120/80 (mediana 100) e no dia 10 está a R$ 85 → "queda
+              de 15%" sobre a mediana, mas R$ 85 é o preço habitual (não está
+              abaixo do p25 da janela) → NÃO é queda real.
 """
 from __future__ import annotations
 
@@ -51,8 +54,14 @@ PRICES: dict[str, dict[int, float]] = {
     "Fone": {d: 100.0 for d in range(1, 8)} | {8: 70.0, 9: 70.0, 10: 72.0},
     "Garrafa": {d: 50.0 for d in range(1, 7)} | {7: 70.0, 8: 70.0, 9: 70.0, 10: 50.0},
     "Airfryer": {d: 300.0 for d in range(3, 10)} | {10: 285.0},
+    "Mochila": {d: (120.0 if d % 2 else 80.0) for d in range(1, 10)} | {10: 85.0},
 }
-TITLES = {"Fone": "Fone bluetooth sem fio", "Garrafa": "Garrafa térmica inox", "Airfryer": "Air fryer 4 litros"}
+TITLES = {
+    "Fone": "Fone bluetooth sem fio",
+    "Garrafa": "Garrafa térmica inox",
+    "Airfryer": "Air fryer 4 litros",
+    "Mochila": "Mochila escolar notebook",
+}
 
 
 class SimAdapter(MarketplaceAdapter):
@@ -112,7 +121,7 @@ async def main() -> None:
     agent.caption = SimCaption()
 
     last_id = 0
-    print("Simulação: 10 dias, 3 produtos (canal de teste, nada é enviado)\n")
+    print("Simulação: 10 dias, 4 produtos (canal de teste, nada é enviado)\n")
     for day in range(1, DAYS + 1):
         now = START + timedelta(days=day - 1)
         adapter.day = day
@@ -136,15 +145,22 @@ async def main() -> None:
             res, n = evals[name]
             price = format_brl(offers[name].price_now)
             ref = f"ref {format_brl(res.ref)}" if res.ref else "sem ref"
-            base = f"{n} obs, {ref}"
+            drop = f", queda {res.drop_pct:.0f}%" if res.drop_pct is not None else ""
+            p25 = f", p25 {format_brl(res.percentile_value)}" if res.percentile_value is not None else ""
+            base = f"{n} obs, {ref}{drop}{p25}"
             if name in posts:
                 kind = "QUEDA REAL" if res.is_real else "normal"
                 print(f"   {name:<9} {price:>10} | POSTA ({kind}; {base}) | {_price_line(posts[name].caption)}")
             else:
                 evaluated = await agent._apply_price_reference(offers[name], now)
-                reason = await agent._check_memory(evaluated, now) or "filtro"
-                drop = f", queda {res.drop_pct:.0f}%" if res.drop_pct is not None else ""
-                print(f"   {name:<9} {price:>10} | não posta: {reason} ({base}{drop}; real={res.is_real})")
+                reason = (
+                    await agent._check_memory(evaluated, now)
+                    or getattr(agent, "last_skip_reason", None)
+                    or "filtro"
+                )
+                below_p25 = res.is_real or res.drop_pct is None or res.drop_pct < 10 or res.percentile_ok
+                why = "" if below_p25 else " — preço não está abaixo do p25"
+                print(f"   {name:<9} {price:>10} | não posta: {reason} ({base}; real={res.is_real}{why})")
         await _publish_all(now)
         print()
 

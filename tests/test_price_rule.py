@@ -127,3 +127,63 @@ def test_referencia_precisa_de_pontos_suficientes_fora_dos_ultimos_dias():
     assert evaluate(60.0, poucos, today=TODAY).is_real is False
     com_base = [(days_ago(d), 100.0) for d in (9, 8, 5, 3, 2)]  # 3 fora dos últimos 3 dias
     assert evaluate(60.0, com_base, today=TODAY).is_real is True
+
+
+# --- Tarefa 1: piso por percentil (REAL_PROMO_MAX_PERCENTILE) e base mínima ---
+
+from services.price_history import percentile  # noqa: E402
+
+
+def test_vai_e_volta_120_80_agora_85_nao_e_real_e_75_e():
+    vai_volta = [(days_ago(d), p) for d, p in zip((16, 14, 12, 10, 8, 6), (120, 80, 120, 80, 120, 80), strict=True)]
+    res = evaluate(85.0, vai_volta, today=TODAY)
+    assert (res.is_real, res.percentile_ok) == (False, False)
+    assert res.drop_pct == pytest.approx(15.0)
+    res = evaluate(75.0, vai_volta, today=TODAY)
+    assert (res.is_real, res.percentile_ok) == (True, True)
+
+
+def test_constante_100_por_8_dias_agora_88_e_real_e_95_nao():
+    constante = [(days_ago(d), 100.0) for d in range(4, 12)]
+    assert evaluate(88.0, constante, today=TODAY).is_real is True
+    res = evaluate(95.0, constante, today=TODAY)
+    assert res.is_real is False and res.percentile_ok is True  # barrado pela queda < 10%
+
+
+def test_preco_igual_ao_p25_nao_passa_comparacao_estrita():
+    constante = [(days_ago(d), 100.0) for d in range(4, 12)]
+    res = evaluate(100.0, constante, today=TODAY)
+    assert res.percentile_ok is False
+
+
+def test_historico_padrao_continua_real_com_o_piso():
+    res = evaluate(70.0, BASE, today=TODAY)
+    assert (res.is_real, res.percentile_ok) == (True, True)
+
+
+def test_base_com_2_pontos_antes_dos_ultimos_3_dias_nao_e_real():
+    poucos = [(days_ago(d), 100.0) for d in (9, 5, 3, 2, 1)]
+    res = evaluate(60.0, poucos, today=TODAY)
+    assert res.is_real is False
+    assert res.ref == pytest.approx(100.0)  # referência ainda calculada para o log
+
+
+@pytest.mark.parametrize(("values", "pct", "esperado"), [
+    ([50.0], 25, 50.0),                     # 1 ponto
+    ([80.0, 120.0], 25, 90.0),              # 2 pontos: interpolação linear
+    ([80.0, 120.0], 0, 80.0),
+    ([80.0, 120.0], 100, 120.0),
+    ([100.0, 100.0, 100.0], 25, 100.0),     # repetidos
+    ([120, 80, 120, 80, 120, 80], 25, 80.0),
+    ([99, 100, 100, 100, 101, 102], 25, 100.0),
+    ([10, 20, 30, 40, 50], 50, 30.0),
+])
+def test_percentil_interpolacao_linear(values, pct, esperado):
+    assert percentile(values, pct) == pytest.approx(esperado)
+
+
+def test_percentil_valida_entrada():
+    with pytest.raises(ValueError):
+        percentile([], 25)
+    with pytest.raises(ValueError):
+        percentile([1.0], 101)
