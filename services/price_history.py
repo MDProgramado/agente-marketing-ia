@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
+from statistics import quantiles
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -122,7 +123,12 @@ def evaluate(
       * a referência for a mediana dessas observações EXCLUINDO hoje e os
         últimos PRICE_REF_EXCLUDE_RECENT_DAYS dias (alta de preço logo antes da
         "promoção" não conta);
-      * a queda for >= REAL_PROMO_MIN_DROP_PCT.
+      * a referência tiver pelo menos PRICE_REF_MIN_POINTS observações (fora dos
+        dias recentes), para não se apoiar em 1 ou 2 pontos;
+      * a queda for >= REAL_PROMO_MIN_DROP_PCT;
+      * o preço atual estiver no QUARTIL INFERIOR da janela. Sem isso, um
+        produto que alterna R$ 80/120 (mediana 100) "cairia 15%" a R$ 85, que
+        é só o preço normal dele.
     """
     min_points = settings.price_history_min_points if min_points is None else min_points
     min_days = settings.price_history_min_days if min_days is None else min_days
@@ -148,7 +154,15 @@ def evaluate(
     if ref <= 0:
         return PromoResult(False, None, n, is_lowest, None)
     drop = (ref - price_now) / ref * 100.0
-    return PromoResult(enough and drop >= min_drop, ref, n, is_lowest, drop)
+    prices = [p for _, p in window]
+    lower_quartile = quantiles(prices, n=4, method="inclusive")[0] if len(prices) >= 2 else prices[0]
+    is_real = (
+        enough
+        and len(ref_basis) >= settings.price_ref_min_points
+        and drop >= min_drop
+        and price_now <= lower_quartile
+    )
+    return PromoResult(is_real, ref, n, is_lowest, drop)
 
 
 def is_real_promotion(
