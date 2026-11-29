@@ -4,7 +4,9 @@ Mesmas regras da legenda do Telegram (``services.caption``):
   * preço, desconto, cupom e link vêm do ``Offer`` (dados do marketplace e do
     banco), nunca do LLM. A copy do LLM passa por ``sanitize_copy`` (remove
     URLs, R$, %, cupom e "promoção" sem queda real);
-  * "de R$ X por R$ Y" só para own_history, was e lowest;
+  * preço antigo riscado (~R$ X~) → preço novo só com histórico próprio
+    (own_history), com a nota do preço médio; nunca o "preço original" do
+    marketplace;
   * oferta com cupom vencido não é formatada (``ExpiredCouponError``).
 
 Título e copy têm os marcadores do WhatsApp (* _ ~ `) e sinais < > removidos,
@@ -22,6 +24,8 @@ from services.caption import (
     ExpiredCouponError,
     _format_local,
     format_brl,
+    lowest_note,
+    reference_note,
     sanitize_copy,
 )
 
@@ -48,7 +52,10 @@ def format_offer_whatsapp(offer: Offer, copy: str, link: str, *, now: datetime |
         lines.append("🔻 *PROMOÇÃO*: preço abaixo da média recente")
     if offer.price_now is not None:
         if offer.shows_from_to:
-            lines.append(f"💰 de {format_brl(float(offer.price_ref))} por *{format_brl(float(offer.price_now))}*")
+            lines.append(
+                f"💰 ~{format_brl(float(offer.price_ref))}~ → *{format_brl(float(offer.price_now))}* "
+                f"_({reference_note()})_"
+            )
         else:
             lines.append(f"💰 *{format_brl(float(offer.price_now))}*")
     if offer.discount_pct and offer.price_ref_type != "list":
@@ -60,6 +67,8 @@ def format_offer_whatsapp(offer: Offer, copy: str, link: str, *, now: datetime |
             coupon += f" (compras a partir de {format_brl(float(offer.coupon_min_value))})"
         lines.append(coupon)
         lines.append(f"⏳ Cupom válido até {_format_local(offer.coupon_valid_until)}")
+    if offer.price_is_lowest:
+        lines.append(f"📉 {lowest_note()}")
     if offer.rating:
         lines.append(f"⭐ {offer.rating:.1f}/5")
     lines.append(f"👉 {link}")
