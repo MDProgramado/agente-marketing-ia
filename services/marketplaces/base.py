@@ -44,6 +44,14 @@ class MarketplaceAdapter(ABC):
     async def make_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
         """Link curto de afiliado pela API oficial, com sub_ids de rastreio."""
 
+    async def get_offers_by_ids(self, ids: list[str]) -> list[Offer]:
+        """Preço atual de vários itens por id (watchlist diária). Opcional.
+
+        Padrão: não suportado; a watchlist pula a fonte. Itens que a API não
+        devolver ficam de fora da lista (sem erro).
+        """
+        raise NotImplementedError(f"{type(self).__name__} não consulta itens por id")
+
     async def search_flash_offers(self, limit: int = 20) -> list[Offer]:
         """Ofertas relâmpago identificadas pela API. Padrão: não suportado."""
         raise NotImplementedError(f"{type(self).__name__} não identifica ofertas relâmpago")
