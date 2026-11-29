@@ -132,3 +132,18 @@ def test_migracao_preenche_ultimo_envio_e_e_idempotente(tmp_path):
         assert total == 4  # nada apagado
     finally:
         eng.dispose()
+
+
+def test_republicacao_nao_e_barrada_pelo_filtro_de_quase_duplicado(fresh_db):
+    """Regressão (achada na simulação): o post anterior do MESMO item não conta como duplicado."""
+    _seed_history(100.0)
+    assert run(_agent(100).run(now=NOW - timedelta(days=3))) == 1  # envio original, 3 dias atrás
+
+    async def publish():
+        async with AsyncSession(engine) as s:
+            for p in (await s.execute(select(ScheduledPost))).scalars():
+                p.status, p.posted_at = "published", NOW - timedelta(days=3)
+            await s.commit()
+
+    run(publish())
+    assert run(_agent(80).run(now=NOW)) == 1  # queda real de 20%: republica
