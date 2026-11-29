@@ -1,0 +1,47 @@
+# Blueprint do Render (Dashboard do Render > New > Blueprint > este repositório).
+# Um único serviço web com agente + dashboard (scripts/render_start.sh).
+#
+# Plano free = só TESTE: o serviço dorme após 15 min sem visitas e não tem
+# disco persistente (o banco é apagado a cada deploy/reinício). Por isso o
+# padrão é AGENT_MODE=dry-run (nada é postado). Para produção, use plano pago
+# com disco (bloco "disk" comentado abaixo) e AGENT_MODE=run. Guia: docs/RENDER.md
+services:
+  - type: web
+    name: agente-afiliados
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: bash scripts/render_start.sh
+    healthCheckPath: /health
+    autoDeploy: true
+    # Produção (plano pago): descomente e troque AGENT_MODE para run.
+    # disk:
+    #   name: dados
+    #   mountPath: /app/data
+    #   sizeGB: 1
+    envVars:
+      - key: AGENT_MODE
+        value: dry-run
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:////app/data/marketing_agent.db
+      - key: HEARTBEAT_PATH
+        value: /app/data/agent_heartbeat
+      - key: TIMEZONE
+        value: America/Sao_Paulo
+      - key: DASHBOARD_USER
+        value: admin
+      # Segredos: "sync: false" faz o Render pedir o valor na criação; nunca
+      # coloque o valor aqui (este arquivo é público no GitHub).
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHANNELS
+        sync: false
+      - key: SHOPEE_API_APP_ID
+        sync: false
+      - key: SHOPEE_API_SECRET
+        sync: false
