@@ -6,8 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Versões exatas e hashes sha256 de tudo (inclusive dependências indiretas).
+# Com hashes no arquivo, o pip recusa qualquer pacote que não bata.
+COPY requirements.lock .
+RUN pip install --require-hashes -r requirements.lock
 
 COPY . .
 
