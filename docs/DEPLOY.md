@@ -207,6 +207,70 @@ python -m venv /tmp/venv-lock && /tmp/venv-lock/bin/pip install -r requirements.
 /tmp/venv-lock/bin/pip install pytest pytest-cov && /tmp/venv-lock/bin/python -m pytest
 ```
 
+## 12. Rotação de chaves
+
+Troque uma chave sempre que ela possa ter vazado (print, log, commit, máquina
+de terceiros) e, por rotina, a cada poucos meses.
+
+> **Pendência conhecida:** commits antigos deste repositório (público) contêm
+> um `.env` com `TELEGRAM_BOT_TOKEN`, `OPENROUTER_API_KEY` e `SERPER_API_KEY`.
+> Apagar o arquivo não remove do histórico: **essas chaves precisam ser
+> revogadas**. O CI (gitleaks) varre só os commits novos, então não acusa
+> esses antigos.
+
+Regra geral: gere a chave nova, troque no `.env` do servidor, recrie os
+containers (`docker compose up -d`; o `.env` só é lido na criação), teste e
+só então revogue a antiga. Nunca cole chaves em issue, chat ou commit.
+
+### Telegram (bot do agente)
+
+1. No @BotFather: `/revoke`, escolha o bot e copie o token novo. O antigo para
+   de funcionar na hora, então faça a troca em seguida.
+2. No `.env`: `TELEGRAM_BOT_TOKEN=<token novo>`.
+3. `docker compose up -d agent` e teste: `docker compose exec agent python
+   scripts/debug_telegram.py --test`. Deve chegar a mensagem de teste em cada
+   canal.
+
+Os canais, os `chat_id` e o `ADMIN_CHAT_ID` não mudam. O bot do Hermes, se
+existir, é outro bot: troque o token dele no `.env` do Hermes, do mesmo jeito.
+
+### OpenRouter (LLM da legenda)
+
+1. Em openrouter.ai → **Keys** → **Create Key**. Confira se há créditos.
+2. No `.env`: `OPENROUTER_API_KEY=<chave nova>` e `docker compose up -d agent`.
+3. Teste com `docker compose exec agent python main.py --dry-run`: as legendas
+   devem vir com frases diferentes, e não com o texto padrão "Achado da Shopee".
+4. Volte em **Keys** e apague a chave antiga.
+
+### Serper (não é mais usado)
+
+1. No painel da serper.dev, apague a chave antiga.
+2. Remova a linha `SERPER_API_KEY` do `.env` (o código não usa mais).
+
+### Shopee Affiliate (Open API)
+
+1. No painel de afiliados da Shopee, na área da Open API, gere um novo
+   **Secret** para o seu App ID.
+2. No `.env`: `SHOPEE_API_SECRET=<novo>` (e `SHOPEE_API_APP_ID`, se mudou), e
+   `docker compose up -d agent`.
+3. Teste: `docker compose exec agent python scripts/smoke_shopee.py`. Tem que
+   gerar um link curto. "Invalid Signature" significa secret errado.
+
+### Senha do dashboard
+
+1. Gere uma nova: `openssl rand -base64 24`.
+2. No `.env`: `DASHBOARD_PASSWORD=<nova>` e `docker compose up -d dashboard`.
+3. Abra o dashboard pelo HTTPS: a senha antiga deve dar 401.
+
+### Depois de rotacionar
+
+- `docker compose ps`: todos os serviços `healthy`.
+- `docker compose logs --since 10m agent | grep -i -E "erro|invalid|unauthorized"`
+  deve voltar vazio.
+- Se quiser que uma varredura do histórico inteiro com gitleaks não acuse mais
+  as chaves antigas (já revogadas), rode `gitleaks git --report-path r.json`
+  e adicione as *fingerprints* dos achados num `.gitleaksignore`.
+
 ## Problemas comuns
 
 | Sintoma | Causa provável |
