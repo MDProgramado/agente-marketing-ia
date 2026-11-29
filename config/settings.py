@@ -95,6 +95,11 @@ class Settings(BaseSettings):
     # Máximo de produtos agendados por ciclo (os de maior score).
     max_posts_per_cycle: int = 3
 
+    # Quase duplicados: títulos com similaridade >= limite (0-1) são pulados,
+    # no mesmo ciclo e contra posts do nicho nos últimos N dias.
+    near_duplicate_threshold: float = 0.5
+    near_duplicate_days: int = 7
+
     # Aprovação humana: com true, posts ficam em "awaiting_approval" até
     # approve_post (MCP/Hermes); sem aprovação, nada é publicado.
     require_approval: bool = False
