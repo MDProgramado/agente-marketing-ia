@@ -86,11 +86,14 @@ def test_preco_desconto_e_link_vem_do_offer_nao_do_llm():
 def test_formato_whatsapp_regra_de_por_e_cupom():
     now = datetime(2026, 11, 28, 12, tzinfo=UTC)
     text = format_offer_whatsapp(
-        _offer(price_ref=100.0, price_ref_type="was", coupon_code="FONE10", coupon_min_value=50.0,
-               coupon_valid_until=now + timedelta(hours=3)), "", LINK, now=now)
-    assert "💰 de R$ 100,00 por *R$ 80,00*" in text
+        _offer(price_ref=100.0, price_ref_type="own_history", coupon_code="FONE10", coupon_min_value=50.0,
+               coupon_valid_until=now + timedelta(hours=3), price_is_lowest=True), "", LINK, now=now)
+    assert "💰 ~R$ 100,00~ → *R$ 80,00* _(preço médio dos últimos 30 dias)_" in text
+    assert "📉 Menor preço dos últimos 30 dias" in text
     assert "🎟️ Cupom: *FONE10* (compras a partir de R$ 50,00)" in text
-    assert "de R$" not in format_offer_whatsapp(_offer(price_ref=100.0, price_ref_type="list"), "", LINK)
+    for ref_type in ("was", "lowest", "list", "seller_discount"):
+        text = format_offer_whatsapp(_offer(price_ref=100.0, price_ref_type=ref_type), "", LINK)
+        assert "~" not in text and "R$ 100,00" not in text
     with pytest.raises(ExpiredCouponError):
         format_offer_whatsapp(_offer(coupon_code="X10", coupon_valid_until=now - timedelta(1)), "", LINK, now=now)
 

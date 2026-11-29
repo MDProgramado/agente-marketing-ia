@@ -11,9 +11,11 @@ a regra de queda real de preço (``services.scoring.is_real_promotion``) foi
 satisfeita.
 
 Regras de preço (``build_offer_caption``):
-  * "de R$ X por R$ Y" só quando ``price_ref_type`` é own_history, was ou
-    lowest (``Offer.shows_from_to``); para list e seller_discount, só o preço
-    atual;
+  * preço antigo riscado → preço novo SÓ com ``price_ref_type="own_history"``
+    (histórico próprio que passou na regra de queda real), com a nota
+    "(preço médio dos últimos N dias)"; o "preço original" do marketplace
+    nunca vira "de"; nos outros casos, só o preço atual;
+  * "Menor preço dos últimos N dias" quando ``price_is_lowest``;
   * o percentual de desconto do marketplace aparece para seller_discount (é o
     desconto que a própria Shopee exibe) e nunca para list (preço de lista
     costuma ser inflado).
@@ -93,6 +95,14 @@ def offer_from_product(product: ProductOpportunity, is_promo: bool, *, source: s
     )
 
 
+def reference_note() -> str:
+    return f"preço médio dos últimos {settings.price_history_window_days} dias"
+
+
+def lowest_note() -> str:
+    return f"Menor preço dos últimos {settings.price_history_window_days} dias"
+
+
 def _format_local(dt: datetime) -> str:
     return dt.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m às %H:%M")
 
@@ -119,7 +129,10 @@ def build_offer_caption(offer: Offer, copy: str, link: str, *, now: datetime | N
         lines.append("🔻 <b>PROMOÇÃO</b>: preço abaixo da média recente")
     if offer.price_now is not None:
         if offer.shows_from_to:
-            lines.append(f"💰 de {format_brl(float(offer.price_ref))} por <b>{format_brl(float(offer.price_now))}</b>")
+            lines.append(
+                f"💰 <s>{format_brl(float(offer.price_ref))}</s> → <b>{format_brl(float(offer.price_now))}</b> "
+                f"<i>({reference_note()})</i>"
+            )
         else:
             lines.append(f"💰 {format_brl(float(offer.price_now))}")
     if offer.discount_pct and offer.price_ref_type != "list":
@@ -131,6 +144,8 @@ def build_offer_caption(offer: Offer, copy: str, link: str, *, now: datetime | N
             coupon += f" (compras a partir de {format_brl(float(offer.coupon_min_value))})"
         lines.append(coupon)
         lines.append(f"⏳ Cupom válido até {_format_local(offer.coupon_valid_until)}")
+    if offer.price_is_lowest:
+        lines.append(f"📉 {lowest_note()}")
     if offer.rating:
         lines.append(f"⭐ {offer.rating:.1f}/5")
     lines.append("")

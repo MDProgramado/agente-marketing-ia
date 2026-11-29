@@ -13,8 +13,10 @@ Cada adapter (``services/marketplaces``) converte o formato da sua API para
 * ``seller_discount`` desconto declarado pelo próprio vendedor;
 * ``none``         sem referência.
 
-Só as três primeiras são confiáveis o bastante para a legenda dizer
-"de R$ X por R$ Y" (ver ``SHOWS_FROM_TO``).
+Só ``own_history`` vira "de" na legenda (ver ``SHOWS_FROM_TO``): ele só é
+aplicado quando a regra de queda real (services/price_history.evaluate) passa.
+O "preço original"/"antes era" informado pelo marketplace (was, lowest, list,
+seller_discount) nunca é mostrado como "de".
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ from datetime import UTC, datetime
 
 SOURCES = ("shopee", "mercadolivre", "amazon")
 PRICE_REF_TYPES = ("own_history", "was", "lowest", "list", "seller_discount", "none")
-SHOWS_FROM_TO = frozenset({"own_history", "was", "lowest"})
+SHOWS_FROM_TO = frozenset({"own_history"})
 DEAL_KINDS = ("regular", "flash")
 
 
@@ -84,7 +86,7 @@ class Offer:
 
     @property
     def shows_from_to(self) -> bool:
-        """True se a legenda pode dizer "de R$ X por R$ Y"."""
+        """True se a legenda pode mostrar o preço antigo riscado (só histórico próprio)."""
         return (
             self.price_ref_type in SHOWS_FROM_TO
             and self.price_ref is not None

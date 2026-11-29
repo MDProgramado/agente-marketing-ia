@@ -71,10 +71,23 @@ def test_offer_da_shopee_gera_a_mesma_legenda_que_o_modelo_antigo():
 
 # --- regra "de R$ X por R$ Y" ---
 
-@pytest.mark.parametrize("ref_type", ["own_history", "was", "lowest"])
-def test_de_por_para_referencias_confiaveis(ref_type):
+def test_de_por_so_com_historico_proprio_riscado_e_com_nota():
+    cap = build_offer_caption(_offer(price_ref=100.0, price_ref_type="own_history"), "", LINK)
+    assert "💰 <s>R$ 100,00</s> → <b>R$ 80,00</b> <i>(preço médio dos últimos 30 dias)</i>" in cap
+
+
+@pytest.mark.parametrize("ref_type", ["was", "lowest"])
+def test_preco_informado_pelo_marketplace_nunca_vira_de(ref_type):
+    # Regra nova: só o histórico próprio vira "de"; "antes era" do marketplace não.
     cap = build_offer_caption(_offer(price_ref=100.0, price_ref_type=ref_type), "", LINK)
-    assert "💰 de R$ 100,00 por <b>R$ 80,00</b>" in cap
+    assert "<s>" not in cap and "R$ 100,00" not in cap
+    assert "💰 R$ 80,00" in cap
+
+
+def test_menor_preco_da_janela():
+    cap = build_offer_caption(_offer(price_is_lowest=True), "", LINK)
+    assert "📉 Menor preço dos últimos 30 dias" in cap
+    assert "Menor preço" not in build_offer_caption(_offer(), "", LINK)
 
 
 @pytest.mark.parametrize("ref_type", ["list", "seller_discount", "none"])
