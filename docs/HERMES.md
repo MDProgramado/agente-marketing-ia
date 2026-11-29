@@ -2,7 +2,13 @@
 
 Use **depois** que o agente estiver estável em produção. O Hermes Agent
 (Nous Research) conversa com você no Telegram e opera o agente por um servidor
-MCP que expõe **somente seis ferramentas**:
+MCP. **O que é garantido:** o servidor MCP do agente expõe exatamente seis
+ferramentas (testado). **O que não é garantido só pelo MCP:** o Hermes tem
+ferramentas próprias (terminal, arquivos, navegador) que o `tools.include` não
+filtra; elas precisam ser desligadas na config do Hermes (seção
+"Isolamento", abaixo).
+
+As seis ferramentas do servidor MCP:
 
 | Ferramenta | O que faz |
 |---|---|
@@ -10,7 +16,7 @@ MCP que expõe **somente seis ferramentas**:
 | `list_pending_posts` | posts do Telegram aguardando aprovação ou na fila |
 | `approve_post` | `awaiting_approval` → fila de publicação |
 | `reject_post` | descarta um post aguardando ou na fila |
-| `add_coupon` | cadastra cupom (código validado, validade futura com fuso) |
+| `add_coupon` | cadastra cupom **pendente de revisão** (código validado, validade futura com fuso, `source` shopee/mercadolivre/amazon); só vale nos posts depois de `/cupom_ok <id>` no bot do agente |
 | `pause_channel` | pausa o canal de um nicho por N horas (0 = retomar) |
 
 Toda chamada valida a entrada e grava uma linha em `audit_log` (ferramenta,
@@ -91,6 +97,48 @@ Teste a conexão:
 ```bash
 docker compose --profile hermes run --rm hermes mcp test agente
 ```
+
+## 3b. Isolamento (ferramentas nativas e usuário)
+
+Por que importa: o container do Hermes monta o volume do banco do agente em
+leitura e escrita. Com a ferramenta nativa `terminal` ligada, o modelo poderia
+rodar `sqlite3` direto no banco e pular toda a validação e a auditoria do MCP.
+
+**Ferramentas nativas.** O `hermes/config.example.yaml` usa duas chaves
+documentadas:
+
+- `platform_toolsets: { telegram: [mcp-agente] }`: no Telegram, habilita só o
+  toolset do servidor MCP `agente`, deixando de fora `terminal`, `file`,
+  `code_execution` e `browser` (o padrão `hermes-telegram` inclui todos);
+- `approvals.deny: ["*"]`: segunda barreira. Se algum comando de shell ainda
+  for tentado, ele é negado antes de qualquer modo ou `--yolo`.
+
+**Usuário.** A imagem oficial inicia como root só para o init (s6-overlay) e
+roda cada serviço como o usuário `hermes` (`s6-setuidgid`). Rodar com
+`--user` não é suportado pela imagem; o jeito documentado é `HERMES_UID` /
+`HERMES_GID`. O compose define `HERMES_UID=1000`, o mesmo do usuário `app`
+do agente, dono do volume do banco. O código do servidor MCP em `/opt/agente`
+fica de root e só leitura. A imagem também define
+`HERMES_WRITE_SAFE_ROOT=/opt/data`, então `write_file`/`patch` só escrevem em
+`/opt/data`.
+
+**O que NÃO foi possível confirmar** (confira antes de usar):
+
+1. Se `platform_toolsets.telegram: [mcp-agente]` desliga mesmo todas as
+   ferramentas nativas na v0.23.5. A documentação não tem exemplo de "só MCP
+   no Telegram" e se contradiz: a referência de toolsets usa uma chave de topo
+   `toolsets`, que o `cli-config.yaml.example` diz estar obsoleta e ignorada.
+2. A interação de `approvals.deny: ["*"]` com o modo `smart`. Segundo a
+   documentação, o deny é uma política de comandos de shell, não um sandbox
+   do sistema operacional.
+3. Não há chave documentada para deixar o próprio container do gateway com
+   sistema de arquivos só leitura. O isolamento descrito na documentação vale
+   para os containers de sandbox do terminal, não para o gateway.
+
+Como conferir depois de subir: no Telegram, mande `/tools list` ao bot do
+Hermes. Devem aparecer só as ferramentas `mcp_agente_*`. Se aparecer
+`terminal`, `read_file` ou `write_file`, não use em produção: desligue no
+`hermes tools` (interface por plataforma) e confira de novo.
 
 ## 4. Cron de saúde sem LLM (`--no-agent`)
 

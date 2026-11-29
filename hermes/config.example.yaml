@@ -1,8 +1,12 @@
 # Trecho para ~/.hermes/config.yaml (no container: /opt/data/config.yaml).
 # Mescle com o config.yaml criado pelo `hermes setup`; não substitua o arquivo todo.
-# Chaves conferidas na documentação oficial do Hermes Agent em 2026-11-28:
-#   mcp_servers / command / args / env / cwd / tools.include  → docs/user-guide/features/mcp
-#   approvals.mode: smart                                    → docs/user-guide/security
+# Chaves conferidas na documentação oficial do Hermes Agent (branch main e site,
+# 2026-11-29). NÃO foram verificadas numa instalação v0.23.5 rodando: confira com
+# /tools list no Telegram (docs/HERMES.md, seção "Isolamento").
+#   mcp_servers / command / args / env / cwd / tools.include  → user-guide/features/mcp
+#   approvals.mode / approvals.deny                           → user-guide/security
+#   platform_toolsets                                         → reference/toolsets-reference
+#                                                               e cli-config.yaml.example
 
 mcp_servers:
   agente:
@@ -17,7 +21,7 @@ mcp_servers:
       TIMEZONE: "America/Sao_Paulo"
       OPERATOR_ACTOR: "hermes"
       HEARTBEAT_PATH: "/app/data/agent_heartbeat"
-    # Allowlist: SÓ estas seis ferramentas ficam visíveis para o modelo.
+    # Allowlist das ferramentas DESTE servidor MCP (não afeta as nativas do Hermes).
     tools:
       include:
         - get_stats
@@ -27,7 +31,23 @@ mcp_servers:
         - add_coupon
         - pause_channel
 
+# Ferramentas NATIVAS do Hermes no Telegram. O padrão (hermes-telegram) inclui
+# terminal, arquivos e navegador; com o terminal ligado, o modelo poderia ler e
+# alterar o banco do agente direto, sem a validação e a auditoria do MCP.
+# A lista abaixo nomeia só o toolset do servidor MCP "agente" (mcp-<servidor>),
+# deixando de fora terminal, file, code_execution e browser.
+# ATENÇÃO: a documentação é contraditória (um trecho usa a chave antiga
+# "toolsets", que o cli-config.yaml.example diz estar obsoleta e ignorada) e não
+# há exemplo oficial de "só MCP no Telegram". Confirme com /tools list.
+platform_toolsets:
+  telegram: [mcp-agente]
+
 approvals:
   # smart: um LLM auxiliar avalia o risco; comandos perigosos são negados e os
   # duvidosos pedem confirmação. Não use "off".
   mode: smart
+  # Segunda barreira, caso alguma ferramenta de terminal continue ativa:
+  # approvals.deny bloqueia comandos por padrão glob antes de qualquer modo ou
+  # --yolo. "*" nega todos os comandos de shell.
+  deny:
+    - "*"
