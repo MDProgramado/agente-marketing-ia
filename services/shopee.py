@@ -311,6 +311,21 @@ class ShopeeService:
             )
         return normalize_offer(nodes[0])
 
+    async def offer_by_item_id(self, item_id: str) -> dict[str, Any] | None:
+        """Oferta atual de um item só pelo itemId (sem shopId).
+
+        Confirmado na API real em 2026-11-29: productOfferV2(itemId: X) devolve
+        o item sem precisar do shopId. None se a Shopee não devolver nada.
+        """
+        query = (
+            f"query {{ productOfferV2(itemId: {_int_literal(item_id)}, limit: 1) {{ nodes {{"
+            + _OFFER_FIELDS
+            + "} } }"
+        )
+        data = await self._execute(query)
+        nodes = (data.get("productOfferV2") or {}).get("nodes") or []
+        return normalize_offer(nodes[0]) if nodes and isinstance(nodes[0], dict) else None
+
     async def conversion_report(
         self, dias: int, *, limit: int = 100, max_pages: int = 50
     ) -> list[dict[str, Any]]:

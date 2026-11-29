@@ -131,6 +131,18 @@ class Settings(BaseSettings):
     # ...e pelo menos X% abaixo do preço do último envio
     repost_min_drop_pct: float = 10
 
+    # Watchlist diária: reconsulta o preço dos itens já vistos (fora do horário de postagem).
+    # itens vistos nos últimos N dias entram na watchlist
+    watchlist_days: int = 30
+    # máximo de itens consultados por execução
+    watchlist_max_items_per_run: int = 200
+    # hora local (TIMEZONE) em que a watchlist roda
+    watchlist_hour: int = 3
+    # pausa entre consultas por item (rate limit do marketplace)
+    watchlist_request_interval_seconds: float = 1.0
+    # observações de preço mais antigas que N dias são apagadas
+    price_history_retention_days: int = 90
+
     # Ordenação da busca na Shopee (productOfferV2 sortType): 2 = mais vendidos,
     # 0 = relevância. Mais vendidos tende a passar no MIN_SCORE.
     shopee_sort_type: int = 2

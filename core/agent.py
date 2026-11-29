@@ -31,6 +31,7 @@ from core.admin_bot import AdminBot
 from core.health import record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
+from core.watchlist import WatchlistJob
 from models.db import ScheduledPost, SentProduct
 from models.migrations import run_migrations
 from models.offer import Offer
@@ -129,6 +130,11 @@ class MarketingAgent:
     @marketplace.setter
     def marketplace(self, adapter: MarketplaceAdapter) -> None:
         self._marketplace_explicit = adapter
+
+    @property
+    def adapters(self) -> dict[str, MarketplaceAdapter]:
+        """Todos os marketplaces ativos, por fonte (o principal + extras, ex.: manual)."""
+        return {**getattr(self, "extra_adapters", {}), self.marketplace.source: self.marketplace}
 
     # --- Memória de produtos (dedup por item_id) ---
     async def _check_memory(self, offer: Offer, now: datetime | None = None) -> str | None:
@@ -520,6 +526,7 @@ class MarketingAgent:
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
         metrics_task = asyncio.create_task(self.metrics.run_loop())
         flash_task = asyncio.create_task(self.flash_loop())
+        watchlist_task = asyncio.create_task(WatchlistJob(self).run_loop())
         admin_task = asyncio.create_task(self.admin_bot.run_loop()) if self.admin_bot else None
         try:
             while True:
@@ -539,6 +546,7 @@ class MarketingAgent:
             scheduler_task.cancel()
             metrics_task.cancel()
             flash_task.cancel()
+            watchlist_task.cancel()
             if admin_task:
                 admin_task.cancel()
             await self.aclose()

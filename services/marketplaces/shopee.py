@@ -20,11 +20,13 @@ são o período da comissão (vêm até 2999-12-31) e vão para
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
 from loguru import logger
 
+from config.settings import settings
 from models.offer import Offer
 from services.marketplaces.base import MarketplaceAdapter
 from services.shopee import OPEN_ENDED_PERIOD_YEAR, ShopeeService
@@ -63,6 +65,10 @@ def offer_from_shopee(node: dict[str, Any]) -> Offer:
     )
 
 
+# Pausa entre consultas por item da watchlist (a API tem rate limit).
+WATCHLIST_REQUEST_INTERVAL = settings.watchlist_request_interval_seconds
+
+
 class ShopeeAdapter(MarketplaceAdapter):
     source = "shopee"
     supports_flash = False
@@ -86,6 +92,23 @@ class ShopeeAdapter(MarketplaceAdapter):
         if shop_id is None:
             raise ValueError("a Shopee precisa de shop_id para consultar um item")
         return offer_from_shopee(await self.service.product_offer(shop_id, item_id))
+
+    async def get_offers_by_ids(self, ids: list[str]) -> list[Offer]:
+        """Watchlist: uma consulta productOfferV2(itemId) por item (a API não aceita lista)."""
+        for item_id in ids:
+            int(item_id)  # itemId da Shopee é numérico: falha cedo com ValueError
+        offers: list[Offer] = []
+        for i, item_id in enumerate(ids):
+            if i and WATCHLIST_REQUEST_INTERVAL:
+                await asyncio.sleep(WATCHLIST_REQUEST_INTERVAL)
+            node = await self.service.offer_by_item_id(item_id)
+            if node is None:
+                continue
+            try:
+                offers.append(offer_from_shopee(node))
+            except (ValueError, TypeError) as exc:
+                logger.warning(f"Watchlist: oferta {item_id} ignorada (dados inválidos): {exc}")
+        return offers
 
     async def make_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
         # generate_short_link valida o host, remove tracking de terceiros e

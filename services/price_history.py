@@ -35,7 +35,10 @@ def _insert():
 
 
 async def record_observations(
-    offers: Iterable[Offer], niche: str | None = None, now: datetime | None = None
+    offers: Iterable[Offer],
+    niche: str | None = None,
+    now: datetime | None = None,
+    niches: dict[tuple[str, str], str | None] | None = None,
 ) -> int:
     """Grava uma observação por oferta com preço. Retorna quantas entraram no lote."""
     now = now or datetime.now(UTC)
@@ -55,7 +58,7 @@ async def record_observations(
             "source": o.source,
             "product_id": o.item_id,
             "shop_id": o.shop_id,
-            "niche": niche,
+            "niche": (niches or {}).get((o.source, o.item_id), niche),
             "price": float(o.price_now),
             "day": day,
             "captured_at": now,
@@ -173,3 +176,14 @@ async def get_observations(
             )
         )).all()
     return [(d, float(p)) for d, p in rows]
+
+
+async def delete_older_than(days: int, now: datetime | None = None) -> int:
+    """Retenção: apaga observações com mais de ``days`` dias."""
+    from sqlalchemy import delete
+
+    cutoff = (date.fromisoformat(local_day(now)) - timedelta(days=days)).isoformat()
+    async with AsyncSession(engine) as session:
+        result = await session.execute(delete(PriceHistory).where(PriceHistory.day < cutoff))
+        await session.commit()
+    return result.rowcount or 0
