@@ -126,6 +126,10 @@ class Settings(BaseSettings):
     price_ref_exclude_recent_days: int = 3
     # queda mínima, em %, sobre a mediana para ser promoção real
     real_promo_min_drop_pct: float = 10
+    # cooldown: item enviado há menos de N dias só volta com queda real...
+    repost_cooldown_days: int = 14
+    # ...e pelo menos X% abaixo do preço do último envio
+    repost_min_drop_pct: float = 10
 
     # Ordenação da busca na Shopee (productOfferV2 sortType): 2 = mais vendidos,
     # 0 = relevância. Mais vendidos tende a passar no MIN_SCORE.

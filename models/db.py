@@ -13,8 +13,9 @@ def _now() -> datetime:
 
 
 class SentProduct(SQLModel, table=True):
-    """Produto já agendado/enviado: dedup por ``item_id`` da Shopee.
+    """Produto já agendado/enviado (um por item): base do cooldown de republicação.
 
+    ``item_id`` é a chave de dedup (Shopee: itemId puro; outros: "fonte:id").
     Linhas legadas (antes da migração 002) têm ``item_id`` nulo.
     """
     __tablename__ = "sent_product"
@@ -24,6 +25,9 @@ class SentProduct(SQLModel, table=True):
     score: int = 0
     niche: str | None = None
     sent_at: datetime = Field(default_factory=_now)
+    # Último envio (cooldown de republicação): data e preço que o público viu.
+    last_sent_at: datetime | None = None
+    last_sent_price: float | None = None
 
 
 class ScheduledPost(SQLModel, table=True):
