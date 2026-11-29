@@ -36,6 +36,7 @@ from models.migrations import run_migrations
 from models.offer import Offer
 from services.caption import CaptionService, ExpiredCouponError, build_offer_caption
 from services.coupons import find_coupon, with_coupon
+from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
 from services.marketplaces.shopee import ShopeeAdapter
 from services.scoring import (
@@ -343,6 +344,21 @@ class MarketingAgent:
         logger.info(f"🟢 Oferta {post_id} na fila do WhatsApp ({niche})")
         return post_id
 
+    @staticmethod
+    async def _recent_titles(niche: str) -> list[str]:
+        """Títulos agendados/publicados no nicho nos últimos NEAR_DUPLICATE_DAYS dias."""
+        since = datetime.now(UTC) - timedelta(days=settings.near_duplicate_days)
+        async with AsyncSession(engine) as session:
+            rows = (await session.execute(
+                select(ScheduledPost.product_name).where(
+                    ScheduledPost.niche == niche,
+                    ScheduledPost.destination == "telegram",
+                    ScheduledPost.status.in_(("pending", "awaiting_approval", "sending", "published")),
+                    ScheduledPost.created_at >= since,
+                )
+            )).scalars().all()
+        return list(rows)
+
     # --- Ciclo principal ---
     async def run(self, dry_run: bool = False) -> int:
         """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda."""
@@ -360,22 +376,23 @@ class MarketingAgent:
 
         logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}'")
 
-        # Melhores primeiro; para ao atingir o máximo por ciclo e pula nomes
-        # repetidos (o mesmo produto costuma vir de lojas diferentes).
+        # Melhores primeiro; para ao atingir o máximo por ciclo e pula quase
+        # duplicados (o mesmo produto costuma vir de lojas diferentes com
+        # títulos parecidos), no ciclo e entre os posts recentes do nicho.
         offers.sort(key=score_offer, reverse=True)
         scheduled = 0
-        seen_names: set[str] = set()
+        seen_titles: list[str] = await self._recent_titles(niche)
         for offer in offers:
             if scheduled >= settings.max_posts_per_cycle:
                 break
-            name_key = " ".join(offer.title.lower().split())
-            if name_key in seen_names:
-                logger.info(f"[SKIP] Nome repetido no ciclo: {offer.title}")
+            dup = find_near_duplicate(offer.title, seen_titles, settings.near_duplicate_threshold)
+            if dup:
+                logger.info(f"[SKIP] Quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
                 continue
             try:
                 if await self._process_offer(offer, niche, dry_run=dry_run):
                     scheduled += 1
-                    seen_names.add(name_key)
+                    seen_titles.append(offer.title)
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro ao processar {offer.title}: {exc}")
 
