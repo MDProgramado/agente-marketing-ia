@@ -275,6 +275,13 @@ def _m008_ultimo_envio(conn: Connection) -> None:
     conn.execute(text("UPDATE sent_product SET last_sent_at = sent_at WHERE last_sent_at IS NULL"))
 
 
+def _m009_status_cupom(conn: Connection) -> None:
+    """coupon ganha status; cupons existentes ficam "active" (já valiam)."""
+    _add_missing_columns(conn, "coupon", {"status": "VARCHAR NOT NULL DEFAULT 'active'"})
+    if _columns(conn, "coupon"):
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_coupon_status ON coupon (status)"))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
@@ -285,6 +292,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (6, "pausa de canal e auditoria do operador", lambda conn: None),
     (7, "histórico de preço por fonte, item e dia", _m007_price_history_por_dia),
     (8, "último envio por produto (cooldown)", _m008_ultimo_envio),
+    (9, "status de revisão dos cupons", _m009_status_cupom),
 ]
 
 
