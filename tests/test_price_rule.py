@@ -110,3 +110,20 @@ def test_agente_sem_base_suficiente_nao_mostra_de(fresh_db):
     assert asyncio.run(agent.run()) == 1
     post = asyncio.run(_all(ScheduledPost))[0]
     assert "PROMOÇÃO" not in post.caption and "100,00" not in post.caption
+
+
+def test_preco_que_alterna_nao_vira_queda_no_preco_normal():
+    """Revisão: alterna R$ 80/120 (mediana 100); R$ 85 é o preço normal dele, não promoção."""
+    alterna = [(days_ago(d), p) for d, p in zip((16, 14, 12, 10, 8, 6), (80, 120, 80, 120, 80, 120), strict=True)]
+    res = evaluate(85.0, alterna, today=TODAY)
+    assert res.drop_pct == pytest.approx(15.0)  # a mediana sozinha diria "queda de 15%"
+    assert res.is_real is False  # mas 85 não está no quartil inferior da janela
+    assert evaluate(75.0, alterna, today=TODAY).is_real is True  # abaixo do menor preço visto: real
+
+
+def test_referencia_precisa_de_pontos_suficientes_fora_dos_ultimos_dias():
+    # 5 pontos cobrindo 7 dias, mas só 2 deles fora dos últimos 3 dias.
+    poucos = [(days_ago(d), 100.0) for d in (8, 5, 3, 2, 1)]
+    assert evaluate(60.0, poucos, today=TODAY).is_real is False
+    com_base = [(days_ago(d), 100.0) for d in (9, 8, 5, 3, 2)]  # 3 fora dos últimos 3 dias
+    assert evaluate(60.0, com_base, today=TODAY).is_real is True

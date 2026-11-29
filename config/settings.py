@@ -124,6 +124,8 @@ class Settings(BaseSettings):
     price_history_window_days: int = 30
     # dias recentes excluídos da referência (anti-inflação antes da "promoção")
     price_ref_exclude_recent_days: int = 3
+    # mínimo de observações que sobram para a referência (fora dos dias recentes)
+    price_ref_min_points: int = 3
     # queda mínima, em %, sobre a mediana para ser promoção real
     real_promo_min_drop_pct: float = 10
     # cooldown: item enviado há menos de N dias só volta com queda real...
