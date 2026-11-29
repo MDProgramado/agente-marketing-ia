@@ -1,0 +1,63 @@
+# CI: testes, lint e varredura de segredos em todo push e pull request.
+# Nenhum segredo é necessário: o GITHUB_TOKEN é gerado automaticamente pelo
+# GitHub e os testes usam valores falsos (tests/conftest.py).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Dependências (versões e hashes do lock)
+        run: |
+          pip install --require-hashes -r requirements.lock
+          pip install -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check .
+      - name: Pytest
+        run: pytest --cov=services --cov=core --cov=models --cov-report=term
+
+  whatsapp-sender:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: whatsapp_sender
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+      - name: Confere versões e hashes fixados no lock
+        run: node scripts/verify-lock.mjs
+      - name: Instala (npm ci confere o sha512 de cada pacote)
+        run: |
+          # libsignal vem do GitHub (commit fixo no lock); o lock guarda o endereço ssh.
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          npm ci
+      - name: Testes das regras (sem WhatsApp real)
+        run: npm test
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      # Varre os commits do push/PR (não o histórico inteiro, que tem um .env
+      # antigo já documentado em docs/DEPLOY.md, "Rotação de chaves").
+      - uses: gitleaks/gitleaks-action@v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
