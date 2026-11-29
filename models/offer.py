@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-SOURCES = ("shopee", "ml", "amazon")
+SOURCES = ("shopee", "mercadolivre", "amazon")
 PRICE_REF_TYPES = ("own_history", "was", "lowest", "list", "seller_discount", "none")
 SHOWS_FROM_TO = frozenset({"own_history", "was", "lowest"})
 DEAL_KINDS = ("regular", "flash")

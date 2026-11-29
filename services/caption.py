@@ -42,7 +42,7 @@ _URL_RE = re.compile(r"(https?://\S+|www\.\S+|\b\S+\.(?:com|br|ee|net|io)(?:/\S*
 _MONEY_RE = re.compile(r"R\$\s*\d[\d.,]*", re.I)
 _PCT_RE = re.compile(r"\d+[\d.,]*\s*%")
 _COUPON_RE = re.compile(r"\b(cupom|cupons|cupon|coupon|c[oó]digo)\b\s*:?\s*[A-Z0-9_-]*", re.I)
-SOURCE_LABELS = {"shopee": "na Shopee", "ml": "no Mercado Livre", "amazon": "na Amazon"}
+SOURCE_LABELS = {"shopee": "na Shopee", "mercadolivre": "no Mercado Livre", "amazon": "na Amazon"}
 
 
 class ExpiredCouponError(ValueError):

@@ -199,6 +199,60 @@ def _m005_destino_e_lotes(conn: Connection) -> None:
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_scheduled_posts_{col} ON scheduled_posts ({col})"))
 
 
+def _m007_price_history_por_dia(conn: Connection) -> None:
+    """price_history passa a ter um registro por (fonte, item, dia local) com o menor preço.
+
+    Linhas antigas viram source='shopee' (único marketplace até aqui); o dia é
+    calculado no fuso TIMEZONE e, havendo várias no mesmo dia, fica a menor.
+    """
+    cols = _columns(conn, "price_history")
+    if not cols or "day" in cols:
+        return
+    from zoneinfo import ZoneInfo
+
+    from config.settings import settings
+
+    tz = ZoneInfo(settings.timezone)
+    best: dict[tuple[str, str], tuple[float, str]] = {}
+    for product_id, price, captured_at in conn.execute(
+        text("SELECT product_id, price, captured_at FROM price_history")
+    ).all():
+        captured = captured_at if isinstance(captured_at, datetime) else datetime.fromisoformat(str(captured_at))
+        if captured.tzinfo is None:
+            captured = captured.replace(tzinfo=UTC)
+        day = captured.astimezone(tz).strftime("%Y-%m-%d")
+        key = (str(product_id), day)
+        stamp = captured.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+        if key not in best or float(price) < best[key][0]:
+            best[key] = (float(price), stamp)
+
+    conn.execute(text("""
+        CREATE TABLE price_history_new (
+            id INTEGER NOT NULL PRIMARY KEY,
+            source VARCHAR NOT NULL DEFAULT 'shopee',
+            product_id VARCHAR NOT NULL,
+            shop_id VARCHAR,
+            niche VARCHAR,
+            price FLOAT NOT NULL,
+            day VARCHAR NOT NULL,
+            captured_at DATETIME NOT NULL,
+            CONSTRAINT uq_price_history_obs UNIQUE (source, product_id, day)
+        )
+    """))
+    for (product_id, day), (price, stamp) in sorted(best.items()):
+        conn.execute(
+            text(
+                "INSERT INTO price_history_new (source, product_id, price, day, captured_at)"
+                " VALUES ('shopee', :p, :price, :day, :at)"
+            ),
+            {"p": product_id, "price": price, "day": day, "at": stamp},
+        )
+    conn.execute(text("DROP TABLE price_history"))
+    conn.execute(text("ALTER TABLE price_history_new RENAME TO price_history"))
+    for col in ("source", "product_id", "day"):
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_price_history_{col} ON price_history ({col})"))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
@@ -207,6 +261,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (5, "destino dos posts e lotes do WhatsApp", _m005_destino_e_lotes),
     # 6: channel_pause e audit_log são tabelas novas (create_all); nada a migrar.
     (6, "pausa de canal e auditoria do operador", lambda conn: None),
+    (7, "histórico de preço por fonte, item e dia", _m007_price_history_por_dia),
 ]
 
 

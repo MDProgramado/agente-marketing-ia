@@ -105,7 +105,8 @@ def test_promocao_own_history_so_com_regra_real():
 
 
 def test_rotulo_do_marketplace():
-    cap = build_offer_caption(_offer(source="ml", price_ref_type="seller_discount", discount_pct=10), "", LINK)
+    offer = _offer(source="mercadolivre", price_ref_type="seller_discount", discount_pct=10)
+    cap = build_offer_caption(offer, "", LINK)
     assert "10% de desconto no Mercado Livre" in cap
     cap = build_offer_caption(_offer(source="amazon", price_ref_type="seller_discount", discount_pct=10), "", LINK)
     assert "10% de desconto na Amazon" in cap
@@ -177,7 +178,7 @@ def test_find_coupon_prefere_o_mais_especifico_e_respeita_minimo(fresh_db):
     assert asyncio.run(find_coupon(offer, "pet")).code == "ITEM15"
     assert asyncio.run(find_coupon(_offer(item_id="2"), "pet")).code == "PET10"
     assert asyncio.run(find_coupon(_offer(item_id="2"), "moda")).code == "GERAL5"
-    assert asyncio.run(find_coupon(_offer(item_id="2", source="ml"), "moda")) is None
+    assert asyncio.run(find_coupon(_offer(item_id="2", source="mercadolivre"), "moda")) is None
 
 
 def test_find_coupon_ignora_vencidos(fresh_db):
