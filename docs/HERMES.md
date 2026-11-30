@@ -20,9 +20,19 @@ As seis ferramentas do servidor MCP:
 | `pause_channel` | pausa o canal de um nicho por N horas (0 = retomar) |
 
 Toda chamada valida a entrada e grava uma linha em `audit_log` (ferramenta,
-argumentos, ok/erro). O servidor MCP não recebe segredos: só `DATABASE_URL`,
-`TELEGRAM_CHANNELS` e `TIMEZONE`. Ele não vê o token do bot, as chaves da
-Shopee e da OpenRouter nem a senha do dashboard.
+argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
+(no `env:` do `config.yaml` do Hermes):
+
+| Variável | Para quê |
+|---|---|
+| `DATABASE_URL` | banco do agente (volume montado em `/app/data`) |
+| `TELEGRAM_CHANNELS` | o mesmo JSON do agente: nicho → chat_id (não é segredo) |
+| `TIMEZONE` | fuso das datas (padrão `America/Sao_Paulo`) |
+| `OPERATOR_ACTOR` | nome gravado no `audit_log` (padrão `hermes`) |
+| `HEARTBEAT_PATH` | arquivo de heartbeat do agente, usado no `get_stats`/saúde |
+
+Ele não vê o token do bot, as chaves da Shopee e da OpenRouter nem a senha do
+dashboard.
 
 Para o Hermes aprovar posts, ligue `REQUIRE_APPROVAL=true` no `.env` do agente.
 Assim os posts novos ficam em `awaiting_approval` e só saem depois de
@@ -89,8 +99,11 @@ approvals:
 
 - `tools.include` é a allowlist: só essas seis ficam visíveis para o modelo
   (no Hermes elas aparecem como `mcp_agente_<ferramenta>`).
-- `approvals.mode: smart`: um LLM auxiliar avalia o risco dos comandos; os
-  perigosos são negados e os duvidosos pedem sua confirmação. Não use `off`.
+- `approvals.mode: smart`: um LLM auxiliar avalia o risco dos **comandos de
+  shell**; os perigosos são negados e os duvidosos pedem sua confirmação. Não
+  use `off`. **Atenção:** ele não avalia chamadas MCP. Com o servidor em
+  `trust: full` (padrão), as seis ferramentas rodam sem pedir confirmação; a
+  proteção delas é a validação e a auditoria do próprio servidor.
 
 Teste a conexão:
 
@@ -122,12 +135,17 @@ fica de root e só leitura. A imagem também define
 `HERMES_WRITE_SAFE_ROOT=/opt/data`, então `write_file`/`patch` só escrevem em
 `/opt/data`.
 
+**Conferido no código-fonte da tag v0.23.5 (2026-11-30):**
+`platform_toolsets.telegram: [mcp-agente]` é aceito ("a list that names servers
+gets only those"; `mcp-<servidor>` é alias do toolset do servidor). Ressalva do
+código: toolsets de **plugins instalados** entram mesmo numa lista explícita.
+Por isso, não instale plugins nesse Hermes e confira com `/tools list`.
+
 **O que NÃO foi possível confirmar** (confira antes de usar):
 
-1. Se `platform_toolsets.telegram: [mcp-agente]` desliga mesmo todas as
-   ferramentas nativas na v0.23.5. A documentação não tem exemplo de "só MCP
-   no Telegram" e se contradiz: a referência de toolsets usa uma chave de topo
-   `toolsets`, que o `cli-config.yaml.example` diz estar obsoleta e ignorada.
+1. O comportamento na prática, numa instalação rodando: só o `/tools list`
+   mostra o conjunto final. A documentação também se contradiz sobre a chave de
+   topo `toolsets` (obsoleta e ignorada segundo o `cli-config.yaml.example`).
 2. A interação de `approvals.deny: ["*"]` com o modo `smart`. Segundo a
    documentação, o deny é uma política de comandos de shell, não um sandbox
    do sistema operacional.
