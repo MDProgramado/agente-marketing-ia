@@ -183,17 +183,22 @@ class WhatsAppQueueSink(Sink):
             try:
                 for text in self._admin_texts(batch, items):
                     message_ids.append(await self.telegram.send_message(self.admin_chat_id, text))
-                for k, item in enumerate(items, 1):
-                    if item.image_url:
-                        message_ids.append(await self.telegram.send_photo(
-                            self.admin_chat_id, item.image_url,
-                            f"Lote #{batch.id} · oferta {k}/{len(items)}: {html.escape(item.product_name[:80])}",
-                        ))
             except TelegramError as exc:
                 # Só o admin recebe; reenviar no máximo duplica mensagens no chat dele.
                 await self._set(batch.id, status="closed")
                 logger.error(f"Lote #{batch.id}: falha ao entregar ao admin ({exc}); tenta de novo depois")
                 continue
+            # Fotos são complemento: uma foto inválida não faz o texto ser reenviado.
+            for k, item in enumerate(items, 1):
+                if not item.image_url:
+                    continue
+                try:
+                    message_ids.append(await self.telegram.send_photo(
+                        self.admin_chat_id, item.image_url,
+                        f"Lote #{batch.id} · oferta {k}/{len(items)}: {html.escape(item.product_name[:80])}",
+                    ))
+                except TelegramError as exc:
+                    logger.warning(f"Lote #{batch.id}: foto da oferta {k} não foi entregue ({exc})")
             await self._set(
                 batch.id, status="delivered_admin", delivered_at=now, admin_message_ids=json.dumps(message_ids)
             )

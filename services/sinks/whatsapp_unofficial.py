@@ -16,6 +16,7 @@ Janela de horário, limite diário e intervalo mínimo são aplicados pelo servi
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 from datetime import UTC, datetime
@@ -31,6 +32,8 @@ from models.db import WhatsAppBatch
 from services.sinks.base import Sink
 from services.sinks.whatsapp_queue import mark_batch_posted
 from services.telegram import TelegramError, TelegramService
+
+MAX_ALERT_ATTEMPTS = 3  # alerta que não chega ao admin depois disso é descartado (com log)
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
@@ -50,6 +53,7 @@ class WhatsAppUnofficialSink(Sink):
         self.results = self.base / "results"
         self.alerts = self.base / "alerts"
         self.kill_file = self.base / "KILL"
+        self._alert_failures: dict[str, int] = {}
         for p in (self.outbox, self.results, self.alerts):
             p.mkdir(parents=True, exist_ok=True)
 
@@ -147,6 +151,14 @@ class WhatsAppUnofficialSink(Sink):
             if await self._notify(f"🚨 WhatsApp automático: {message}"):
                 path.unlink(missing_ok=True)
                 count += 1
+                continue
+            # Não fica preso reenviando para sempre: desiste depois de N falhas.
+            fails = self._alert_failures.get(path.name, 0) + 1
+            self._alert_failures[path.name] = fails
+            if fails >= MAX_ALERT_ATTEMPTS:
+                logger.error(f"Alerta do WhatsApp descartado após {fails} falhas: {message}")
+                path.unlink(missing_ok=True)
+                self._alert_failures.pop(path.name, None)
         return count
 
     async def _notify(self, text: str) -> bool:
@@ -154,7 +166,7 @@ class WhatsAppUnofficialSink(Sink):
             logger.warning(f"Alerta do WhatsApp sem ADMIN_CHAT_ID: {text}")
             return True
         try:
-            await self.telegram.send_message(self.admin_chat_id, text)
+            await self.telegram.send_message(self.admin_chat_id, html.escape(text, quote=False))
             return True
         except TelegramError as exc:
             logger.error(f"Falha ao avisar o admin: {exc}")
