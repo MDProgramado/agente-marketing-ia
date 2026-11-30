@@ -125,6 +125,15 @@ documentadas:
   `code_execution` e `browser` (o padrão `hermes-telegram` inclui todos);
 - `approvals.deny: ["*"]`: segunda barreira. Se algum comando de shell ainda
   for tentado, ele é negado antes de qualquer modo ou `--yolo`.
+- `agent.disabled_toolsets`: remove terminal, arquivos, execução de código,
+  navegador, web e delegação em **todas** as plataformas, mesmo que alguma
+  lista os inclua;
+- `approvals.cron_mode` / `single_query_mode` / `unattended_mode: deny`:
+  onde não há humano para responder, o pedido é negado (não aprovado sozinho);
+- `agent.max_turns: 15` (o padrão é ilimitado) e `cron.allow_agent_scheduling:
+  false` (um job não cria outros);
+- servidor MCP com `resources: false`, `prompts: false` e `sampling.enabled:
+  false`.
 
 **Usuário.** A imagem oficial inicia como root só para o init (s6-overlay) e
 roda cada serviço como o usuário `hermes` (`s6-setuidgid`). Rodar com
@@ -161,12 +170,24 @@ Hermes. Devem aparecer só as ferramentas `mcp_agente_*`. Se aparecer
 ## 4. Cron de saúde sem LLM (`--no-agent`)
 
 `hermes/scripts/agente-health.sh` roda `scripts/health_check.py`, que
-**imprime só quando há problema**:
+**imprime só quando há problema**.
 
+Falhas do agente:
 - nenhum post publicado no Telegram em 24h;
 - `SHOPEE_ERROR_ALERT_THRESHOLD` (padrão 3) erros seguidos na busca da Shopee;
 - posts com envio incerto (`unknown`) nas últimas 24h;
 - heartbeat do agente parado há mais de 30 min.
+
+O que pede ação sua:
+- canal pausado há mais de `HEALTH_PAUSE_ALERT_HOURS` (24h);
+- cupom ativo vencendo nas próximas 24h;
+- lote do WhatsApp sem `/feito` há mais de `HEALTH_BATCH_ALERT_HOURS` (12h);
+- nicho com pedidos dos últimos 7 dias abaixo da metade da média semanal das
+  4 semanas anteriores (só em nicho com média de pelo menos
+  `HEALTH_MIN_WEEKLY_ORDERS`, 5 por semana).
+
+A mesma lista de avisos não se repete por 6 horas (`--repeat-hours`); uma
+lista nova sai na hora.
 
 Com `--no-agent`, o Hermes entrega o stdout direto, sem chamar o modelo e sem
 gastar tokens. Saída vazia não gera mensagem; erro no script vira alerta.
@@ -187,6 +208,41 @@ serviço `hermes` precisa estar de pé.
 
 Sem Hermes, o mesmo script funciona no cron do sistema:
 `docker compose exec agent python scripts/health_check.py`.
+
+## 4b. Relatórios por nicho (cron com LLM, sem ferramentas)
+
+`scripts/report.py` monta um JSON por nicho: publicados, pedidos, comissão
+concluída e pendente, comissão por post, 3 produtos que mais venderam e os
+horários que venderam, com o período anterior para comparar. Ele abre o banco
+**somente leitura**. O cron do Hermes recebe esse JSON como contexto e o
+modelo só escreve o resumo: com `platform_toolsets.cron: []` ele não tem
+nenhuma ferramenta, então não consegue agir, mesmo que um título de produto
+traga instruções maliciosas.
+
+Período sem posts e sem pedidos termina com `{"wakeAgent": false}`: o Hermes
+não chama o modelo (custo zero).
+
+```bash
+cp hermes/scripts/relatorio-diario.sh hermes/scripts/relatorio-semanal.sh hermes-data/scripts/
+chmod +x hermes-data/scripts/relatorio-*.sh
+
+# Diário, 8h: resumo curto e UMA ação de captação.
+docker compose --profile hermes exec hermes hermes cron create "0 8 * * *"   "Resuma o JSON em até 6 linhas, por nicho. Compare com o período anterior. Termine com UMA ação concreta para atrair mais clientes hoje (qual nicho divulgar, em que horário, com qual produto). Não invente números: use só o JSON. Se nada relevante mudou, responda só [SILENT]."   --script relatorio-diario.sh --name relatorio-diario   --timezone America/Sao_Paulo --reasoning-effort low --deliver telegram
+
+# Semanal, segunda 9h, comparando com o relatório anterior (--continuity).
+docker compose --profile hermes exec hermes hermes cron create "0 9 * * 1"   "Analise a semana: melhores e piores nichos por comissão por post, horários que vendem e produtos campeões. Compare com o relatório anterior. Liste 3 ações para crescer a audiência e as vendas na próxima semana. Use só o JSON."   --script relatorio-semanal.sh --name relatorio-semanal --continuity   --timezone America/Sao_Paulo --deliver telegram
+```
+
+- `[SILENT]` na resposta suprime a mensagem; falha do job sempre é entregue.
+- Para separar relatórios e alertas em tópicos, use
+  `--deliver telegram:<chat_id>:<thread_id>`.
+- `cron.model` no `config.yaml` define um modelo barato só para esses jobs.
+- Confira com `hermes cron list`, `hermes cron runs` e `hermes cron doctor`.
+
+**Não faça:** pôr `approve_post` ou outras ferramentas de escrita no cron (um
+LLM aprovando não acrescenta garantia; para autonomia total use
+`REQUIRE_APPROVAL=false`, os filtros do código já decidem o que sai), nem
+entregar o cron num canal público (o LLM só escreve a frase de copy dos posts).
 
 ## 5. Uso
 
@@ -216,6 +272,11 @@ docker compose exec agent python -c "import sqlite3; c=sqlite3.connect('/app/dat
   migrado (imprime os problemas e sai com código 0);
 - as seis operações, com validações, auditoria, aprovação e a pausa respeitada
   pelo scheduler (pytest).
+
+**Testado (2026-11-30, pytest):** o `report.py` (números por nicho, período
+anterior, conexão somente leitura, `wakeAgent: false` no período vazio) e o
+watchdog ampliado sem repetição. O build da imagem com `report.py` não foi
+refeito; o Dockerfile importa os dois scripts no build e falha se faltar algo.
 
 **Não testado (exige suas chaves e o Telegram):**
 - o Hermes em si: `setup`, gateway do Telegram, `hermes mcp test`,
