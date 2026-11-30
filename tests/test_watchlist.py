@@ -156,7 +156,7 @@ def test_fonte_sem_adapter_configurado_e_pulada(fresh_db):
     assert "amazon" in result.skipped_sources
 
 
-def test_seleciona_itens_recentes_priorizando_mais_observacoes(fresh_db, monkeypatch):
+def test_seleciona_itens_observados_ha_mais_tempo_primeiro(fresh_db, monkeypatch):
     monkeypatch.setattr(wl.settings, "watchlist_max_items_per_run", 2)
     _history("poucas", days=(2,))
     _history("muitas", days=(10, 9, 8, 7, 6))
@@ -164,7 +164,18 @@ def test_seleciona_itens_recentes_priorizando_mais_observacoes(fresh_db, monkeyp
     _history("fora", days=(40,))  # fora de WATCHLIST_DAYS (30)
     shopee = FakeAdapter("shopee", {})
     run(WatchlistJob(_agent(shopee)).run_once(now=NIGHT))
-    assert shopee.asked == [["muitas", "antiga"]]
+    assert shopee.asked == [["antiga", "muitas"]]
+
+
+def test_rodizio_itens_consultados_vao_para_o_fim_da_fila(fresh_db, monkeypatch):
+    monkeypatch.setattr(wl.settings, "watchlist_max_items_per_run", 1)
+    _history("a", days=(9,))
+    _history("b", days=(8,))
+    shopee = FakeAdapter("shopee", {"a": 100.0, "b": 100.0})
+    job = WatchlistJob(_agent(shopee))
+    run(job.run_once(now=NIGHT))
+    run(job.run_once(now=NIGHT + timedelta(days=1)))
+    assert shopee.asked == [["a"], ["b"]]
 
 
 def test_retencao_apaga_observacoes_antigas(fresh_db):
@@ -210,5 +221,49 @@ def test_shopee_get_offers_by_ids_consulta_por_item(monkeypatch):
         run(service.aclose())
     assert [o.item_id for o in offers] == ["7"]
     assert any("productOfferV2(itemId: 7" in q for q in queries)
-    with pytest.raises(ValueError):
-        run(ShopeeAdapter(service).get_offers_by_ids(["abc"]))
+    assert run(ShopeeAdapter(service).get_offers_by_ids(["abc"])) == []
+
+
+def test_shopee_get_offers_by_ids_isola_erro_de_um_item(monkeypatch):
+    import services.marketplaces.shopee as shp
+    from services.shopee import ShopeeAPIError
+
+    monkeypatch.setattr(shp, "WATCHLIST_REQUEST_INTERVAL", 0)
+
+    class Service:
+        async def offer_by_item_id(self, item_id):
+            if item_id == "1":
+                raise ShopeeAPIError("item bloqueado", code="11001")
+            return {"itemId": int(item_id), "productName": "X", "price": 10.0,
+                    "productLink": f"https://shopee.com.br/p/{item_id}"}
+
+    assert [o.item_id for o in run(ShopeeAdapter(Service()).get_offers_by_ids(["1", "2"]))] == ["2"]
+
+    class Down(Service):
+        async def offer_by_item_id(self, item_id):
+            raise ShopeeAPIError("fora", code="11001")
+
+    with pytest.raises(ShopeeAPIError):
+        run(ShopeeAdapter(Down()).get_offers_by_ids(["1", "2"]))
+
+
+def test_watchlist_pula_quase_duplicado_de_post_recente(fresh_db):
+    async def recent_post():
+        async with AsyncSession(engine) as s:
+            s.add(ScheduledPost(product_name="Fone bluetooth X1 premium", niche="tecnologia", channel_id="-100tec",
+                                source="shopee", item_id="999", image_url="", caption="", status="published",
+                                scheduled_time=NIGHT - timedelta(days=1), created_at=NIGHT - timedelta(days=1)))
+            await s.commit()
+
+    run(recent_post())
+    _history("X1", price=100.0)
+    shopee = FakeAdapter("shopee", {"X1": 60.0})
+    result = run(WatchlistJob(_agent(shopee)).run_once(now=NIGHT))
+    assert result.posted == 0
+
+
+def test_watchlist_sem_post_parecido_agenda_a_queda_real(fresh_db):
+    """Controle do teste acima: o mesmo cenário sem o post parecido agenda."""
+    _history("X1", price=100.0)
+    result = run(WatchlistJob(_agent(FakeAdapter("shopee", {"X1": 60.0}))).run_once(now=NIGHT))
+    assert result.posted == 1

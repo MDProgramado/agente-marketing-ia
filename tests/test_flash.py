@@ -222,3 +222,12 @@ def test_niche_for_roteia_pelo_titulo():
 
     assert MarketingAgent.niche_for(_flash("1", timedelta(hours=1))) == "tecnologia"
     assert MarketingAgent.niche_for(_flash("1", timedelta(hours=1), title="Coisa aleatória xyz")) is None
+
+
+def test_relampago_grava_observacao_de_preco(fresh_db):
+    from services.price_history import get_observations, local_day
+
+    adapter = FlashAdapter([_flash("1", timedelta(hours=2))])
+    run(_agent(adapter).run_flash(now=NOW))
+    o = adapter.offers[0]
+    assert run(get_observations(o.source, o.item_id, today=local_day(NOW + timedelta(days=1))))
