@@ -1,7 +1,9 @@
 """Saúde do agente: erros seguidos do marketplace e lista de problemas.
 
-``problems()`` devolve frases curtas, só quando há algo errado (lista vazia =
-tudo bem). É usada pelo get_stats do MCP, por ``/api/problems`` no dashboard e
+``problems()`` devolve frases curtas, só quando há algo errado ou que pede
+ação do dono (lista vazia = tudo bem): falhas do agente e também canal pausado
+há muito tempo, cupom vencendo, lote do WhatsApp parado e queda de pedidos
+por nicho. É usada pelo get_stats do MCP, por ``/api/problems`` no dashboard e
 por ``scripts/health_check.py`` (cron do Hermes com ``--no-agent``: saída vazia
 = silêncio).
 """
@@ -15,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from config.settings import engine, settings
-from models.db import AppState, ScheduledPost
+from models.db import AppState, ChannelPause, Coupon, ProductPerformance, ScheduledPost, WhatsAppBatch
 
 
 def _key(source: str, what: str) -> str:
@@ -96,4 +98,82 @@ async def problems(now: datetime | None = None) -> list[str]:
             age = now.timestamp() - path.stat().st_mtime
             if age > 1800:
                 found.append(f"Agente sem heartbeat há {int(age // 60)} min (scheduler travado?).")
+
+    found.extend(await _attention(now))
+    return found
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _niche_of(channel_id: str) -> str:
+    for niche, chat in settings.telegram_channels.items():
+        if chat == channel_id:
+            return niche
+    return channel_id
+
+
+async def _attention(now: datetime) -> list[str]:
+    """Pontos que pedem ação do dono (não são falhas do agente)."""
+    found: list[str] = []
+    async with AsyncSession(engine) as session:
+        # Canal pausado há muito tempo: pausa esquecida custa posts e vendas.
+        pauses = (await session.execute(
+            select(ChannelPause).where(
+                ChannelPause.paused_until > now,
+                ChannelPause.updated_at <= now - timedelta(hours=settings.health_pause_alert_hours),
+            )
+        )).scalars().all()
+        for pause in pauses:
+            found.append(
+                f"Canal {_niche_of(pause.channel_id)} pausado há mais de {settings.health_pause_alert_hours}h "
+                f"(até {_utc(pause.paused_until):%d/%m %H:%M} UTC). Retome com pause_channel 0 se foi esquecido."
+            )
+
+        # Cupom ativo vencendo: hora de renovar ou cadastrar outro.
+        expiring = (await session.execute(
+            select(Coupon).where(
+                Coupon.status == "active",
+                Coupon.valid_until > now,
+                Coupon.valid_until <= now + timedelta(hours=24),
+            ).order_by(Coupon.valid_until)
+        )).scalars().all()
+        for c in expiring:
+            hours = int((_utc(c.valid_until) - now).total_seconds() // 3600)
+            found.append(f"Cupom {c.code} ({c.source}) vence em {hours}h.")
+
+        # Lote do WhatsApp entregue ao admin e ainda não postado.
+        stuck = (await session.execute(
+            select(WhatsAppBatch).where(
+                WhatsAppBatch.status == "delivered_admin",
+                WhatsAppBatch.auto_status.is_(None),
+                WhatsAppBatch.delivered_at <= now - timedelta(hours=settings.health_batch_alert_hours),
+            ).order_by(WhatsAppBatch.id)
+        )).scalars().all()
+        if stuck:
+            ids = ", ".join(f"#{b.id}" for b in stuck[:5])
+            found.append(f"{len(stuck)} lote(s) do WhatsApp esperando /feito há mais de "
+                         f"{settings.health_batch_alert_hours}h ({ids}).")
+
+        # Queda de pedidos por nicho: últimos 7 dias contra a média semanal das 4 anteriores.
+        week = now - timedelta(days=7)
+        base_start = now - timedelta(days=35)
+        rows = (await session.execute(
+            select(ProductPerformance.niche, ProductPerformance.posted_at, ProductPerformance.orders).where(
+                ProductPerformance.posted_at >= base_start, ProductPerformance.niche.is_not(None),
+            )
+        )).all()
+    recent: dict[str, int] = {}
+    base: dict[str, int] = {}
+    for niche, posted_at, orders in rows:
+        target = recent if _utc(posted_at) >= week else base
+        target[niche] = target.get(niche, 0) + int(orders or 0)
+    for niche in sorted(base):
+        avg = base[niche] / 4
+        if avg >= settings.health_min_weekly_orders and recent.get(niche, 0) < avg * 0.5:
+            found.append(
+                f"Nicho {niche}: {recent.get(niche, 0)} pedido(s) nos últimos 7 dias, contra média de "
+                f"{avg:.1f}/semana nas 4 anteriores."
+            )
     return found

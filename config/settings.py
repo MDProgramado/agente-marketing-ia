@@ -108,6 +108,12 @@ class Settings(BaseSettings):
 
     # Alerta de saúde: erros seguidos da Shopee a partir dos quais avisar.
     shopee_error_alert_threshold: int = 3
+    # Watchdog (core/health.py): canal pausado há mais de N horas, lote do
+    # WhatsApp sem /feito há N horas, e queda de pedidos só em nicho com pelo
+    # menos N pedidos/semana de média (abaixo disso é ruído).
+    health_pause_alert_hours: int = 24
+    health_batch_alert_hours: int = 12
+    health_min_weekly_orders: float = 5
 
     # Filtro de score mínimo para postar
     min_score: int = 75
