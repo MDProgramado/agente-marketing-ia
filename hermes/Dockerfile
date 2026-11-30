@@ -23,11 +23,11 @@ COPY models ./models
 COPY services/__init__.py services/coupons.py ./services/
 COPY services/marketplaces/__init__.py services/marketplaces/base.py ./services/marketplaces/
 COPY mcp_server ./mcp_server
-COPY scripts/health_check.py ./scripts/
+COPY scripts/health_check.py scripts/report.py ./scripts/
 
 # Usuário de execução: a imagem oficial inicia como root (exigência do init
 # s6) e cada serviço roda como "hermes" via s6-setuidgid; o UID vem de
 # HERMES_UID no docker-compose.yml. /opt/agente fica de root e só leitura.
 
 # Teste do import no build: falha cedo se faltar algo.
-RUN DATABASE_URL=sqlite+aiosqlite:////tmp/check.db /opt/agente-venv/bin/python -c "import mcp_server.server"
+RUN DATABASE_URL=sqlite+aiosqlite:////tmp/check.db /opt/agente-venv/bin/python -c "import mcp_server.server, scripts.health_check, scripts.report"

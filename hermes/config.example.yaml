@@ -1,12 +1,13 @@
 # Trecho para ~/.hermes/config.yaml (no container: /opt/data/config.yaml).
 # Mescle com o config.yaml criado pelo `hermes setup`; não substitua o arquivo todo.
-# Chaves conferidas na documentação oficial do Hermes Agent (branch main e site,
-# 2026-11-29). NÃO foram verificadas numa instalação v0.23.5 rodando: confira com
-# /tools list no Telegram (docs/HERMES.md, seção "Isolamento").
-#   mcp_servers / command / args / env / cwd / tools.include  → user-guide/features/mcp
-#   approvals.mode / approvals.deny                           → user-guide/security
-#   platform_toolsets                                         → reference/toolsets-reference
-#                                                               e cli-config.yaml.example
+# Chaves conferidas na documentação oficial e no código da tag v0.23.5 do Hermes
+# Agent (2026-11-30). Fontes (prefixo hermes-agent.nousresearch.com/docs):
+#   mcp_servers, tools.include/resources/prompts, sampling → user-guide/features/mcp
+#   approvals.*                                           → user-guide/security
+#   platform_toolsets                                     → reference/toolsets-reference
+#   agent.max_turns, agent.disabled_toolsets              → user-guide/configuration
+#   cron.*                                                → user-guide/features/cron
+# Depois de subir, confira no Telegram com /tools list (docs/HERMES.md, "Isolamento").
 
 mcp_servers:
   agente:
@@ -21,6 +22,8 @@ mcp_servers:
       TIMEZONE: "America/Sao_Paulo"
       OPERATOR_ACTOR: "hermes"
       HEARTBEAT_PATH: "/app/data/agent_heartbeat"
+    timeout: 60
+    connect_timeout: 30
     # Allowlist das ferramentas DESTE servidor MCP (não afeta as nativas do Hermes).
     tools:
       include:
@@ -30,24 +33,60 @@ mcp_servers:
         - reject_post
         - add_coupon
         - pause_channel
+      # O servidor não expõe resources nem prompts; desligados por garantia.
+      resources: false
+      prompts: false
+    # O servidor MCP nunca chama o LLM do Hermes.
+    sampling:
+      enabled: false
 
-# Ferramentas NATIVAS do Hermes no Telegram. O padrão (hermes-telegram) inclui
-# terminal, arquivos e navegador; com o terminal ligado, o modelo poderia ler e
-# alterar o banco do agente direto, sem a validação e a auditoria do MCP.
-# A lista abaixo nomeia só o toolset do servidor MCP "agente" (mcp-<servidor>),
-# deixando de fora terminal, file, code_execution e browser.
-# ATENÇÃO: a documentação é contraditória (um trecho usa a chave antiga
-# "toolsets", que o cli-config.yaml.example diz estar obsoleta e ignorada) e não
-# há exemplo oficial de "só MCP no Telegram". Confirme com /tools list.
+# Ferramentas NATIVAS do Hermes por plataforma. O padrão do Telegram inclui
+# terminal, arquivos e navegador; com o terminal ligado, o modelo poderia mexer
+# no banco do agente direto, sem a validação e a auditoria do MCP.
+# "Uma lista que nomeia servidores recebe só esses" (toolsets-reference);
+# mcp-<servidor> é o toolset do servidor MCP "agente".
 platform_toolsets:
   telegram: [mcp-agente]
+  # Cron sem ferramentas: os relatórios recebem os dados pelo --script e o
+  # modelo só resume. (Chave confirmada no código, cron/scheduler.py; a doc
+  # fala da plataforma "cron" no `hermes tools`.)
+  cron: []
+
+agent:
+  # Padrão é ilimitado: corta conversa que entra em loop (custo).
+  max_turns: 15
+  # Removidos em TODAS as plataformas, mesmo que alguma lista os inclua.
+  # Ressalva do código: toolsets de PLUGINS instalados entram mesmo numa lista
+  # explícita; não instale plugins neste Hermes.
+  disabled_toolsets:
+    - terminal
+    - file
+    - code_execution
+    - browser
+    - delegation
+    - web
+    - search
+    - image_gen
+    - video_gen
+    - computer_use
 
 approvals:
-  # smart: um LLM auxiliar avalia o risco; comandos perigosos são negados e os
-  # duvidosos pedem confirmação. Não use "off".
+  # smart: um LLM auxiliar avalia o risco de COMANDOS DE SHELL. Não avalia
+  # chamadas MCP (as 6 ferramentas validam e auditam por conta própria).
   mode: smart
-  # Segunda barreira, caso alguma ferramenta de terminal continue ativa:
-  # approvals.deny bloqueia comandos por padrão glob antes de qualquer modo ou
-  # --yolo. "*" nega todos os comandos de shell.
+  # Onde não há humano para responder (cron, consulta única, sem supervisão):
+  # nega em vez de aprovar sozinho. Nunca use "approve" aqui.
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  # Segunda barreira: nega qualquer comando de shell antes de qualquer modo ou --yolo.
   deny:
     - "*"
+
+cron:
+  # Modelo barato só para os relatórios (o cron só resume um JSON).
+  # model: "<modelo barato>"
+  # model_provider: "<provedor>"
+  # Uma execução do cron não pode criar outros jobs.
+  allow_agent_scheduling: false
+  max_parallel_jobs: 1
