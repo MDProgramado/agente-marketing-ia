@@ -58,6 +58,13 @@ class ConfigError(RuntimeError):
     """Configuração obrigatória ausente ou inválida."""
 
 
+def _to_utc(dt: datetime | None) -> datetime | None:
+    """O SQLite guarda a hora sem o fuso: tudo vai para o banco em UTC."""
+    if dt is None or dt.tzinfo is None:
+        return dt
+    return dt.astimezone(UTC)
+
+
 def dedup_key(offer: Offer) -> str:
     """Chave de dedup/histórico. Shopee mantém o itemId puro (compatível com o banco)."""
     return sent_key(offer.source, offer.item_id)
@@ -254,9 +261,9 @@ class MarketingAgent:
                 status="draft",
                 source=offer.source,
                 coupon_code=offer.coupon_code,
-                coupon_valid_until=offer.coupon_valid_until,
+                coupon_valid_until=_to_utc(offer.coupon_valid_until),
                 deal_kind=offer.deal_kind,
-                deal_ends_at=offer.deal_ends_at,
+                deal_ends_at=_to_utc(offer.deal_ends_at),
             )
             session.add(post)
             await session.commit()

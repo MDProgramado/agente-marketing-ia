@@ -161,4 +161,16 @@ def test_caption_service_fallback_quando_llm_falha():
 
     comp = _FakeCompletions(error=RuntimeError("503"))
     out = asyncio.run(CaptionService(_llm(comp)).generate(_product()))
-    assert out == CaptionService._fallback_copy()
+    assert out == CaptionService._fallback_copy("shopee") == "🔥 Achado na Shopee para conferir!"
+
+
+def test_fallback_nao_cita_marketplace_errado():
+    from models.offer import Offer
+    from services.caption import CaptionService
+
+    ml = Offer(source="mercadolivre", item_id="MLB1", title="Fone", image=None, link_product=None, price_now=1.0)
+    out = asyncio.run(CaptionService(_llm(_FakeCompletions(error=RuntimeError("503")))).generate(ml))
+    assert out == "🔥 Achado no Mercado Livre para conferir!"
+    assert CaptionService._fallback_copy("outra") == "🔥 Achado para conferir!"
+    vazio = asyncio.run(CaptionService(_llm(_FakeCompletions(content="   "))).generate(ml))
+    assert vazio == "🔥 Achado no Mercado Livre para conferir!"
