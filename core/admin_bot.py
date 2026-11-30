@@ -9,8 +9,14 @@ Comandos:
   /cupons        lista cupons pendentes de revisão (vindos do Hermes/MCP)
   /cupom_ok <id> aprova o cupom (passa a valer nos posts)
   /cupom_no <id> rejeita o cupom
+  /pendentes     lista posts aguardando aprovação e na fila (máx. 10)
+  /aprovar <id>  aprova o post (e libera o item do WhatsApp ligado a ele)
+  /rejeitar <id> [motivo]  rejeita o post (e o item do WhatsApp ainda não postado)
+  /aprovar_todos aprova os aguardando aprovação listados por /pendentes (máx. 10)
   /ml ...        oferta manual do Mercado Livre (registrado pelo agente; ver docs/MERCADOLIVRE.md)
   /ajuda         mostra os comandos
+Os comandos de post reutilizam ``core.operator`` (mesma validação do MCP) e
+ficam no audit_log com actor "admin".
 Comandos extras podem ser registrados com ``AdminBot.register`` (ex.: o kill
 switch do envio automático do WhatsApp).
 """
@@ -27,12 +33,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from config.settings import engine, settings
+from core import operator
 from models.db import AppState, WhatsAppBatch
 from services.coupons import pending_coupons, review_coupon
 from services.sinks.whatsapp_queue import mark_batch_posted
 from services.telegram import TelegramError, TelegramService
 
 OFFSET_KEY = "admin_bot_offset"
+ACTOR = "admin"
+POSTS_LIMIT = 10
+TITLE_MAX = 80
+# Argumentos mostrados no /ajuda.
+_USAGE = {
+    "feito": "<lote>",
+    "cupom_ok": "<id>",
+    "cupom_no": "<id>",
+    "aprovar": "<id>",
+    "rejeitar": "<id> [motivo]",
+}
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.S)
 
 Handler = Callable[[str], Awaitable[str]]
@@ -107,6 +125,86 @@ def _review(approve: bool):
     return handler
 
 
+async def _op(tool: str, args: dict, fn):
+    """Chama a operação pelo ``operator.audited`` com actor "admin"."""
+    return await operator.audited(tool, args, fn, actor=ACTOR)
+
+
+async def _cmd_pendentes(_: str) -> str:
+    try:
+        posts = await _op("list_pending_posts", {"limit": POSTS_LIMIT},
+                          lambda: operator.list_pending_posts(POSTS_LIMIT))
+    except operator.OperatorError as exc:
+        return f"Não foi possível listar os posts: {exc}."
+    if not posts:
+        return "Nenhum post aguardando aprovação ou na fila."
+    lines = []
+    for p in posts:
+        status = "⏳ aguardando" if p["status"] == "awaiting_approval" else "🕒 na fila"
+        price = f"R$ {p['price']:.2f}" if p["price"] is not None else "sem preço"
+        coupon = f"cupom {p['coupon']}" if p["coupon"] else "sem cupom"
+        lines.append(
+            f"#{p['id']} · {status} · {p['niche'] or '-'}\n"
+            f"{p['product'][:TITLE_MAX]}\n{price} · {coupon}\n{p['link'] or 'sem link'}"
+        )
+    return (
+        "Posts pendentes (/aprovar <id>, /rejeitar <id> [motivo], /aprovar_todos):\n\n"
+        + "\n\n".join(lines)
+    )
+
+
+async def _cmd_aprovar(arg: str) -> str:
+    post_id = _parse_id(arg)
+    if post_id is None:
+        return "Uso: /aprovar <número do post>"
+    try:
+        await _op("approve_post", {"post_id": post_id}, lambda: operator.approve_post(post_id))
+    except operator.OperatorError as exc:
+        return f"Post #{post_id}: {exc}."
+    return f"✅ Post #{post_id} aprovado (vai para a fila de publicação)."
+
+
+async def _cmd_rejeitar(arg: str) -> str:
+    parts = arg.split(None, 1)
+    post_id = _parse_id(parts[0]) if parts else None
+    if post_id is None:
+        return "Uso: /rejeitar <número do post> [motivo]"
+    reason = parts[1].strip() if len(parts) > 1 else ""
+    if len(reason) > operator.MAX_REASON:
+        return f"Motivo longo demais: use até {operator.MAX_REASON} caracteres."
+    try:
+        await _op("reject_post", {"post_id": post_id, "reason": reason},
+                  lambda: operator.reject_post(post_id, reason))
+    except operator.OperatorError as exc:
+        return f"Post #{post_id}: {exc}."
+    return f"🚫 Post #{post_id} rejeitado."
+
+
+async def _cmd_aprovar_todos(_: str) -> str:
+    try:
+        posts = await _op("list_pending_posts", {"limit": POSTS_LIMIT},
+                          lambda: operator.list_pending_posts(POSTS_LIMIT))
+    except operator.OperatorError as exc:
+        return f"Não foi possível listar os posts: {exc}."
+    ids = [p["id"] for p in posts if p["status"] == "awaiting_approval"]
+    if not ids:
+        return f"Nenhum post aguardando aprovação entre os {POSTS_LIMIT} de /pendentes."
+    ok: list[int] = []
+    failed: list[str] = []
+    for post_id in ids:
+        try:
+            await _op("approve_post", {"post_id": post_id},
+                      lambda post_id=post_id: operator.approve_post(post_id))
+            ok.append(post_id)
+        except operator.OperatorError as exc:
+            failed.append(f"#{post_id}: {exc}")
+    lines = [f"✅ {len(ok)} aprovado(s)" + (": " + ", ".join(f"#{i}" for i in ok) if ok else "")]
+    if failed:
+        lines.append(f"⚠️ {len(failed)} falha(s):")
+        lines.extend(failed)
+    return "\n".join(lines)
+
+
 class AdminBot:
     def __init__(self, telegram: TelegramService, admin_chat_id: str | None = None):
         self.telegram = telegram
@@ -117,6 +215,10 @@ class AdminBot:
             "cupons": _cmd_cupons,
             "cupom_ok": _review(True),
             "cupom_no": _review(False),
+            "pendentes": _cmd_pendentes,
+            "aprovar": _cmd_aprovar,
+            "rejeitar": _cmd_rejeitar,
+            "aprovar_todos": _cmd_aprovar_todos,
         }
         self.handlers["ajuda"] = self._cmd_ajuda
         self.current_photo: str | None = None
@@ -125,7 +227,9 @@ class AdminBot:
         self.handlers[name] = handler
 
     async def _cmd_ajuda(self, _: str) -> str:
-        return "Comandos: " + ", ".join(f"/{name}" for name in sorted(self.handlers))
+        return "Comandos: " + ", ".join(
+            f"/{name}" + (f" {_USAGE[name]}" if name in _USAGE else "") for name in sorted(self.handlers)
+        )
 
     async def handle_update(self, update: dict) -> str | None:
         """Processa um update. Retorna a resposta enviada (ou None se ignorado)."""

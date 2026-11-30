@@ -36,8 +36,9 @@ class OperatorError(ValueError):
     """Entrada inválida ou operação não permitida no estado atual."""
 
 
-def _actor() -> str:
-    return re.sub(r"[^\w.@-]", "", os.environ.get("OPERATOR_ACTOR", "hermes"))[:40] or "hermes"
+def _actor(override: str | None = None) -> str:
+    raw = override if override is not None else os.environ.get("OPERATOR_ACTOR", "hermes")
+    return re.sub(r"[^\w.@-]", "", raw)[:40] or "hermes"
 
 
 def _clean_args(args: dict[str, Any]) -> str:
@@ -45,8 +46,13 @@ def _clean_args(args: dict[str, Any]) -> str:
     return json.dumps(safe, ensure_ascii=False, default=str)[:1000]
 
 
-async def audited(tool: str, args: dict[str, Any], fn: Callable[[], Awaitable[Any]]) -> Any:
-    """Executa ``fn`` e registra a chamada (sucesso ou erro) em audit_log."""
+async def audited(
+    tool: str, args: dict[str, Any], fn: Callable[[], Awaitable[Any]], actor: str | None = None
+) -> Any:
+    """Executa ``fn`` e registra a chamada (sucesso ou erro) em audit_log.
+
+    ``actor`` sobrescreve o OPERATOR_ACTOR só nesta chamada (ex.: "admin" no bot).
+    """
     ok, result = True, ""
     try:
         value = await fn()
@@ -60,7 +66,7 @@ async def audited(tool: str, args: dict[str, Any], fn: Callable[[], Awaitable[An
         raise OperatorError("erro interno ao executar a operação") from None
     finally:
         async with AsyncSession(engine) as session:
-            session.add(AuditLog(actor=_actor(), tool=tool, args=_clean_args(args), ok=ok, result=result))
+            session.add(AuditLog(actor=_actor(actor), tool=tool, args=_clean_args(args), ok=ok, result=result))
             await session.commit()
 
 

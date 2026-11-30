@@ -113,6 +113,26 @@ docker compose up -d
 docker compose ps          # os dois devem ficar "healthy" (o agent leva ~1 min)
 ```
 
+## 6.1 Aprovar posts pelo bot admin (sem Hermes)
+
+Com `REQUIRE_APPROVAL=true` no `.env`, os posts novos ficam em
+`awaiting_approval` até alguém aprovar. Sem o Hermes, aprove pelo próprio bot
+do agente, conversando com ele no chat do `ADMIN_CHAT_ID` (outros chats são
+ignorados):
+
+| Comando | O que faz |
+|---|---|
+| `/pendentes` | lista até 10 posts aguardando aprovação ou na fila: id, nicho, título, preço, cupom e link |
+| `/aprovar <id>` | aprova o post (vai para a fila) e libera o item do WhatsApp ligado a ele |
+| `/rejeitar <id> [motivo]` | rejeita o post e o item do WhatsApp ainda não postado (motivo até 200 caracteres) |
+| `/aprovar_todos` | aprova os posts aguardando aprovação entre os 10 de `/pendentes` e resume sucessos e falhas |
+| `/ajuda` | lista todos os comandos |
+
+Os comandos usam as mesmas funções das ferramentas MCP do Hermes (mesma
+validação) e ficam no `audit_log` com actor `admin`. `/aprovar_todos` só
+aprova o que `/pendentes` mostra; se a lista estiver cheia de posts já na
+fila, aprove os outros com `/aprovar <id>`.
+
 ## 7. Logs
 
 ```bash
