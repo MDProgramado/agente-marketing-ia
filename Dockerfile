@@ -21,4 +21,7 @@ USER app
 
 # Healthcheck fica por serviço no docker-compose.yml (agent e dashboard
 # têm checagens diferentes).
-CMD ["python", "main.py"]
+# Padrão seguro: agente em dry-run (AGENT_MODE) + dashboard na porta $PORT,
+# como o Render espera. O docker-compose.yml define o próprio comando de cada
+# serviço (agent: python main.py; dashboard: uvicorn), então não é afetado.
+CMD ["bash", "scripts/render_start.sh"]
