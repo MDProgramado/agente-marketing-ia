@@ -78,6 +78,8 @@ class WhatsAppBatch(SQLModel, table=True):
     ``slot`` (data+hora local do fechamento) garante um lote por nicho por horário.
     """
     __tablename__ = "whatsapp_batch"
+    # Um lote por nicho por horário, garantido pelo banco (não só pela checagem no código).
+    __table_args__ = (UniqueConstraint("niche", "slot", name="uq_whatsapp_batch_slot"),)
     id: int | None = Field(default=None, primary_key=True)
     niche: str = Field(index=True)
     slot: str = Field(index=True)

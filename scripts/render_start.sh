@@ -35,11 +35,21 @@ PY
 
 uvicorn dashboard.app:app --host 0.0.0.0 --port "$PORT" --proxy-headers &
 DASHBOARD_PID=$!
+PIDS=("$DASHBOARD_PID")
+
+# O bash é o PID 1 do container: sem trap ele ignora o SIGTERM do Render, e o
+# agente/dashboard só morreriam no SIGKILL (posts podiam ficar em "sending").
+stop_all() {
+  kill -TERM "${PIDS[@]}" 2>/dev/null || true
+  wait || true
+}
+trap 'stop_all; exit 143' TERM INT
 
 case "$MODE" in
   run)
     echo "render_start: AGENT_MODE=run (posta de verdade)"
     python main.py &
+    PIDS+=("$!")
     ;;
   dry-run)
     echo "render_start: AGENT_MODE=dry-run (um ciclo simulado, nada é enviado)"
@@ -47,11 +57,15 @@ case "$MODE" in
     ;;
   *)
     echo "render_start: AGENT_MODE inválido: '$MODE' (use run ou dry-run)" >&2
-    kill "$DASHBOARD_PID"
+    stop_all
     exit 2
     ;;
 esac
 
-# Sai quando o primeiro processo que ainda roda terminar (o Render reinicia).
+# Sai quando o primeiro processo que ainda roda terminar (o Render reinicia),
+# encerrando o outro antes (nada fica órfão).
+set +e
 wait -n
-exit $?
+STATUS=$?
+stop_all
+exit "$STATUS"

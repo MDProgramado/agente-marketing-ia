@@ -223,6 +223,8 @@ def _m007_price_history_por_dia(conn: Connection) -> None:
         day = captured.astimezone(tz).strftime("%Y-%m-%d")
         key = (str(product_id), day)
         stamp = captured.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+        if price is None:
+            continue  # linha legada sem preço: não vira observação
         if key not in best or float(price) < best[key][0]:
             best[key] = (float(price), stamp)
 
@@ -291,6 +293,48 @@ def _m010_post_de_origem(conn: Connection) -> None:
         ))
 
 
+def _m011_lote_unico_por_horario(conn: Connection) -> None:
+    """whatsapp_batch: índice único (niche, slot). Duplicatas antigas mantidas, com aviso."""
+    if not _columns(conn, "whatsapp_batch"):
+        return
+    dups = conn.execute(text(
+        "SELECT COUNT(*) FROM (SELECT niche, slot FROM whatsapp_batch GROUP BY niche, slot HAVING COUNT(*) > 1)"
+    )).scalar()
+    if dups:
+        logger.warning(f"whatsapp_batch tem {dups} (nicho, horário) repetido(s): índice único não criado")
+        return
+    conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_whatsapp_batch_slot ON whatsapp_batch (niche, slot)"
+    ))
+
+
+# Tabelas temporárias das migrações que reconstroem tabela (CREATE x_new ->
+# copia -> DROP x -> RENAME). O SQLite não desfaz DDL nesse driver, então uma
+# migração interrompida pode deixar a x_new para trás.
+_REBUILT_TABLES = ("scheduled_posts", "sent_product", "price_history")
+
+
+def _recover_interrupted(conn: Connection) -> None:
+    """Limpa sobras de migração interrompida antes de tentar de novo.
+
+    * x_new e x existem: a cópia não terminou e a x original está intacta;
+      apaga a x_new e a migração roda de novo do zero;
+    * só x_new existe: caiu entre o DROP e o RENAME; a x_new é a cópia
+      completa e vira a x.
+    """
+    insp = inspect(conn)
+    for table in _REBUILT_TABLES:
+        temp = f"{table}_new"
+        if not insp.has_table(temp):
+            continue
+        if insp.has_table(table):
+            logger.warning(f"Migração interrompida: apagando a sobra {temp}")
+            conn.execute(text(f"DROP TABLE {temp}"))
+        else:
+            logger.warning(f"Migração interrompida: {temp} vira {table}")
+            conn.execute(text(f"ALTER TABLE {temp} RENAME TO {table}"))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
@@ -303,6 +347,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (8, "último envio por produto (cooldown)", _m008_ultimo_envio),
     (9, "status de revisão dos cupons", _m009_status_cupom),
     (10, "item do WhatsApp ligado ao post de origem", _m010_post_de_origem),
+    (11, "um lote do WhatsApp por nicho e horário", _m011_lote_unico_por_horario),
 ]
 
 
@@ -321,6 +366,7 @@ def run_migrations(conn: Connection) -> int:
         " applied_at DATETIME NOT NULL)"
     ))
     version = current_version(conn)
+    _recover_interrupted(conn)
     for number, name, migrate in MIGRATIONS:
         if number <= version:
             continue

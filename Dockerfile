@@ -15,7 +15,7 @@ COPY . .
 
 # Usuário sem privilégios; /app/data é o volume do banco.
 RUN useradd --create-home --uid 1000 app \
-    && mkdir -p /app/data \
+    && mkdir -p /app/data /app/data/wa \
     && chown -R app:app /app/data
 USER app
 

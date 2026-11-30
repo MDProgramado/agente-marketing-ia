@@ -202,3 +202,49 @@ def test_migracao_003_em_banco_que_ja_tinha_affiliate_conversion(tmp_path):
             "SELECT net_commission, commission_pending, commission_completed FROM affiliate_conversion"
         )).one()
         assert tuple(row) == (2.0, 0.0, 0.0)
+
+
+# --- robustez (relatório de testes) ---
+
+def test_sobra_de_migracao_interrompida_nao_trava_o_banco(tmp_path):
+    engine = make_legacy_db(tmp_path / "x.db")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE scheduled_posts_new (id INTEGER PRIMARY KEY)"))
+    with engine.begin() as conn:
+        assert run_migrations(conn) == MIGRATIONS[-1][0]
+        assert not inspect(conn).has_table("scheduled_posts_new")
+        assert conn.execute(text("SELECT COUNT(*) FROM scheduled_posts")).scalar() == 2
+
+
+def test_migracao_que_caiu_entre_drop_e_rename_recupera_a_copia(tmp_path):
+    engine = make_legacy_db(tmp_path / "x.db")
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE price_history RENAME TO price_history_new"))
+    with engine.begin() as conn:
+        run_migrations(conn)
+        assert conn.execute(text("SELECT COUNT(*) FROM price_history")).scalar() == 1
+
+
+def test_preco_nulo_no_historico_legado_e_ignorado(tmp_path):
+    engine = _engine(tmp_path / "x.db")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE price_history (id INTEGER PRIMARY KEY, product_id VARCHAR NOT NULL,"
+                          " price FLOAT, captured_at DATETIME NOT NULL)"))
+        conn.execute(text("INSERT INTO price_history VALUES (1, '1', NULL, :t), (2, '2', 10.0, :t)"), {"t": T0})
+    with engine.begin() as conn:
+        run_migrations(conn)
+        assert conn.execute(text("SELECT product_id FROM price_history")).scalars().all() == ["2"]
+
+
+def test_lote_do_whatsapp_unico_por_nicho_e_horario(tmp_path):
+    from sqlalchemy.exc import IntegrityError
+
+    engine = make_legacy_db(tmp_path / "x.db")
+    with engine.begin() as conn:
+        run_migrations(conn)
+    insert = text("INSERT INTO whatsapp_batch (niche, slot, status, text, item_count, created_at)"
+                  " VALUES ('pet', '2026-11-28T13', 'closed', '', 0, :t)")
+    with engine.begin() as conn:
+        conn.execute(insert, {"t": T0})
+    with pytest.raises(IntegrityError), engine.begin() as conn:
+        conn.execute(insert, {"t": T0})
