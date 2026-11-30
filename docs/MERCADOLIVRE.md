@@ -19,13 +19,19 @@ Shopee:
 
 1. Entre no Mercado Livre com a conta de afiliado.
 2. Abra a página do produto. Com a **Barra de Afiliados** ativa, use
-   "Compartilhar" / "Gerar link" e copie o link (`https://meli.la/...` ou um
-   link `mercadolivre.com.br/...`). A Central de Afiliados também gera links.
+   "Compartilhar" / "Gerar link" e copie o link curto (`https://meli.la/...`).
+   A Central de Afiliados também gera links.
 3. Anote o preço atual e, se houver, o cupom e a validade dele.
 
-O link precisa ser **https**, de `mercadolivre.com.br`, `mercadolivre.com` ou
-`meli.la`, e não pode ter parâmetros de rastreio de terceiros (`utm_*`,
-`af_*`...). O bot recusa o que não seguir isso.
+Regras do link (o bot recusa o que não seguir):
+- **https**, de `meli.la`, `mercadolivre.com.br` ou `mercadolivre.com`;
+- link longo do `mercadolivre.com.br` só com os parâmetros de afiliado
+  (`matt_tool`/`matt_word`). O **link cru do anúncio** é recusado, porque não
+  renderia comissão. Na dúvida, use o `meli.la`;
+- sem parâmetros de rastreio de terceiros (`utm_*`, `af_*`...), nem na
+  query nem depois do `#`;
+- sem usuário/senha (`@`), porta, espaço ou barra invertida;
+- até 300 caracteres (a legenda do Telegram tem limite de 1024).
 
 ## 2. Mande ao bot (só o ADMIN_CHAT_ID é aceito)
 
@@ -56,7 +62,9 @@ Exemplos:
   adivinha o que ela é.
 - **Preço:** `89,90`, `R$ 1.234,56` ou `89.90`.
 - **Cupom:** `CODIGO até DD/MM HH:MM` (ou `DD/MM/AAAA`, ou ISO). **A validade
-  é obrigatória**. Sem hora, vale até 23:59; o fuso é o `TIMEZONE`. O cupom
+  é obrigatória**. Sem hora, vale até 23:59 (também na data ISO); sem ano, é a
+  próxima ocorrência da data (em 29/12, `05/01` é janeiro do ano seguinte); o
+  fuso é o `TIMEZONE`. Validade a mais de 400 dias é recusada. O cupom
   entra ativo, preso a esse produto, e sai do post quando vencer.
 - **Preço riscado do ML** (opcional): `de 129,90`. Fica só como registro e
   **nunca** aparece como "de" no post. O "de" só aparece com o histórico
@@ -65,9 +73,12 @@ Exemplos:
 O bot responde com o número do post agendado, ou com o motivo de não ter
 agendado. Os motivos possíveis:
 - nicho sem canal;
-- produto enviado há pouco (cooldown);
-- título quase igual a um post recente do nicho;
+- produto já na fila, ou publicado há pouco (cooldown; post rejeitado ou
+  expirado não conta);
 - cupom vencido.
+
+Título parecido com um post recente do nicho **não bloqueia** a entrada
+manual (a escolha é sua): o bot só avisa "parece o mesmo produto do post #N".
 
 ## 3. O que muda em relação à Shopee
 
@@ -81,9 +92,14 @@ agendado. Os motivos possíveis:
 | Vendas e comissão no dashboard | sim (conversionReport) | não: confira na Central de Afiliados do ML |
 
 O histórico só cresce quando você manda a mesma oferta de novo em outros dias.
-Para o "de" aparecer, são precisos pelo menos 5 registros cobrindo 7 dias
-(`PRICE_HISTORY_MIN_POINTS` / `PRICE_HISTORY_MIN_DAYS`), com o preço atual
-abaixo do p25 da janela.
+Para o "de" aparecer, vale a mesma regra da Shopee:
+- pelo menos 5 registros cobrindo 7 dias (`PRICE_HISTORY_MIN_POINTS` /
+  `PRICE_HISTORY_MIN_DAYS`);
+- referência = mediana dos registros **sem os 3 dias mais recentes**, com
+  pelo menos 3 registros nessa base (`PRICE_REF_MIN_BASIS_POINTS`);
+- preço atual pelo menos 10% abaixo da referência (`REAL_PROMO_MIN_DROP_PCT`);
+- e abaixo do p25 de todos os registros da janela
+  (`REAL_PROMO_MAX_PERCENTILE`).
 
 **Como o agente reconhece o mesmo produto:**
 
