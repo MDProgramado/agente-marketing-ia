@@ -17,6 +17,7 @@ switch do envio automático do WhatsApp).
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -54,10 +55,16 @@ async def _set_state(key: str, value: str) -> None:
         await session.commit()
 
 
+def _parse_id(arg: str) -> int | None:
+    """Id numérico do comando (até 9 dígitos: cabe no INTEGER do SQLite)."""
+    arg = arg.strip()
+    return int(arg) if arg.isdigit() and len(arg) <= 9 else None
+
+
 async def _cmd_feito(arg: str) -> str:
-    if not arg.strip().isdigit():
+    batch_id = _parse_id(arg)
+    if batch_id is None:
         return "Uso: /feito <número do lote>"
-    batch_id = int(arg.strip())
     result = await mark_batch_posted(batch_id)
     if result == "ok":
         return f"✅ Lote #{batch_id} marcado como postado."
@@ -89,9 +96,9 @@ async def _cmd_cupons(_: str) -> str:
 def _review(approve: bool):
     async def handler(arg: str) -> str:
         name = "cupom_ok" if approve else "cupom_no"
-        if not arg.strip().isdigit():
+        coupon_id = _parse_id(arg)
+        if coupon_id is None:
             return f"Uso: /{name} <número do cupom>"
-        coupon_id = int(arg.strip())
         result = await review_coupon(coupon_id, approve)
         if result == "ok":
             return f"✅ Cupom #{coupon_id} aprovado." if approve else f"🚫 Cupom #{coupon_id} rejeitado."
@@ -141,7 +148,8 @@ class AdminBot:
         handler = self.handlers.get(name)
         reply = await handler(arg) if handler else f"Comando desconhecido. {await self._cmd_ajuda('')}"
         try:
-            await self.telegram.send_message(self.admin_chat_id, reply)
+            # parse_mode=HTML: "<número>" e campos digitados pelo admin precisam de escape.
+            await self.telegram.send_message(self.admin_chat_id, html.escape(reply, quote=False))
         except TelegramError as exc:
             logger.error(f"AdminBot: falha ao responder: {exc}")
         logger.info(f"AdminBot: /{name} executado")
