@@ -32,7 +32,7 @@ GOLDEN = {
         "🏷️ 76% de desconto na Shopee\n⭐ 5.0/5\n\n👉 https://s.shopee.com.br/abc"
     ),
     "promo": (
-        "<b>Fone</b>\nCopy boa 🎧 promoção\n\n🔻 <b>PROMOÇÃO</b>: preço abaixo da média recente\n"
+        "<b>Fone</b>\nCopy boa 🎧 promoção\n\n🔻 <b>PROMOÇÃO</b>: preço abaixo do habitual\n"
         "💰 R$ 1.234,50\n🏷️ 35% de desconto na Shopee\n⭐ 4.8/5\n\n👉 https://s.shopee.com.br/abc"
     ),
     "sem_desconto": "<b>Cabo</b>\nCopy boa 🎧\n\n💰 R$ 10,00\n\n👉 https://s.shopee.com.br/abc",
@@ -73,7 +73,7 @@ def test_offer_da_shopee_gera_a_mesma_legenda_que_o_modelo_antigo():
 
 def test_de_por_so_com_historico_proprio_riscado_e_com_nota():
     cap = build_offer_caption(_offer(price_ref=100.0, price_ref_type="own_history"), "", LINK)
-    assert "💰 <s>R$ 100,00</s> → <b>R$ 80,00</b> <i>(preço médio dos últimos 30 dias)</i>" in cap
+    assert "💰 <s>R$ 100,00</s> → <b>R$ 80,00</b> <i>(preço mediano dos últimos 30 dias)</i>" in cap
 
 
 @pytest.mark.parametrize("ref_type", ["was", "lowest"])
@@ -301,3 +301,14 @@ def test_agente_anexa_cupom_do_banco_no_post(fresh_db):
     assert f"<code>{esperado}</code>" in post.caption
     assert post.source == "shopee" and post.deal_kind == "regular"
     assert agent_mod.dedup_key(offer_from_shopee({"itemId": "1001", "productName": "x"})) == "1001"
+
+
+def test_notas_de_preco_usam_os_dias_que_o_historico_cobre():
+    from services.caption import build_offer_caption
+
+    offer = Offer(source="shopee", item_id="1", title="Fone", image=None, link_product=None, price_now=70.0,
+                  price_ref=100.0, price_ref_type="own_history", price_is_lowest=True, price_ref_days=8)
+    cap = build_offer_caption(offer, "", "https://s.shopee.com.br/x")
+    assert "(preço mediano dos últimos 8 dias)" in cap
+    assert "Menor preço dos últimos 8 dias" in cap
+    assert "30 dias" not in cap

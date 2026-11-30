@@ -97,6 +97,9 @@ class PromoResult(NamedTuple):
     # preço atual < percentil REAL_PROMO_MAX_PERCENTILE da janela (piso anti "preço habitual")
     percentile_ok: bool = False
     percentile_value: float | None = None
+    # dias cobertos pelo histórico (da observação mais antiga da janela até hoje):
+    # é o N honesto de "menor preço dos últimos N dias".
+    covered_days: int = 0
 
 
 def percentile(values: Iterable[float], pct: float) -> float:
@@ -163,15 +166,16 @@ def evaluate(
     floor = percentile(prices, settings.real_promo_max_percentile)
     percentile_ok = price_now < floor
 
-    enough = n >= min_points and (today_d - min(d for d, _ in window)).days >= min_days
+    covered = (today_d - min(d for d, _ in window)).days
+    enough = n >= min_points and covered >= min_days
     is_lowest = enough and price_now <= min(p for _, p in window)
     ref_cutoff = today_d - timedelta(days=exclude)
     ref_basis = [p for d, p in window if d < ref_cutoff]
     if not ref_basis:
-        return PromoResult(False, None, n, is_lowest, None, percentile_ok, floor)
+        return PromoResult(False, None, n, is_lowest, None, percentile_ok, floor, covered)
     ref = _median(ref_basis)
     if ref <= 0:
-        return PromoResult(False, None, n, is_lowest, None, percentile_ok, floor)
+        return PromoResult(False, None, n, is_lowest, None, percentile_ok, floor, covered)
     drop = (ref - price_now) / ref * 100.0
     is_real = (
         enough
@@ -179,7 +183,7 @@ def evaluate(
         and drop >= min_drop
         and percentile_ok
     )
-    return PromoResult(is_real, ref, n, is_lowest, drop, percentile_ok, floor)
+    return PromoResult(is_real, ref, n, is_lowest, drop, percentile_ok, floor, covered)
 
 
 def is_real_promotion(

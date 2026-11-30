@@ -49,12 +49,12 @@ def format_offer_whatsapp(offer: Offer, copy: str, link: str, *, now: datetime |
     if clean:
         lines.append(f"_{clean}_")
     if is_promo:
-        lines.append("🔻 *PROMOÇÃO*: preço abaixo da média recente")
+        lines.append("🔻 *PROMOÇÃO*: preço abaixo do habitual")
     if offer.price_now is not None:
         if offer.shows_from_to:
             lines.append(
                 f"💰 ~{format_brl(float(offer.price_ref))}~ → *{format_brl(float(offer.price_now))}* "
-                f"_({reference_note()})_"
+                f"_({reference_note(offer.price_ref_days)})_"
             )
         else:
             lines.append(f"💰 *{format_brl(float(offer.price_now))}*")
@@ -68,7 +68,7 @@ def format_offer_whatsapp(offer: Offer, copy: str, link: str, *, now: datetime |
         lines.append(coupon)
         lines.append(f"⏳ Cupom válido até {_format_local(offer.coupon_valid_until)}")
     if offer.price_is_lowest:
-        lines.append(f"📉 {lowest_note()}")
+        lines.append(f"📉 {lowest_note(offer.price_ref_days)}")
     if offer.rating:
         lines.append(f"⭐ {offer.rating:.1f}/5")
     lines.append(f"👉 {link}")
