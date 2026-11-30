@@ -101,7 +101,7 @@ def test_post_aguardando_aprovacao_nao_e_publicado(fresh_db):
     tg = Tg()
     run(SchedulerService(tg).process_pending_posts(NOW))
     assert tg.sent == []
-    run(op.approve_post(pid))
+    run(op.approve_post(pid, now=NOW))
     run(SchedulerService(tg).process_pending_posts(NOW))
     assert len(tg.sent) == 1
 

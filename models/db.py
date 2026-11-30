@@ -67,6 +67,8 @@ class ScheduledPost(SQLModel, table=True):
     # assistida; channel_id = "wa:<nicho>", status wa_queued → wa_batched).
     destination: str = Field(default="telegram", index=True)
     batch_id: int | None = Field(default=None, index=True)
+    # Item do WhatsApp: post do Telegram de origem (aprovação/rejeição valem para os dois).
+    parent_post_id: int | None = Field(default=None, index=True)
 
 
 class WhatsAppBatch(SQLModel, table=True):

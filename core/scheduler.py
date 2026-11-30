@@ -100,10 +100,28 @@ class SchedulerService:
                 .where(
                     ScheduledPost.status == "pending",
                     ScheduledPost.deal_kind != FLASH,
-                    ScheduledPost.created_at < limit,
+                    # scheduled_time: renovado no approve_post (prazo conta da aprovação).
+                    ScheduledPost.scheduled_time < limit,
                 )
                 .values(status="expired")
             )
+            # Aprovação esquecida: o post e o item do WhatsApp ligado expiram juntos.
+            approval_limit = now - timedelta(hours=settings.approval_ttl_hours)
+            stale_ids = (await session.execute(
+                select(ScheduledPost.id).where(
+                    ScheduledPost.status == "awaiting_approval",
+                    ScheduledPost.created_at < approval_limit,
+                )
+            )).scalars().all()
+            if stale_ids:
+                await session.execute(
+                    update(ScheduledPost).where(ScheduledPost.id.in_(stale_ids)).values(status="expired")
+                )
+                await session.execute(
+                    update(ScheduledPost)
+                    .where(ScheduledPost.parent_post_id.in_(stale_ids), ScheduledPost.status == "wa_held")
+                    .values(status="expired")
+                )
             flash_cutoff = now + timedelta(minutes=settings.flash_min_remaining_minutes)
             flash = await session.execute(
                 update(ScheduledPost)
