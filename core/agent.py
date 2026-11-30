@@ -202,9 +202,12 @@ class MarketingAgent:
             return replace(
                 offer, price_ref=res.ref, price_ref_type="own_history",
                 price_is_lowest=res.is_lowest, price_ref_points=res.n,
+                price_ref_days=res.covered_days,
             )
         # Sem queda real, o "preço original" do marketplace nunca vira "de".
-        return replace(offer, price_is_lowest=res.is_lowest, price_ref_points=res.n)
+        return replace(
+            offer, price_is_lowest=res.is_lowest, price_ref_points=res.n, price_ref_days=res.covered_days,
+        )
 
     # --- Canal ---
     @staticmethod

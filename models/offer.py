@@ -65,6 +65,8 @@ class Offer:
     # Preenchidos pela regra de queda real (services/price_history.evaluate).
     price_is_lowest: bool = False
     price_ref_points: int | None = None
+    # Dias cobertos pelo histórico próprio (N das notas "últimos N dias").
+    price_ref_days: int | None = None
 
     def __post_init__(self) -> None:
         if self.source not in SOURCES:

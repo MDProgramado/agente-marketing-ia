@@ -88,7 +88,7 @@ def test_formato_whatsapp_regra_de_por_e_cupom():
     text = format_offer_whatsapp(
         _offer(price_ref=100.0, price_ref_type="own_history", coupon_code="FONE10", coupon_min_value=50.0,
                coupon_valid_until=now + timedelta(hours=3), price_is_lowest=True), "", LINK, now=now)
-    assert "💰 ~R$ 100,00~ → *R$ 80,00* _(preço médio dos últimos 30 dias)_" in text
+    assert "💰 ~R$ 100,00~ → *R$ 80,00* _(preço mediano dos últimos 30 dias)_" in text
     assert "📉 Menor preço dos últimos 30 dias" in text
     assert "🎟️ Cupom: *FONE10* (compras a partir de R$ 50,00)" in text
     for ref_type in ("was", "lowest", "list", "seller_discount"):
