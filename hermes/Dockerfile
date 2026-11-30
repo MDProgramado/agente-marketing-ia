@@ -11,10 +11,11 @@ USER root
 WORKDIR /opt/agente
 
 # Só o necessário para o servidor MCP e o health check (sem o agente inteiro,
-# sem tokens). Dependências com versão exata em requirements-mcp.txt.
-COPY requirements-mcp.txt ./
+# sem tokens). Versões e hashes em requirements-mcp.lock (as mesmas do
+# requirements.lock do agente): o pip recusa qualquer pacote que não bata.
+COPY requirements-mcp.lock ./
 RUN python3 -m venv /opt/agente-venv \
-    && /opt/agente-venv/bin/pip install --no-cache-dir -r requirements-mcp.txt
+    && /opt/agente-venv/bin/pip install --no-cache-dir --require-hashes -r requirements-mcp.lock
 
 COPY config ./config
 COPY core/__init__.py core/health.py core/operator.py ./core/

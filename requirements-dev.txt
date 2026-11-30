@@ -1,3 +1,5 @@
-pytest
-pytest-cov
-ruff
+# Ferramentas de teste e lint (CI e máquina local). Versões exatas: o CI não
+# muda de comportamento sozinho quando sai versão nova.
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.6

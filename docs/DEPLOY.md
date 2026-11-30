@@ -190,7 +190,11 @@ Agende com `crontab -e` (ex.: diariamente às 3h) e copie os backups para fora d
   dependências (diretas e indiretas), com marcadores de plataforma, então o
   mesmo arquivo vale no Linux (Docker) e no Windows. O Dockerfile instala só
   dele (`pip install --require-hashes -r requirements.lock`).
-- `requirements-mcp.txt`: o mínimo do servidor MCP para a imagem do Hermes.
+- `requirements-mcp.txt` / `requirements-mcp.lock`: o mínimo do servidor MCP
+  para a imagem do Hermes. O `.txt` só lista os nomes; o `.lock` (com hashes)
+  sai do `requirements.lock`, então as versões são as mesmas que os testes
+  usam. O `tests/test_locks.py` falha se os dois locks divergirem.
+- `requirements-dev.txt`: pytest, pytest-cov e ruff com versão exata.
 
 Para atualizar (ex.: depois de mudar o `requirements.txt`):
 
@@ -198,13 +202,15 @@ Para atualizar (ex.: depois de mudar o `requirements.txt`):
 pip install uv
 # --exclude-newer: não aceita versões publicadas nas últimas 2 semanas
 uv pip compile requirements.txt --universal --python-version 3.12 --generate-hashes   --exclude-newer "$(date -u -d '14 days ago' +%Y-%m-%d)" --no-header -o requirements.lock
+# o lock do MCP segue o do agente (sempre depois do anterior):
+uv pip compile requirements-mcp.txt -c requirements.lock --universal --python-version 3.12 --generate-hashes --no-header -o requirements-mcp.lock
 ```
 
 Depois, teste numa venv limpa antes de commitar:
 
 ```bash
 python -m venv /tmp/venv-lock && /tmp/venv-lock/bin/pip install -r requirements.lock
-/tmp/venv-lock/bin/pip install pytest pytest-cov && /tmp/venv-lock/bin/python -m pytest
+/tmp/venv-lock/bin/pip install -r requirements-dev.txt && /tmp/venv-lock/bin/python -m pytest
 ```
 
 ## 12. Rotação de chaves
