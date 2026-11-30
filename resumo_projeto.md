@@ -1,27 +1,46 @@
 # Resumo do Projeto: `agente_google_trends`
 
-## Visão Geral
+## Visão geral
 
-Agente Python assíncrono que descobre produtos da Shopee pela API oficial de afiliados, calcula um score determinístico com dados reais, gera link curto de afiliado e publica foto + legenda em canais do Telegram por nicho. Alvo futuro: Mercado Livre e WhatsApp.
+Agente Python assíncrono de afiliados que:
+
+- descobre produtos da Shopee pela API oficial de afiliados (GraphQL assinado
+  com SHA256);
+- recebe ofertas do Mercado Livre por entrada manual no bot (`/ml`), porque o
+  ML não tem API de afiliado;
+- decide o que postar com regras determinísticas: score, histórico de preço
+  próprio, cooldown e filtro de quase duplicados. O LLM só escreve uma frase
+  de copy;
+- publica foto + legenda nos canais do Telegram por nicho e monta lotes para o
+  Canal do WhatsApp (fila assistida e, opcionalmente, envio não oficial);
+- mede pedidos e comissão por post (`conversionReport`) e mostra tudo num
+  dashboard;
+- pode ser operado pelo Hermes Agent via MCP (6 ferramentas auditadas).
 
 ## Fluxo
 
 ```mermaid
 graph TD
-    A["Loop principal (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia nicho (config/niches.py)"]
-    B --> C["ShopeeService.search_products: productOfferV2"]
-    C --> D["scoring.calculate_score: vendas, nota, desconto, comissão"]
-    D --> E{"score >= MIN_SCORE e tem imagem?"}
-    E -->|Não| X["Pula"]
-    E -->|Sim| F["is_real_promotion: mediana de price_history"]
-    F --> G["ShopeeService.generate_short_link (productLink)"]
-    G -->|recusado| X
-    G --> H["CaptionService: LLM gera só a frase de copy"]
-    H --> I["build_post_caption: preço/desconto/link em código"]
-    I --> J["scheduled_posts (pending, com nicho/canal/sub_ids/preço)"]
-    J --> K["SchedulerService: limites por canal, claim pending→sending"]
-    K --> L["TelegramService.send_photo no canal do nicho"]
-    M["MetricsJob (a cada 6h)"] --> N["conversionReport → affiliate_conversion → product_performance"]
+    A["Ciclo (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia nicho com canal"]
+    B --> C["ShopeeAdapter.search_offers"]
+    M0["/ml do admin"] --> C2["ManualMarketplaceAdapter (link validado)"]
+    W0["Watchlist 03:00"] --> W1["get_offers_by_ids (item a item)"]
+    C --> R["record_observations: 1 preço por item por dia"]
+    C2 --> R
+    W1 --> R
+    R --> D["score + quase duplicados + cooldown"]
+    D --> E["evaluate: queda real? (mediana sem 3 dias, ≥10%, abaixo do p25)"]
+    E --> F["link de afiliado (API oficial / link do admin no ML)"]
+    F --> G["LLM: só a frase de copy"]
+    G --> H["legenda montada em código"]
+    H --> I{"REQUIRE_APPROVAL?"}
+    I -->|sim| J["awaiting_approval (+ item do WhatsApp em wa_held)"]
+    I -->|não| K["pending (+ item do WhatsApp em wa_queued)"]
+    J -->|approve_post| K
+    K --> L["SchedulerService: cota, intervalo, janela, pausa → Telegram"]
+    L --> S["published → sent_product (cooldown)"]
+    K --> Q["WhatsAppQueueSink: lotes por nicho nas horas do digest → admin"]
+    MJ["MetricsJob (6 h)"] --> MP["conversionReport → product_performance por post"]
 ```
 
 ## Estrutura
@@ -29,49 +48,57 @@ graph TD
 | Caminho | Função |
 |---------|--------|
 | `main.py` | Entrypoint (`--dry-run` simula um ciclo sem gravar nem enviar) |
-| `core/agent.py` | `MarketingAgent`: descoberta, score, promoção, link, copy, agendamento |
-| `core/scheduler.py` | `SchedulerService`: publica no máximo uma vez, com limite diário, intervalo e janela por canal |
-| `core/metrics.py` | `MetricsJob`: atribui pedidos/comissão a cada post pelo sub_id `p<id>` |
-| `services/shopee.py` | Cliente GraphQL próprio da Shopee Affiliate Open API (assinatura SHA256, retry no erro 10030) |
-| `services/scoring.py` | Score determinístico e regra de queda real de preço |
-| `services/caption.py` | Copy via LLM (sanitizada) e montagem determinística da legenda |
-| `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
-| `models/db.py` | Tabelas SQLModel |
-| `models/migrations.py` | Migrações versionadas (`schema_version`) |
-| `models/schemas.py` | `ProductOpportunity` |
-| `config/settings.py` | Configuração via `.env` (`pydantic-settings`) e engine do banco |
-| `config/niches.py` | `NICHES`: nicho → keywords; o canal de cada nicho vem de `TELEGRAM_CHANNELS` |
-| `docker-compose.yml` | Serviços `agent` e `dashboard`, volume do banco, healthchecks |
-| `docs/DEPLOY.md` | Deploy em VPS Linux com proxy reverso HTTPS |
-| `dashboard/app.py` | Dashboard FastAPI com HTTP Basic: métricas por nicho e canal |
-| `scripts/smoke_shopee.py` | Smoke test com credenciais reais (`--introspect` mostra o schema) |
-| `scripts/debug_telegram.py` | Diagnóstico do bot do Telegram |
-| `tests/` | Testes pytest (APIs mockadas com `httpx.MockTransport`) |
-| `models/offer.py` | `Offer` normalizado (multi-marketplace: preço de referência tipado, cupom, relâmpago) |
-| `services/marketplaces/` | Interface `MarketplaceAdapter` e `ShopeeAdapter` |
-| `services/coupons.py` | Cupons do banco (única fonte de código de cupom) |
-| `services/sinks/` | Entrega: `TelegramSink`, `WhatsAppQueueSink` (lotes para o admin), `WhatsAppUnofficialSink` |
-| `services/whatsapp_format.py` | Oferta em texto de WhatsApp (sem HTML) |
-| `core/admin_bot.py` | Comandos do admin no Telegram (`/feito`, `/lotes`, `/wa_off`...) |
+| `core/agent.py` | `MarketingAgent`: ciclo, relâmpago, `/ml`, cooldown, agendamento |
+| `core/scheduler.py` | Publica no máximo uma vez por post; cota, intervalo, janela, pausa e expiração |
+| `core/sent.py` | Registro de envio (`sent_product`), gravado só quando o post sai |
+| `core/watchlist.py` | Consulta diária de preços por id, em rodízio |
+| `core/metrics.py` | Atribui pedidos/comissão a cada post pelo sub_id `p<id>` |
+| `core/admin_bot.py` | Comandos do admin no Telegram (`/ml`, `/feito`, `/lotes`, `/cupons`, `/wa_off`...) |
 | `core/operator.py`, `mcp_server/` | As 6 operações do operador e o servidor MCP (stdio) |
 | `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
+| `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
+| `services/marketplaces/` | `MarketplaceAdapter`, `ShopeeAdapter` e o adapter manual do ML |
+| `services/price_history.py` | Histórico de preço e a regra de queda real |
+| `services/dedup.py` | Quase duplicados pelo título (ver `docs/DEDUP.md`) |
+| `services/caption.py`, `services/whatsapp_format.py` | Copy via LLM (sanitizada) e legendas montadas em código |
+| `services/coupons.py` | Cupons do banco (única fonte de código de cupom) |
+| `services/sinks/` | Entrega: Telegram, fila assistida do WhatsApp, envio não oficial |
+| `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
+| `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
+| `config/` | Configuração via `.env` (validada ao iniciar) e nichos |
+| `dashboard/app.py` | Dashboard FastAPI com HTTP Basic |
 | `whatsapp_sender/` | Serviço Node isolado (Baileys) para envio não oficial, desligado por padrão |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
-| `docs/WHATSAPP.md`, `docs/HERMES.md` | Guias da fila do WhatsApp e do Hermes |
+| `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, início no Render |
+| `docs/` | Deploy (VPS e Render), WhatsApp, Hermes, Mercado Livre, quase duplicados |
+| `tests/` | pytest (APIs mockadas com `httpx.MockTransport`; nenhum teste usa rede) |
 
 ## Regras
 
-Ver `AGENTS.md`: link de afiliado sempre pela API oficial, nada de URL crua nem parâmetros de tracking de terceiros, e o LLM nunca decide preço, desconto ou link.
+Ver `AGENTS.md`:
+
+- link de afiliado pela API oficial (exceção documentada: o link do ML vem do
+  admin e é validado);
+- nada de URL crua nem parâmetros de rastreio de terceiros;
+- o LLM nunca decide preço, desconto, cupom ou link;
+- "de/por" só com queda real no histórico próprio.
 
 ## Status dos posts
 
-`draft` → `pending` → `sending` → `published` | `failed` (não saiu) | `unknown` (pode ter saído; nunca reenviado automaticamente). Também `link_refused`, `expired`, `cancelled`.
+- Telegram: `draft` → (`awaiting_approval` →) `pending` → `sending` →
+  `published` | `failed` (não saiu) | `unknown` (pode ter saído; nunca
+  reenviado automaticamente). Também `link_refused`, `expired`, `rejected`,
+  `cancelled`.
+- WhatsApp: `draft` → (`wa_held` →) `wa_queued` → `wa_batched`; também
+  `expired` e `rejected`.
 
 ## Desenvolvimento
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.lock -r requirements-dev.txt
 pytest
+ruff check .
 python -c "import main"
 python main.py --dry-run
+python scripts/simulate_price_history.py   # 10 dias simulados da regra de preço
 ```
