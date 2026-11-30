@@ -27,6 +27,23 @@ if not settings.dashboard_password:
 
 sync_engine = create_sync_engine()
 app = FastAPI(title="Marketing Agent Dashboard", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+_SECURITY_HEADERS = {
+    # Ninguém embute o dashboard num iframe (clickjacking).
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+@app.middleware("http")
+async def _security_headers(request, call_next):
+    response = await call_next(request)
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 _basic = HTTPBasic(realm="dashboard")
 
 

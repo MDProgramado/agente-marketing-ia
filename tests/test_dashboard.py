@@ -75,3 +75,10 @@ def test_api_products(fresh_db):
     _seed()
     data = client.get("/api/products", auth=AUTH).json()
     assert {d["post_id"] for d in data} == {1, 2}
+
+
+def test_respostas_tem_cabecalhos_de_seguranca(fresh_db):
+    for r in (client.get("/health"), client.get("/")):
+        assert r.headers["X-Frame-Options"] == "DENY"
+        assert r.headers["X-Content-Type-Options"] == "nosniff"
+        assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]

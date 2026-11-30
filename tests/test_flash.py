@@ -231,3 +231,26 @@ def test_relampago_grava_observacao_de_preco(fresh_db):
     run(_agent(adapter).run_flash(now=NOW))
     o = adapter.offers[0]
     assert run(get_observations(o.source, o.item_id, today=local_day(NOW + timedelta(days=1))))
+
+
+def test_fim_da_relampago_com_fuso_e_gravado_em_utc(fresh_db):
+    """13:00-03:00 é 16:00 UTC; o SQLite descarta o fuso, então gravamos em UTC."""
+    from datetime import timezone
+
+    brt = timezone(timedelta(hours=-3))
+    ends = (NOW + timedelta(hours=2)).astimezone(brt)
+    adapter = FlashAdapter([_flash("1", timedelta(0), deal_ends_at=ends)])
+    assert run(_agent(adapter).run_flash(now=NOW)) == 1
+
+    async def stored():
+        async with AsyncSession(engine) as s:
+            return (await s.execute(select(ScheduledPost))).scalars().one().deal_ends_at
+
+    assert run(stored()).replace(tzinfo=UTC) == NOW + timedelta(hours=2)
+    run(SchedulerService(object()).expire_stale(NOW + timedelta(hours=1)))
+
+    async def status():
+        async with AsyncSession(engine) as s:
+            return (await s.execute(select(ScheduledPost))).scalars().one().status
+
+    assert run(status()) != "expired"

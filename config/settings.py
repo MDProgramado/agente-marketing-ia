@@ -229,6 +229,54 @@ class Settings(BaseSettings):
             raise ValueError("WHATSAPP_DIGEST_HOURS precisa de horas entre 0 e 23")
         return sorted(set(value))
 
+    # Valor fora da faixa faria a regra de preço/dedup levantar exceção em toda
+    # oferta (ou aceitar tudo): melhor falhar ao iniciar, com o nome da variável.
+    @field_validator("real_promo_max_percentile")
+    @classmethod
+    def _percentil(cls, value: float) -> float:
+        if not 0 < value <= 100:
+            raise ValueError("REAL_PROMO_MAX_PERCENTILE deve estar entre 0 (exclusivo) e 100")
+        return value
+
+    @field_validator("real_promo_min_drop_pct", "repost_min_drop_pct")
+    @classmethod
+    def _percentual(cls, value: float) -> float:
+        if not 0 <= value < 100:
+            raise ValueError("REAL_PROMO_MIN_DROP_PCT e REPOST_MIN_DROP_PCT devem estar entre 0 e 100")
+        return value
+
+    @field_validator("near_duplicate_threshold")
+    @classmethod
+    def _limiar(cls, value: float) -> float:
+        if not 0 < value <= 1:
+            raise ValueError("NEAR_DUPLICATE_THRESHOLD deve estar entre 0 (exclusivo) e 1")
+        return value
+
+    @field_validator("score_weight_sales", "score_weight_rating", "score_weight_discount", "score_weight_commission")
+    @classmethod
+    def _peso(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("os pesos do score (SCORE_WEIGHT_*) não podem ser negativos")
+        return value
+
+    @field_validator("watchlist_hour")
+    @classmethod
+    def _hora_watchlist(cls, value: int) -> int:
+        if not 0 <= value <= 23:
+            raise ValueError("WATCHLIST_HOUR deve estar entre 0 e 23")
+        return value
+
+    @field_validator(
+        "price_history_min_points", "price_history_window_days", "price_ref_min_basis_points",
+        "max_posts_per_cycle", "max_posts_per_channel_per_day", "pending_ttl_hours", "approval_ttl_hours",
+        "repost_cooldown_days", "price_history_retention_days",
+    )
+    @classmethod
+    def _positivo(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("deve ser um inteiro maior que zero")
+        return value
+
     @field_validator("whatsapp_digest_size")
     @classmethod
     def _tamanho_lote(cls, value: int) -> int:

@@ -180,6 +180,7 @@ class CaptionService:
         O LLM recebe só o nome do produto: nunca preço, desconto, link ou cupom.
         """
         name = product.title if isinstance(product, Offer) else product.product_name
+        source = product.source if isinstance(product, Offer) else "shopee"
         prompt = (
             f"Produto: {name}\n\n"
             "Escreva UMA frase curta (até 160 caracteres) em português para "
@@ -200,11 +201,14 @@ class CaptionService:
                 temperature=0.7,
                 max_tokens=100,
             )
-            return (response.choices[0].message.content or "").strip()
+            text = (response.choices[0].message.content or "").strip()
+            return text or self._fallback_copy(source)
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"Falha ao gerar copy via LLM ({type(exc).__name__}); usando fallback")
-            return self._fallback_copy()
+            return self._fallback_copy(source)
 
     @staticmethod
-    def _fallback_copy() -> str:
-        return "🔥 Achado da Shopee para conferir!"
+    def _fallback_copy(source: str | None = None) -> str:
+        """Frase reserva sem citar marketplace errado (oferta do ML não diz "Shopee")."""
+        label = SOURCE_LABELS.get(source or "")
+        return f"🔥 Achado {label} para conferir!" if label else "🔥 Achado para conferir!"

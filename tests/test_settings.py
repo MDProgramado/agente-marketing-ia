@@ -35,3 +35,15 @@ def test_vazio_vira_dict_vazio():
 def test_erros_legiveis(raw, trecho):
     with pytest.raises(ValidationError, match=trecho):
         _make(raw)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("real_promo_max_percentile", 0), ("real_promo_max_percentile", 150),
+    ("real_promo_min_drop_pct", -1), ("repost_min_drop_pct", 100),
+    ("near_duplicate_threshold", 0), ("near_duplicate_threshold", 1.5),
+    ("score_weight_sales", -0.1), ("watchlist_hour", 24),
+    ("price_history_min_points", 0), ("approval_ttl_hours", 0),
+])
+def test_configuracao_fora_da_faixa_falha_ao_iniciar(field, value):
+    with pytest.raises(ValidationError, match=field):
+        Settings(_env_file=None, **BASE, **{field: value})
