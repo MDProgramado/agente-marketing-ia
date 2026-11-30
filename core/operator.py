@@ -158,14 +158,23 @@ def _post_id(value: Any) -> int:
 
 
 # --- 3. approve_post ---
-async def approve_post(post_id: int) -> dict[str, Any]:
+async def approve_post(post_id: int, now: datetime | None = None) -> dict[str, Any]:
     post_id = _post_id(post_id)
+    now = now or datetime.now(UTC)
     async with AsyncSession(engine) as session:
         result = await session.execute(
             update(ScheduledPost)
             .where(ScheduledPost.id == post_id, ScheduledPost.status == "awaiting_approval")
-            .values(status="pending")
+            # O prazo da fila conta a partir da aprovação, não da criação.
+            .values(status="pending", scheduled_time=now)
         )
+        if result.rowcount == 1:
+            # Libera o item do WhatsApp ligado a este post.
+            await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.parent_post_id == post_id, ScheduledPost.status == "wa_held")
+                .values(status="wa_queued", created_at=now)
+            )
         await session.commit()
         if result.rowcount != 1:
             post = await session.get(ScheduledPost, post_id)
@@ -186,6 +195,16 @@ async def reject_post(post_id: int, reason: str = "") -> dict[str, Any]:
             .where(ScheduledPost.id == post_id, ScheduledPost.status.in_(("awaiting_approval", "pending")))
             .values(status="rejected")
         )
+        if result.rowcount == 1:
+            # Rejeita junto o item do WhatsApp ainda não postado.
+            await session.execute(
+                update(ScheduledPost)
+                .where(
+                    ScheduledPost.parent_post_id == post_id,
+                    ScheduledPost.status.in_(("wa_held", "wa_queued")),
+                )
+                .values(status="rejected")
+            )
         await session.commit()
         if result.rowcount != 1:
             post = await session.get(ScheduledPost, post_id)

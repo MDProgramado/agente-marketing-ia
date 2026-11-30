@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     timezone: str = "America/Sao_Paulo"
     # Posts pendentes há mais que isso viram "expired" (preço pode ter mudado).
     pending_ttl_hours: int = 24
+    # Posts aguardando aprovação há mais que isso expiram (com o item do WhatsApp ligado).
+    approval_ttl_hours: int = 48
 
     # Pista de ofertas relâmpago (deal_kind="flash"), separada da fila normal:
     # busca a cada FLASH_POLL_MINUTES (só em marketplaces que identificam

@@ -282,6 +282,15 @@ def _m009_status_cupom(conn: Connection) -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_coupon_status ON coupon (status)"))
 
 
+def _m010_post_de_origem(conn: Connection) -> None:
+    """scheduled_posts ganha parent_post_id (item do WhatsApp → post do Telegram)."""
+    _add_missing_columns(conn, "scheduled_posts", {"parent_post_id": "INTEGER"})
+    if _columns(conn, "scheduled_posts"):
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_scheduled_posts_parent_post_id ON scheduled_posts (parent_post_id)"
+        ))
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (1, "scheduled_posts com foto e legenda", _m001_scheduled_posts_foto),
     (2, "consolida sent_product e adiciona atribuição", _m002_consolida_e_atribuicao),
@@ -293,6 +302,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (7, "histórico de preço por fonte, item e dia", _m007_price_history_por_dia),
     (8, "último envio por produto (cooldown)", _m008_ultimo_envio),
     (9, "status de revisão dos cupons", _m009_status_cupom),
+    (10, "item do WhatsApp ligado ao post de origem", _m010_post_de_origem),
 ]
 
 

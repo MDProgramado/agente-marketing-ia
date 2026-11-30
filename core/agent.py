@@ -376,11 +376,18 @@ class MarketingAgent:
         )
         self.last_post_id = post_id
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
-        await self._queue_whatsapp(offer, niche, copy)
+        await self._queue_whatsapp(offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval")
         return True
 
-    async def _queue_whatsapp(self, offer: Offer, niche: str, copy: str) -> int | None:
-        """Item da fila assistida do WhatsApp: link curto PRÓPRIO (sub_ids "wa")."""
+    async def _queue_whatsapp(
+        self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False
+    ) -> int | None:
+        """Item da fila assistida do WhatsApp: link curto PRÓPRIO (sub_ids "wa").
+
+        Com ``held=True`` (post do Telegram aguardando aprovação) o item fica em
+        ``wa_held`` e só entra na fila quando o post for aprovado (approve_post);
+        rejeição ou expiração do post cancelam o item junto.
+        """
         sink = getattr(self, "whatsapp", None)
         if sink is None:
             return None
@@ -390,6 +397,7 @@ class MarketingAgent:
         async with AsyncSession(engine) as session:
             post = await session.get(ScheduledPost, post_id)
             post.sub_ids = json.dumps(sub_ids)
+            post.parent_post_id = parent_post_id
             if not link:
                 post.status = "link_refused"
             else:
@@ -403,6 +411,13 @@ class MarketingAgent:
             session.expunge(post)
         if post.status != "draft":
             return None
+        if held:
+            async with AsyncSession(engine) as session:
+                held_post = await session.get(ScheduledPost, post_id)
+                held_post.status = "wa_held"
+                await session.commit()
+            logger.info(f"⏸️ Oferta {post_id} do WhatsApp aguardando a aprovação do post {parent_post_id}")
+            return post_id
         await sink.send(post)
         logger.info(f"🟢 Oferta {post_id} na fila do WhatsApp ({niche})")
         return post_id
