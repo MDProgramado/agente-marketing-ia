@@ -563,7 +563,12 @@ class MarketingAgent:
             offers = await adapter.search_flash_offers()
         except MarketplaceError as exc:
             logger.error(f"Falha ao buscar relâmpago ({adapter.source}): {exc}")
+            await record_marketplace_result(adapter.source, ok=False, error=f"relâmpago: {exc}")
             return 0
+        if not dry_run:
+            # Relâmpago também alimenta o histórico de preço (como o ciclo normal).
+            niches = {(o.source, o.item_id): self.niche_for(o) for o in offers}
+            await record_observations(offers, now=now, niches=niches)
         scheduled = 0
         for offer in offers:
             if offer.deal_kind != "flash":

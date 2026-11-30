@@ -28,7 +28,7 @@ from loguru import logger
 
 from config.settings import settings
 from models.offer import Offer
-from services.marketplaces.base import MarketplaceAdapter
+from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
 from services.shopee import OPEN_ENDED_PERIOD_YEAR, ShopeeService
 
 
@@ -94,20 +94,34 @@ class ShopeeAdapter(MarketplaceAdapter):
         return offer_from_shopee(await self.service.product_offer(shop_id, item_id))
 
     async def get_offers_by_ids(self, ids: list[str]) -> list[Offer]:
-        """Watchlist: uma consulta productOfferV2(itemId) por item (a API não aceita lista)."""
-        for item_id in ids:
-            int(item_id)  # itemId da Shopee é numérico: falha cedo com ValueError
+        """Watchlist: uma consulta productOfferV2(itemId) por item (a API não aceita lista).
+
+        Cada item é isolado: id inválido ou erro da API num item é registrado e
+        pulado. Só se TODOS os itens falharem o erro sobe (conta no alerta de
+        saúde e o lote é tentado de novo).
+        """
+        valid = [i for i in ids if str(i).isdigit()]  # itemId da Shopee é numérico
+        for bad in set(ids) - set(valid):
+            logger.warning(f"Watchlist: id da Shopee inválido ignorado: {bad!r}")
         offers: list[Offer] = []
-        for i, item_id in enumerate(ids):
+        failures: list[MarketplaceError] = []
+        for i, item_id in enumerate(valid):
             if i and WATCHLIST_REQUEST_INTERVAL:
                 await asyncio.sleep(WATCHLIST_REQUEST_INTERVAL)
-            node = await self.service.offer_by_item_id(item_id)
+            try:
+                node = await self.service.offer_by_item_id(item_id)
+            except MarketplaceError as exc:
+                logger.warning(f"Watchlist: item {item_id} falhou: {exc}")
+                failures.append(exc)
+                continue
             if node is None:
                 continue
             try:
                 offers.append(offer_from_shopee(node))
             except (ValueError, TypeError) as exc:
                 logger.warning(f"Watchlist: oferta {item_id} ignorada (dados inválidos): {exc}")
+        if valid and len(failures) == len(valid):
+            raise failures[-1]
         return offers
 
     async def make_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
