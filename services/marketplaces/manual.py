@@ -10,8 +10,8 @@ Campos extras opcionais, em qualquer ordem depois do link:
     ANÚNCIO (contendo MLB...). Dá um id estável ao produto: links meli.la
     diferentes do mesmo produto compartilham histórico de preço e cooldown.
     Sem isso, o id de um link meli.la é um hash do próprio link;
-  * cupom:  ``CODIGO até 31/12 23:59`` (validade OBRIGATÓRIA; sem ano = ano
-    corrente; sem hora = 23:59; fuso TIMEZONE);
+  * cupom:  ``CODIGO até 31/12 23:59`` (validade OBRIGATÓRIA; sem ano = a
+    próxima ocorrência da data; sem hora = 23:59; fuso TIMEZONE);
   * imagem: URL https de imagem (.jpg/.png/.webp... ou mlstatic.com), ou
     a foto junto, na mesma mensagem. URL https que não é imagem nem anúncio
     com MLB dá erro (não adivinhamos);
@@ -21,7 +21,10 @@ Campos extras opcionais, em qualquer ordem depois do link:
 
 Regras:
   * link precisa ser https em mercadolivre.com.br / mercadolivre.com / meli.la
-    (e subdomínios), sem parâmetros de rastreio de terceiros (utm_*, af_*...);
+    (e subdomínios), sem parâmetros de rastreio de terceiros (utm_*, af_*...),
+    sem usuário/porta/barra invertida e com até 300 caracteres. Link longo do
+    mercadolivre.com.br só com os parâmetros de afiliado (matt_tool/matt_word):
+    o link cru do anúncio não renderia comissão;
   * o "link de afiliado" do post é o próprio link enviado: sem API, não há
     link curto nem sub_ids, então as vendas do ML não entram no conversionReport.
 """
@@ -30,7 +33,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -43,6 +46,11 @@ from services.marketplaces.base import MarketplaceAdapter
 SOURCE = "mercadolivre"
 ALLOWED_HOSTS = ("mercadolivre.com.br", "mercadolivre.com", "meli.la")
 _TRACKING_PREFIXES = ("utm_", "af_", "fbclid", "gclid")
+# Parâmetros do link de afiliado longo do ML (formato observado nos links da
+# Barra de Afiliados; o link curto meli.la é o caminho recomendado).
+_AFFILIATE_PARAMS = frozenset({"matt_tool", "matt_word"})
+MAX_LINK_LEN = 300  # legenda do Telegram tem limite de 1024
+MAX_COUPON_DAYS = 400
 _ITEM_RE = re.compile(r"MLB-?(\d{6,})", re.I)
 _INFORMED_RE = re.compile(r"^de\s+(.+)$", re.I)
 _MLB_FIELD_RE = re.compile(r"^mlb\s+(\S+)$", re.I)
@@ -88,27 +96,59 @@ def parse_price(text: str) -> float:
     elif raw.count(".") > 1 or re.fullmatch(r"\d{1,3}(\.\d{3})+", raw):
         raw = raw.replace(".", "")
     try:
-        value = float(raw)
+        value = round(float(raw), 2)
     except ValueError:
         raise ManualEntryError(f"preço inválido: {text!r} (ex.: 89,90)") from None
+    # Depois do arredondamento: "0,001" vira 0,00 e não pode passar.
     if value <= 0:
         raise ManualEntryError("preço precisa ser maior que zero")
-    return round(value, 2)
+    return value
+
+
+def _safe_https(url: str) -> bool:
+    """https sem truques que façam o navegador ir para outro host.
+
+    Recusa barra invertida, espaço, usuário/senha ("@") e porta: com eles o
+    host lido pelo urlsplit pode não ser o host que o navegador abre
+    ("https://evil.com\\@meli.la/x").
+    """
+    if any(c in url for c in "\\ \t\r\n@"):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return parts.scheme == "https" and port is None and parts.netloc.lower() == (parts.hostname or "")
 
 
 def validate_link(url: str) -> str:
-    """Link de afiliado do ML: https, domínio permitido, sem rastreio de terceiros."""
+    """Link de afiliado do ML: https, domínio permitido, sem rastreio de terceiros.
+
+    Aceita o link curto ``meli.la`` ou um link do mercadolivre.com.br que traga
+    os parâmetros de afiliado (``matt_tool``/``matt_word``). Link do anúncio sem
+    eles é recusado: não renderia comissão.
+    """
     url = (url or "").strip()
+    if len(url) > MAX_LINK_LEN:
+        raise ManualEntryError(f"link muito longo (máximo {MAX_LINK_LEN} caracteres): use o link curto meli.la")
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
+    if not _safe_https(url) or not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
         raise ManualEntryError(
             "link não permitido: use o link de afiliado do Mercado Livre (https, "
             "mercadolivre.com.br ou meli.la)"
         )
-    bad = [k for k, _ in parse_qsl(parts.query, keep_blank_values=True) if k.lower().startswith(_TRACKING_PREFIXES)]
+    params = parse_qsl(parts.query, keep_blank_values=True) + parse_qsl(parts.fragment, keep_blank_values=True)
+    bad = [k for k, _ in params if k.lower().startswith(_TRACKING_PREFIXES)]
     if bad:
         raise ManualEntryError(f"link com rastreio de terceiros ({', '.join(bad)}): gere o link de afiliado limpo")
+    is_short = host == "meli.la" or host.endswith(".meli.la")
+    if not is_short and not any(k.lower() in _AFFILIATE_PARAMS for k, _ in params):
+        raise ManualEntryError(
+            "isso parece o link do anúncio, não o de afiliado (sem comissão). Gere o link na Barra de "
+            "Afiliados (meli.la/...). Para dar o id do produto, mande a URL do anúncio como campo extra"
+        )
     return url
 
 
@@ -120,30 +160,52 @@ def item_id_from_link(url: str) -> str:
     return "link-" + hashlib.sha1(url.rstrip("/").lower().encode()).hexdigest()[:16]
 
 
+_BR_DATE_RE = re.compile(r"^(\d{1,2})/(\d{1,2})(?:/(\d{4}))?(?:\s+(\d{1,2}):(\d{2}))?$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
 def parse_validity(text: str, now: datetime) -> datetime:
-    """'31/12 23:59' | '31/12/2026' | '2026-12-31T23:59' → datetime com fuso (TIMEZONE)."""
+    """'31/12 23:59' | '31/12/2026' | '2026-12-31[T23:59]' → datetime em UTC.
+
+    Fuso: TIMEZONE. Sem hora = 23:59 (também na data ISO). Sem ano = a
+    próxima ocorrência da data (em 29/12, "05/01" é janeiro do ano seguinte).
+    """
     text = (text or "").strip()
     if not text:
         raise ManualEntryError("cupom sem validade: use CODIGO até DD/MM HH:MM")
     tz = ZoneInfo(settings.timezone)
     local_now = now.astimezone(tz)
+    invalid = ManualEntryError(f"validade do cupom inválida: {text!r} (use DD/MM HH:MM)")
+    if _ISO_DATE_RE.match(text):
+        text = f"{text}T23:59"
     try:
         dt = datetime.fromisoformat(text)
         return (dt if dt.tzinfo else dt.replace(tzinfo=tz)).astimezone(UTC)
     except ValueError:
         pass
-    for fmt, has_year, has_time in (
-        ("%d/%m/%Y %H:%M", True, True), ("%d/%m/%Y", True, False),
-        ("%d/%m %H:%M", False, True), ("%d/%m", False, False),
-    ):
-        try:
-            parsed = datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        year = parsed.year if has_year else local_now.year
-        hour, minute = (parsed.hour, parsed.minute) if has_time else (23, 59)
-        return datetime(year, parsed.month, parsed.day, hour, minute, tzinfo=tz).astimezone(UTC)
-    raise ManualEntryError(f"validade do cupom inválida: {text!r} (use DD/MM HH:MM)")
+    match = _BR_DATE_RE.match(text)
+    if not match:
+        raise invalid
+    day, month, year, hour, minute = match.groups()
+    hour, minute = (int(hour), int(minute)) if hour else (23, 59)
+
+    def build(y: int) -> datetime:
+        return datetime(y, int(month), int(day), hour, minute, tzinfo=tz)
+
+    try:
+        if year:
+            return build(int(year)).astimezone(UTC)
+        # Sem ano: a próxima data válida a partir de hoje (cobre virada de ano e 29/02).
+        for y in range(local_now.year, local_now.year + 5):
+            try:
+                dt = build(y)
+            except ValueError:
+                continue
+            if dt > local_now:
+                return dt.astimezone(UTC)
+    except ValueError:
+        pass
+    raise invalid
 
 
 def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime | None = None) -> ManualEntry:
@@ -174,8 +236,8 @@ def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime |
             explicit_id = f"MLB{code.group(1)}"
             continue
         if extra.lower().startswith("http"):
-            if urlsplit(extra).scheme != "https":
-                raise ManualEntryError("a URL precisa ser https")
+            if not _safe_https(extra):
+                raise ManualEntryError("a URL precisa ser https, sem usuário, porta ou barra invertida")
             if is_image_url(extra):
                 image = image or extra
             elif _allowed_host(extra) and _ITEM_RE.search(extra):
@@ -201,6 +263,8 @@ def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime |
         coupon_until = parse_validity(match.group(2) or "", now)
         if coupon_until <= now:
             raise ManualEntryError("a validade do cupom já passou")
+        if coupon_until > now + timedelta(days=MAX_COUPON_DAYS):
+            raise ManualEntryError("validade do cupom distante demais: confira a data")
 
     if not image:
         raise ManualEntryError("falta a imagem: mande a foto junto com o comando ou uma URL https")

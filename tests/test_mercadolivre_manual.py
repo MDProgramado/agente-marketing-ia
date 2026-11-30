@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,7 +23,7 @@ from services.marketplaces.manual import (
 from tests.test_whatsapp_queue import ADMIN, FakeTelegram
 
 NOW = datetime(2026, 11, 28, 15, 0, tzinfo=UTC)  # 12:00 em São Paulo
-LINK = "https://produto.mercadolivre.com.br/MLB-1234567890-fone-bluetooth-_JM"
+LINK = "https://produto.mercadolivre.com.br/MLB-1234567890-fone-bluetooth-_JM?matt_tool=12345678&matt_word=afiliado"
 SHORT = "https://meli.la/1AbCdEf"
 PHOTO = "AgACAgEAAxkBAAIB-file-id"
 
@@ -68,9 +69,9 @@ def test_parse_price(text, valor):
     ("tecnologia | Fone | 89,90 | https://amazon.com.br/x", "link não permitido"),
     ("tecnologia | Fone | 89,90 | http://produto.mercadolivre.com.br/MLB-1", "link não permitido"),
     ("tecnologia | Fone | 89,90 | https://mercadolivre.com.br.golpe.com/x", "link não permitido"),
-    ("tecnologia | Fone | 89,90 | " + LINK + "?utm_source=x", "rastreio"),
+    ("tecnologia | Fone | 89,90 | " + LINK + "&utm_source=x", "rastreio"),
     ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10", "sem validade"),
-    ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10 até 01/11 10:00", "já passou"),
+    ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10 até 01/11/2026 10:00", "já passou"),
     ("tecnologia | Fone | 89,90 | " + LINK + " | FONE10 até amanhã", "validade do cupom inválida"),
     ("tecnologia | Fone | 89,90 | " + LINK, "falta a imagem"),
     ("tecnologia | Fone | 89,90 | " + LINK + " | http://img.com/x.jpg", "https"),
@@ -92,7 +93,7 @@ def test_preco_riscado_informado_nunca_vira_de():
 
 def test_validacao_de_link_e_id():
     assert validate_link(SHORT) == SHORT
-    assert validate_link("https://www.mercadolivre.com.br/p/MLB123456789") == "https://www.mercadolivre.com.br/p/MLB123456789"
+    assert validate_link("https://www.mercadolivre.com.br/p/MLB123456789?matt_tool=1") == "https://www.mercadolivre.com.br/p/MLB123456789?matt_tool=1"
     assert item_id_from_link("https://www.mercadolivre.com.br/p/MLB123456789") == "MLB123456789"
     assert item_id_from_link(SHORT) == item_id_from_link(SHORT + "/")  # estável
 
@@ -137,7 +138,7 @@ def test_oferta_manual_atravessa_o_fluxo(fresh_db):
     (post,) = run(_all(ScheduledPost))
     assert (post.source, post.item_id, post.status) == ("mercadolivre", "MLB1234567890", "pending")
     assert post.image_url == PHOTO
-    assert post.affiliate_link == LINK and LINK in post.caption
+    assert post.affiliate_link == LINK and html.escape(LINK) in post.caption
     assert "<code>ML10</code>" in post.caption
     (coupon,) = run(_all(Coupon))
     assert (coupon.source, coupon.status, coupon.item_id) == ("mercadolivre", "active", "MLB1234567890")
@@ -287,3 +288,64 @@ def test_aviso_de_provavel_repeticao_sem_bloquear(fresh_db):
     assert reply.startswith("✅")  # não bloqueia
     assert f"parece o mesmo produto do post #{first_id}" in reply
     assert len(run(_all(ScheduledPost))) == 2
+
+
+# --- validação reforçada (relatório de testes) ---
+
+@pytest.mark.parametrize("url", [
+    r"https://evil.com\@mercadolivre.com.br/x?matt_tool=1",
+    r"https://evil.com\.meli.la/x",
+    "https://user:pw@meli.la/x",
+    "https://meli.la:8443/x",
+    "https://meli.la/a b",
+])
+def test_link_com_truque_de_host_e_recusado(url):
+    with pytest.raises(ManualEntryError, match="link não permitido"):
+        validate_link(url)
+
+
+def test_link_cru_do_anuncio_e_recusado_e_meli_la_aceito():
+    with pytest.raises(ManualEntryError, match="link do anúncio"):
+        validate_link("https://produto.mercadolivre.com.br/MLB-1234567890-fone-_JM")
+    assert validate_link("https://meli.la/1AbCdEf") == "https://meli.la/1AbCdEf"
+
+
+def test_utm_no_fragmento_e_recusado():
+    with pytest.raises(ManualEntryError, match="rastreio"):
+        validate_link("https://meli.la/abc#utm_source=x")
+
+
+def test_link_longo_demais_e_recusado():
+    with pytest.raises(ManualEntryError, match="muito longo"):
+        validate_link("https://meli.la/" + "a" * 400)
+
+
+def test_preco_que_arredonda_para_zero_e_recusado():
+    with pytest.raises(ManualEntryError, match="maior que zero"):
+        parse_price("0,001")
+
+
+def test_validade_sem_ano_vira_o_ano_seguinte_na_virada():
+    from services.marketplaces.manual import parse_validity
+
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=UTC)
+    dt = parse_validity("05/01", now)
+    assert (dt.year, dt.month, dt.day) == (2027, 1, 6)  # 05/01 23:59 em São Paulo = 06/01 02:59 UTC
+
+
+def test_29_de_fevereiro_sem_ano_usa_o_proximo_ano_bissexto():
+    from services.marketplaces.manual import parse_validity
+
+    dt = parse_validity("29/02 12:00", datetime(2027, 6, 1, tzinfo=UTC))
+    assert (dt.year, dt.month, dt.day) == (2028, 2, 29)
+
+
+def test_data_iso_sem_hora_vale_ate_23_59():
+    from services.marketplaces.manual import parse_validity
+
+    assert parse_validity("2026-12-31", NOW) == parse_validity("31/12/2026", NOW)
+
+
+def test_validade_distante_demais_e_recusada():
+    with pytest.raises(ManualEntryError, match="distante"):
+        parse_ml_command(f"tecnologia | Fone | 89,90 | {LINK} | FONE10 até 31/12/2999", photo_file_id=PHOTO, now=NOW)
