@@ -319,3 +319,66 @@ def test_sort_type_zero_usa_relevancia():
         assert asyncio.run(service.search_products("fone", sort_type=0)) == []
     finally:
         asyncio.run(_aclose(service))
+
+
+@pytest.fixture
+def sem_espera(monkeypatch):
+    from tenacity import wait_none
+
+    monkeypatch.setattr(ShopeeService._execute.retry, "wait", wait_none())
+
+
+def test_erro_de_rede_vira_shopee_api_error(sem_espera):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("sem rede", request=request)
+
+    service = _make_service(handler)
+    try:
+        with pytest.raises(ShopeeAPIError, match="rede") as exc:
+            asyncio.run(service.generate_short_link("https://shopee.com.br/produto/123"))
+    finally:
+        asyncio.run(_aclose(service))
+    assert exc.value.code == "network"
+
+
+def test_http_503_e_429_tem_retry(sem_espera):
+    respostas = [
+        httpx.Response(503, text="indisponível"),
+        httpx.Response(429, text="devagar"),
+        _json_response(200, {"data": {"generateShortLink": {"shortLink": "https://shope.ee/ok"}}}),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return respostas.pop(0)
+
+    service = _make_service(handler)
+    try:
+        assert asyncio.run(service.generate_short_link("https://shopee.com.br/produto/123")) == "https://shope.ee/ok"
+    finally:
+        asyncio.run(_aclose(service))
+    assert respostas == []
+
+
+def test_http_400_nao_tem_retry(sem_espera):
+    chamadas = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        chamadas["n"] += 1
+        return httpx.Response(400, text="ruim")
+
+    service = _make_service(handler)
+    try:
+        with pytest.raises(ShopeeAPIError, match="HTTP 400"):
+            asyncio.run(service.generate_short_link("https://shopee.com.br/produto/123"))
+    finally:
+        asyncio.run(_aclose(service))
+    assert chamadas["n"] == 1
+
+
+def test_resposta_que_nao_e_json_vira_shopee_api_error(sem_espera):
+    service = _make_service(lambda request: httpx.Response(200, text="<html>"))
+    try:
+        with pytest.raises(ShopeeAPIError, match="JSON"):
+            asyncio.run(service.generate_short_link("https://shopee.com.br/produto/123"))
+    finally:
+        asyncio.run(_aclose(service))

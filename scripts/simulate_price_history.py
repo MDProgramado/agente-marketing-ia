@@ -35,12 +35,12 @@ os.environ.setdefault("SHOPEE_API_APP_ID", "sim")
 os.environ.setdefault("SHOPEE_API_SECRET", "sim")
 
 from loguru import logger  # noqa: E402
-from sqlalchemy import update  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 from sqlmodel import select  # noqa: E402
 
 from config.settings import engine  # noqa: E402
 from core.agent import MarketingAgent  # noqa: E402
+from core.scheduler import SchedulerService  # noqa: E402
 from models.db import ScheduledPost  # noqa: E402
 from models.migrations import run_migrations  # noqa: E402
 from models.offer import Offer  # noqa: E402
@@ -98,10 +98,10 @@ async def _new_posts(after_id: int) -> list[ScheduledPost]:
 async def _publish_all(now: datetime) -> None:
     """Faz o papel do scheduler: tudo que ficou pendente no dia é publicado."""
     async with AsyncSession(engine) as s:
-        await s.execute(
-            update(ScheduledPost).where(ScheduledPost.status == "pending").values(status="published", posted_at=now)
-        )
-        await s.commit()
+        ids = (await s.execute(select(ScheduledPost.id).where(ScheduledPost.status == "pending"))).scalars().all()
+    scheduler = SchedulerService(object())  # type: ignore[arg-type]
+    for pid in ids:
+        await scheduler._finish(pid, "published", None, now=now)
 
 
 def _price_line(caption: str) -> str:

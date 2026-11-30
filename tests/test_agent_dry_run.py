@@ -105,8 +105,8 @@ def test_ciclo_real_agenda_sem_enviar_e_sem_duplicar(fresh_db):
     assert post.price == 49.9
     assert json.loads(post.sub_ids) == ["tg", post.niche, f"p{post.id}"]
     assert calls["sub_ids"] == [["tg", post.niche, f"p{post.id}"]]
-    sent = asyncio.run(_all(SentProduct))
-    assert [(s.item_id, s.niche) for s in sent] == [("1001", post.niche)]
+    # O cooldown só é gravado quando o post sai (scheduler), não no agendamento.
+    assert asyncio.run(_all(SentProduct)) == []
 
     # Segundo ciclo com o mesmo item (mesmo com outro nome): não agenda de novo.
     agent2, _ = _make_agent([{**NODE, "productName": "Nome diferente"}])

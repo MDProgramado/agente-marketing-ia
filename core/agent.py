@@ -31,6 +31,7 @@ from core.admin_bot import AdminBot
 from core.health import record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
+from core.sent import sent_key
 from core.watchlist import WatchlistJob
 from models.db import ScheduledPost, SentProduct
 from models.migrations import run_migrations
@@ -59,7 +60,7 @@ class ConfigError(RuntimeError):
 
 def dedup_key(offer: Offer) -> str:
     """Chave de dedup/histórico. Shopee mantém o itemId puro (compatível com o banco)."""
-    return offer.item_id if offer.source == "shopee" else f"{offer.source}:{offer.item_id}"
+    return sent_key(offer.source, offer.item_id)
 
 
 def score_offer(offer: Offer) -> int:
@@ -264,7 +265,6 @@ class MarketingAgent:
         post_id: int,
         offer: Offer,
         niche: str,
-        score: int,
         *,
         status: str,
         sub_ids: list[str],
@@ -272,7 +272,7 @@ class MarketingAgent:
         affiliate_link: str = "",
         now: datetime | None = None,
     ) -> None:
-        """Fecha o draft: ``pending`` (+ registro de dedup), ``link_refused`` ou ``expired``."""
+        """Fecha o draft: ``pending``/``awaiting_approval``, ``link_refused``, ``expired`` ou ``failed``."""
         when = now or datetime.now(UTC)
         async with AsyncSession(engine) as session:
             post = await session.get(ScheduledPost, post_id)
@@ -281,16 +281,7 @@ class MarketingAgent:
             post.caption = caption
             post.affiliate_link = affiliate_link
             post.scheduled_time = when
-            if status in ("pending", "awaiting_approval"):
-                key = dedup_key(offer)
-                sent = (await session.execute(
-                    select(SentProduct).where(SentProduct.item_id == key)
-                )).scalars().first()
-                if sent is None:
-                    sent = SentProduct(item_id=key, product_name=offer.title, sent_at=when)
-                    session.add(sent)
-                sent.product_name, sent.score, sent.niche = offer.title, score, niche
-                sent.last_sent_at, sent.last_sent_price = when, offer.price_now
+            # O cooldown (sent_product) só é gravado quando o post sai (core/sent.py).
             await session.commit()
 
     # --- Processamento de uma única oferta ---
@@ -358,22 +349,28 @@ class MarketingAgent:
 
         post_id = await self._create_draft(offer, niche, channel_id, now=now)
         sub_ids = self._sub_ids(niche, post_id)
-        link = await self._resolve_affiliate_link(offer, sub_ids)
-        if not link:
-            await self._finish_post(post_id, offer, niche, score, status="link_refused", sub_ids=sub_ids, now=now)
-            return self._skip("o marketplace recusou o link de afiliado", offer)
-
-        copy = await self.caption.generate(offer, tone="entusiasmado")
         try:
-            caption = build_offer_caption(offer, copy, link)
-        except ExpiredCouponError as exc:
-            await self._finish_post(post_id, offer, niche, score, status="expired", sub_ids=sub_ids, now=now)
-            return self._skip(f"post {post_id} não agendado: {exc}", offer)
-        status = "awaiting_approval" if settings.require_approval else "pending"
-        await self._finish_post(
-            post_id, offer, niche, score, status=status, sub_ids=sub_ids, caption=caption,
-            affiliate_link=link, now=now,
-        )
+            link = await self._resolve_affiliate_link(offer, sub_ids)
+            if not link:
+                await self._finish_post(post_id, offer, niche, status="link_refused", sub_ids=sub_ids, now=now)
+                return self._skip("o marketplace recusou o link de afiliado", offer)
+
+            copy = await self.caption.generate(offer, tone="entusiasmado")
+            try:
+                caption = build_offer_caption(offer, copy, link)
+            except ExpiredCouponError as exc:
+                await self._finish_post(post_id, offer, niche, status="expired", sub_ids=sub_ids, now=now)
+                return self._skip(f"post {post_id} não agendado: {exc}", offer)
+            status = "awaiting_approval" if settings.require_approval else "pending"
+            await self._finish_post(
+                post_id, offer, niche, status=status, sub_ids=sub_ids, caption=caption,
+                affiliate_link=link, now=now,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Rascunho nunca fica órfão: um draft parado bloquearia o item para sempre.
+            await self._finish_post(post_id, offer, niche, status="failed", sub_ids=sub_ids, now=now)
+            logger.error(f"Post {post_id} ({offer.title}) falhou antes de agendar: {type(exc).__name__}: {exc}")
+            return self._skip(f"erro ao preparar o post {post_id}", offer)
         self.last_post_id = post_id
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
         await self._queue_whatsapp(offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval")
