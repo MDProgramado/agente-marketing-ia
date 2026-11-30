@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from config.settings import engine, settings
+from core.sent import record_sent
 from models.db import ChannelPause, ScheduledPost
 from services.sinks.base import Sink
 from services.sinks.telegram import TelegramSink
@@ -104,6 +105,12 @@ class SchedulerService:
                     ScheduledPost.scheduled_time < limit,
                 )
                 .values(status="expired")
+            )
+            # Rascunho parado há mais de 1 h (processo caiu no meio): libera o item.
+            await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.status == "draft", ScheduledPost.created_at < now - timedelta(hours=1))
+                .values(status="failed")
             )
             # Aprovação esquecida: o post e o item do WhatsApp ligado expiram juntos.
             approval_limit = now - timedelta(hours=settings.approval_ttl_hours)
@@ -197,15 +204,23 @@ class SchedulerService:
     async def _send(self, post: ScheduledPost) -> int | None:
         return await self.sink.send(post)
 
-    async def _finish(self, post_id: int, status: str, message_id: int | None = None) -> None:
+    async def _finish(
+        self, post_id: int, status: str, message_id: int | None = None, now: datetime | None = None
+    ) -> None:
+        when = now or datetime.now(UTC)
         async with AsyncSession(engine) as session:
             values: dict = {"status": status}
             if status == "published":
-                values["posted_at"] = datetime.now(UTC)
+                values["posted_at"] = when
                 values["telegram_message_id"] = message_id
             await session.execute(
                 update(ScheduledPost).where(ScheduledPost.id == post_id).values(**values)
             )
+            if status in ("published", "unknown"):
+                # Só o que pode ter saído conta para o cooldown de republicação.
+                post = await session.get(ScheduledPost, post_id)
+                if post is not None:
+                    await record_sent(session, post, when)
             await session.commit()
 
     async def _next_for_channel(self, channel_id: str, now: datetime) -> ScheduledPost | None:
@@ -285,15 +300,15 @@ class SchedulerService:
                 message_id = await self._send(post)
             except TelegramError as exc:
                 status = "unknown" if exc.uncertain else "failed"
-                await self._finish(post.id, status)
+                await self._finish(post.id, status, now=now)
                 logger.error(f"❌ Post {post.id} ({post.product_name}) → {status}: {exc}")
                 continue
             except Exception as exc:  # noqa: BLE001
-                await self._finish(post.id, "unknown")
+                await self._finish(post.id, "unknown", now=now)
                 logger.error(f"❌ Post {post.id} erro inesperado no envio → unknown: {exc}")
                 continue
 
-            await self._finish(post.id, "published", message_id)
+            await self._finish(post.id, "published", message_id, now=now)
             published += 1
             logger.success(f"✅ Post {post.id} publicado em {channel_id}: {post.product_name}")
         return published

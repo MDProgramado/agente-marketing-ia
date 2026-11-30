@@ -86,6 +86,11 @@ def test_republicacao_atualiza_ultimo_envio(fresh_db):
     _seed_history(100.0)
     run(_sent(3, 100.0))
     run(_agent(80).run(now=NOW))
+    # O último envio só muda quando o post sai de fato.
+    from core.scheduler import SchedulerService
+
+    post = run(_posts())[-1]
+    run(SchedulerService(object())._finish(post.id, "published", 1, now=NOW))
 
     async def row():
         async with AsyncSession(engine) as s:

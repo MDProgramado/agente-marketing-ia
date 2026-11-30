@@ -151,10 +151,12 @@ def test_oferta_manual_respeita_cooldown(fresh_db):
     assert run(agent.add_manual_offer(entry, now=NOW)).startswith("✅")
 
     async def publish():
+        from core.scheduler import SchedulerService
+
         async with AsyncSession(engine) as s:
-            for p in (await s.execute(select(ScheduledPost))).scalars():
-                p.status, p.posted_at = "published", NOW
-            await s.commit()
+            ids = (await s.execute(select(ScheduledPost.id))).scalars().all()
+        for pid in ids:
+            await SchedulerService(object())._finish(pid, "published", 1, now=NOW)
 
     run(publish())
     again = parse_ml_command(f"tecnologia | Fone | 85,00 | {LINK}", photo_file_id=PHOTO, now=NOW)
@@ -250,10 +252,12 @@ def test_dois_links_meli_la_com_mesmo_mlb_compartilham_historico_e_cooldown(fres
     assert run(agent.add_manual_offer(a, now=NOW)).startswith("✅")
 
     async def publish():
+        from core.scheduler import SchedulerService
+
         async with AsyncSession(engine) as s:
-            for p in (await s.execute(select(ScheduledPost))).scalars():
-                p.status, p.posted_at = "published", NOW
-            await s.commit()
+            ids = (await s.execute(select(ScheduledPost.id))).scalars().all()
+        for pid in ids:
+            await SchedulerService(object())._finish(pid, "published", 1, now=NOW)
 
     run(publish())
     b = parse_ml_command(f"tecnologia | Fone X | 87,00 | {SHORT_B} | mlb MLB-555666777", photo_file_id=PHOTO, now=NOW)

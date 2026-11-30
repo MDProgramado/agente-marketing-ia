@@ -174,8 +174,14 @@ def _auth_headers(app_id: str, secret: str, payload: str) -> dict[str, str]:
 TRANSIENT_CODES = {10000, 10030}
 
 
+# Falha de rede e HTTP 429/5xx também são passageiras (code em texto).
+TRANSIENT_HTTP = {"network", "429", "500", "502", "503", "504"}
+
+
 def _is_transient(error: BaseException) -> bool:
-    return isinstance(error, ShopeeAPIError) and error.code in TRANSIENT_CODES
+    return isinstance(error, ShopeeAPIError) and (
+        error.code in TRANSIENT_CODES or str(error.code) in TRANSIENT_HTTP
+    )
 
 
 # Campos usados por core/metrics.py. Validado na API real (2026-11-28,
@@ -244,15 +250,22 @@ class ShopeeService:
     ) -> dict[str, Any]:
         payload = _build_payload(query, variables)
         headers = _auth_headers(self._app_id, self._secret, payload)
-        response = await self._http.post(
-            API_URL, content=payload.encode("utf-8"), headers=headers
-        )
+        try:
+            response = await self._http.post(
+                API_URL, content=payload.encode("utf-8"), headers=headers
+            )
+        except httpx.HTTPError as exc:
+            # Vira MarketplaceError: o agente registra no alerta de saúde e segue.
+            raise ShopeeAPIError(f"falha de rede: {type(exc).__name__}", code="network") from None
         if response.status_code >= 400:
             raise ShopeeAPIError(
                 f"HTTP {response.status_code}: {response.text[:500]}",
                 code=str(response.status_code),
             )
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            raise ShopeeAPIError("resposta da Shopee não é JSON", code="bad_json") from None
         errors = data.get("errors")
         if errors:
             messages = []
