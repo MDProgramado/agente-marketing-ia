@@ -9,10 +9,11 @@ Comandos:
   /cupons        lista cupons pendentes de revisão (vindos do Hermes/MCP)
   /cupom_ok <id> aprova o cupom (passa a valer nos posts)
   /cupom_no <id> rejeita o cupom
-  /pendentes     lista posts aguardando aprovação e na fila (máx. 10)
+  /pendentes     lista posts aguardando aprovação e na fila (máx. 10), com prévia da legenda
+  /ver <id>      mostra a legenda completa e detalhes do post
   /aprovar <id>  aprova o post (e libera o item do WhatsApp ligado a ele)
   /rejeitar <id> [motivo]  rejeita o post (e o item do WhatsApp ainda não postado)
-  /aprovar_todos aprova os aguardando aprovação listados por /pendentes (máx. 10)
+  /aprovar_todos aprova só os posts aguardando aprovação vistos no último /pendentes (30 min)
   /ml ...        oferta manual do Mercado Livre (registrado pelo agente; ver docs/MERCADOLIVRE.md)
   /ajuda         mostra os comandos
 Os comandos de post reutilizam ``core.operator`` (mesma validação do MCP) e
@@ -26,7 +27,7 @@ import asyncio
 import html
 import re
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,17 +44,22 @@ OFFSET_KEY = "admin_bot_offset"
 ACTOR = "admin"
 POSTS_LIMIT = 10
 TITLE_MAX = 80
+CAPTION_PREVIEW_MAX = 250
+MAX_TELEGRAM_MESSAGE = 3900
+LISTED_TTL = timedelta(minutes=30)
+_TAG_RE = re.compile(r"<[^>]+>")
 # Argumentos mostrados no /ajuda.
 _USAGE = {
     "feito": "<lote>",
     "cupom_ok": "<id>",
     "cupom_no": "<id>",
+    "ver": "<id>",
     "aprovar": "<id>",
     "rejeitar": "<id> [motivo]",
 }
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.S)
 
-Handler = Callable[[str], Awaitable[str]]
+Handler = Callable[[str], Awaitable[str | list[str]]]
 
 
 async def _get_state(key: str) -> str | None:
@@ -77,6 +83,41 @@ def _parse_id(arg: str) -> int | None:
     """Id numérico do comando (até 9 dígitos: cabe no INTEGER do SQLite)."""
     arg = arg.strip()
     return int(arg) if arg.isdigit() and len(arg) <= 9 else None
+
+
+def strip_tags(text: str | None) -> str:
+    """Remove tags HTML e decodifica entidades para exibir texto puro ao admin."""
+    if not text:
+        return ""
+    return html.unescape(_TAG_RE.sub("", text))
+
+
+def _caption_preview(caption: str | None) -> str:
+    text = " ".join(strip_tags(caption).split())
+    if len(text) <= CAPTION_PREVIEW_MAX:
+        return text
+    return text[: CAPTION_PREVIEW_MAX - 1].rstrip() + "…"
+
+
+def split_messages(items: list[str], header: str, max_len: int = MAX_TELEGRAM_MESSAGE) -> list[str]:
+    """Divide itens em mensagens <= max_len, quebrando entre itens."""
+    messages: list[str] = []
+    current = header
+    for item in items:
+        candidate = f"{current}\n\n{item}" if current else item
+        if len(candidate) <= max_len:
+            current = candidate
+            continue
+        if current:
+            messages.append(current)
+            current = item
+        else:
+            current = item
+        if len(current) > max_len:
+            raise ValueError("item de mensagem maior que o limite")
+    if current:
+        messages.append(current)
+    return messages
 
 
 async def _cmd_feito(arg: str) -> str:
@@ -130,29 +171,6 @@ async def _op(tool: str, args: dict, fn):
     return await operator.audited(tool, args, fn, actor=ACTOR)
 
 
-async def _cmd_pendentes(_: str) -> str:
-    try:
-        posts = await _op("list_pending_posts", {"limit": POSTS_LIMIT},
-                          lambda: operator.list_pending_posts(POSTS_LIMIT))
-    except operator.OperatorError as exc:
-        return f"Não foi possível listar os posts: {exc}."
-    if not posts:
-        return "Nenhum post aguardando aprovação ou na fila."
-    lines = []
-    for p in posts:
-        status = "⏳ aguardando" if p["status"] == "awaiting_approval" else "🕒 na fila"
-        price = f"R$ {p['price']:.2f}" if p["price"] is not None else "sem preço"
-        coupon = f"cupom {p['coupon']}" if p["coupon"] else "sem cupom"
-        lines.append(
-            f"#{p['id']} · {status} · {p['niche'] or '-'}\n"
-            f"{p['product'][:TITLE_MAX]}\n{price} · {coupon}\n{p['link'] or 'sem link'}"
-        )
-    return (
-        "Posts pendentes (/aprovar <id>, /rejeitar <id> [motivo], /aprovar_todos):\n\n"
-        + "\n\n".join(lines)
-    )
-
-
 async def _cmd_aprovar(arg: str) -> str:
     post_id = _parse_id(arg)
     if post_id is None:
@@ -180,45 +198,23 @@ async def _cmd_rejeitar(arg: str) -> str:
     return f"🚫 Post #{post_id} rejeitado."
 
 
-async def _cmd_aprovar_todos(_: str) -> str:
-    try:
-        posts = await _op("list_pending_posts", {"limit": POSTS_LIMIT},
-                          lambda: operator.list_pending_posts(POSTS_LIMIT))
-    except operator.OperatorError as exc:
-        return f"Não foi possível listar os posts: {exc}."
-    ids = [p["id"] for p in posts if p["status"] == "awaiting_approval"]
-    if not ids:
-        return f"Nenhum post aguardando aprovação entre os {POSTS_LIMIT} de /pendentes."
-    ok: list[int] = []
-    failed: list[str] = []
-    for post_id in ids:
-        try:
-            await _op("approve_post", {"post_id": post_id},
-                      lambda post_id=post_id: operator.approve_post(post_id))
-            ok.append(post_id)
-        except operator.OperatorError as exc:
-            failed.append(f"#{post_id}: {exc}")
-    lines = [f"✅ {len(ok)} aprovado(s)" + (": " + ", ".join(f"#{i}" for i in ok) if ok else "")]
-    if failed:
-        lines.append(f"⚠️ {len(failed)} falha(s):")
-        lines.extend(failed)
-    return "\n".join(lines)
-
-
 class AdminBot:
     def __init__(self, telegram: TelegramService, admin_chat_id: str | None = None):
         self.telegram = telegram
         self.admin_chat_id = str(admin_chat_id or settings.admin_chat_id)
+        self.last_listed: list[int] = []
+        self.last_listed_at: datetime | None = None
         self.handlers: dict[str, Handler] = {
             "feito": _cmd_feito,
             "lotes": _cmd_lotes,
             "cupons": _cmd_cupons,
             "cupom_ok": _review(True),
             "cupom_no": _review(False),
-            "pendentes": _cmd_pendentes,
+            "pendentes": self._cmd_pendentes,
+            "ver": self._cmd_ver,
             "aprovar": _cmd_aprovar,
             "rejeitar": _cmd_rejeitar,
-            "aprovar_todos": _cmd_aprovar_todos,
+            "aprovar_todos": self._cmd_aprovar_todos,
         }
         self.handlers["ajuda"] = self._cmd_ajuda
         self.current_photo: str | None = None
@@ -231,8 +227,110 @@ class AdminBot:
             f"/{name}" + (f" {_USAGE[name]}" if name in _USAGE else "") for name in sorted(self.handlers)
         )
 
-    async def handle_update(self, update: dict) -> str | None:
-        """Processa um update. Retorna a resposta enviada (ou None se ignorado)."""
+    async def _cmd_pendentes(self, _: str) -> str | list[str]:
+        try:
+            posts = await _op(
+                "list_pending_posts",
+                {"limit": POSTS_LIMIT, "include_caption": True},
+                lambda: operator.list_pending_posts(POSTS_LIMIT, include_caption=True),
+            )
+        except operator.OperatorError as exc:
+            self.last_listed = []
+            self.last_listed_at = None
+            return f"Não foi possível listar os posts: {exc}."
+        if not posts:
+            self.last_listed = []
+            self.last_listed_at = None
+            return "Nenhum post aguardando aprovação ou na fila."
+        self.last_listed = [p["id"] for p in posts]
+        self.last_listed_at = datetime.now(UTC)
+        lines = []
+        for p in posts:
+            status = "⏳ aguardando" if p["status"] == "awaiting_approval" else "🕒 na fila"
+            price = f"R$ {p['price']:.2f}" if p["price"] is not None else "sem preço"
+            coupon = f"cupom {p['coupon']}" if p["coupon"] else "sem cupom"
+            preview = _caption_preview(p.get("caption", ""))
+            lines.append(
+                f"#{p['id']} · {status} · {p['niche'] or '-'}\n"
+                f"{p['product'][:TITLE_MAX]}\n{price} · {coupon}\n{p['link'] or 'sem link'}\n"
+                f"Texto: {preview or '(sem legenda)'}"
+            )
+        messages = split_messages(
+            lines,
+            "Posts pendentes (/ver <id>, /aprovar <id>, /rejeitar <id> [motivo], /aprovar_todos):",
+        )
+        return messages[0] if len(messages) == 1 else messages
+
+    async def _cmd_ver(self, arg: str) -> str:
+        post_id = _parse_id(arg)
+        if post_id is None:
+            return "Uso: /ver <número do post>"
+        try:
+            post = await _op("get_post", {"post_id": post_id}, lambda: operator.get_post(post_id))
+        except operator.OperatorError as exc:
+            return f"Post #{post_id}: {exc}."
+        status_map = {
+            "awaiting_approval": "aguardando aprovação",
+            "pending": "na fila",
+            "published": "publicado",
+            "rejected": "rejeitado",
+        }
+        status = status_map.get(post["status"], post["status"])
+        price = f"R$ {post['price']:.2f}" if post["price"] is not None else "sem preço"
+        coupon = post["coupon"] or "sem cupom"
+        caption = strip_tags(post.get("caption", "")) or "(sem legenda)"
+        return (
+            f"Post #{post['id']} · {status}\n"
+            f"Nicho: {post['niche'] or '-'}\n"
+            f"Preço: {price}\n"
+            f"Cupom: {coupon}\n"
+            f"Link: {post['link'] or 'sem link'}\n\n"
+            f"Legenda:\n{caption}"
+        )
+
+    async def _cmd_aprovar_todos(self, _: str) -> str:
+        if not self.last_listed or self.last_listed_at is None:
+            return "Rode /pendentes antes e confira a lista."
+        if datetime.now(UTC) - self.last_listed_at > LISTED_TTL:
+            self.last_listed = []
+            self.last_listed_at = None
+            return "Rode /pendentes antes e confira a lista."
+        listed_ids = list(self.last_listed)
+        self.last_listed = []
+        self.last_listed_at = None
+        ids: list[int] = []
+        failed: list[str] = []
+        for post_id in listed_ids:
+            try:
+                post = await _op("get_post", {"post_id": post_id}, lambda post_id=post_id: operator.get_post(post_id))
+            except operator.OperatorError as exc:
+                failed.append(f"#{post_id}: {exc}")
+                continue
+            if post["status"] == "awaiting_approval":
+                ids.append(post_id)
+        if not ids:
+            if failed:
+                return "Nenhum post aguardando aprovação na lista vista.\n⚠️ " + "; ".join(failed)
+            return "Nenhum post aguardando aprovação na lista vista."
+        ok: list[int] = []
+        for post_id in ids:
+            try:
+                await _op(
+                    "approve_post",
+                    {"post_id": post_id},
+                    lambda post_id=post_id: operator.approve_post(post_id),
+                )
+                ok.append(post_id)
+            except operator.OperatorError as exc:
+                failed.append(f"#{post_id}: {exc}")
+        lines = [f"✅ {len(ok)} aprovado(s)" + (": " + ", ".join(f"#{i}" for i in ok) if ok else "")]
+        if failed:
+            lines.append(f"⚠️ {len(failed)} falha(s):")
+            lines.extend(failed)
+        return "\n".join(lines)
+
+    async def handle_update(self, update: dict) -> str | list[str] | None:
+        """Processa um update. Retorna resposta(s) enviada(s) (ou None se ignorado)."""
         message = update.get("message") or {}
         chat_id = str((message.get("chat") or {}).get("id", ""))
         # Foto com legenda: o comando vem em "caption" e a foto em "photo"
@@ -251,11 +349,13 @@ class AdminBot:
         name, arg = match.group(1).lower(), match.group(2) or ""
         handler = self.handlers.get(name)
         reply = await handler(arg) if handler else f"Comando desconhecido. {await self._cmd_ajuda('')}"
-        try:
-            # parse_mode=HTML: "<número>" e campos digitados pelo admin precisam de escape.
-            await self.telegram.send_message(self.admin_chat_id, html.escape(reply, quote=False))
-        except TelegramError as exc:
-            logger.error(f"AdminBot: falha ao responder: {exc}")
+        messages = reply if isinstance(reply, list) else [reply]
+        for msg in messages:
+            try:
+                # parse_mode=HTML: "<número>" e campos digitados pelo admin precisam de escape.
+                await self.telegram.send_message(self.admin_chat_id, html.escape(msg, quote=False))
+            except TelegramError as exc:
+                logger.error(f"AdminBot: falha ao responder: {exc}")
         logger.info(f"AdminBot: /{name} executado")
         return reply
 

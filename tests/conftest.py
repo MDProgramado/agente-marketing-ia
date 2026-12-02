@@ -21,6 +21,7 @@ os.environ["DASHBOARD_PASSWORD"] = "senha-de-teste"
 os.environ["HEARTBEAT_PATH"] = ""
 os.environ.setdefault("SHOPEE_API_APP_ID", "test-app")
 os.environ.setdefault("SHOPEE_API_SECRET", "test-secret")
+os.environ["REQUIRE_APPROVAL"] = "false"
 
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402

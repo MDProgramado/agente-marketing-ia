@@ -61,7 +61,7 @@ class WhatsAppQueueSink(Sink):
 
     def __init__(self, telegram: TelegramService, admin_chat_id: str | None = None):
         self.telegram = telegram
-        self.admin_chat_id = admin_chat_id or settings.admin_chat_id
+        self.admin_chat_id = settings.admin_chat_id if admin_chat_id is None else admin_chat_id
         if not self.admin_chat_id:
             raise ValueError("WhatsAppQueueSink precisa de ADMIN_CHAT_ID")
 

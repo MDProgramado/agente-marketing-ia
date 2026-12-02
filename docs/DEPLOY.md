@@ -122,16 +122,17 @@ ignorados):
 
 | Comando | O que faz |
 |---|---|
-| `/pendentes` | lista até 10 posts aguardando aprovação ou na fila: id, nicho, título, preço, cupom e link |
+| `/pendentes` | lista até 10 posts aguardando aprovação ou na fila: id, nicho, título, preço, cupom, link e prévia da legenda (250 caracteres) |
+| `/ver <id>` | mostra a legenda completa (sem tags), status, nicho, preço, cupom e link |
 | `/aprovar <id>` | aprova o post (vai para a fila) e libera o item do WhatsApp ligado a ele |
 | `/rejeitar <id> [motivo]` | rejeita o post e o item do WhatsApp ainda não postado (motivo até 200 caracteres) |
-| `/aprovar_todos` | aprova os posts aguardando aprovação entre os 10 de `/pendentes` e resume sucessos e falhas |
+| `/aprovar_todos` | aprova só os posts aguardando aprovação vistos no último `/pendentes` (válido por 30 min; a lista é consumida) |
 | `/ajuda` | lista todos os comandos |
 
 Os comandos usam as mesmas funções das ferramentas MCP do Hermes (mesma
 validação) e ficam no `audit_log` com actor `admin`. `/aprovar_todos` só
-aprova o que `/pendentes` mostra; se a lista estiver cheia de posts já na
-fila, aprove os outros com `/aprovar <id>`.
+aprova ids do último `/pendentes`; rode `/pendentes` antes, confira a lista e,
+se ela expirou ou já foi consumida, rode `/pendentes` de novo.
 
 ## 7. Logs
 
