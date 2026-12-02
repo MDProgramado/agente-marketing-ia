@@ -128,9 +128,11 @@ async def get_stats(now: datetime | None = None) -> dict[str, Any]:
 
 
 # --- 2. list_pending_posts ---
-async def list_pending_posts(limit: int = 20) -> list[dict[str, Any]]:
+async def list_pending_posts(limit: int = 20, include_caption: bool = False) -> list[dict[str, Any]]:
     if not isinstance(limit, int) or not 1 <= limit <= 100:
         raise OperatorError("limit deve ser um inteiro entre 1 e 100")
+    if not isinstance(include_caption, bool):
+        raise OperatorError("include_caption deve ser booleano")
     async with AsyncSession(engine) as session:
         rows = (await session.execute(
             select(ScheduledPost)
@@ -141,8 +143,9 @@ async def list_pending_posts(limit: int = 20) -> list[dict[str, Any]]:
             .order_by(ScheduledPost.created_at, ScheduledPost.id)
             .limit(limit)
         )).scalars().all()
-    return [
-        {
+    items = []
+    for p in rows:
+        item = {
             "id": p.id,
             "status": p.status,
             "product": p.product_name[:120],
@@ -153,14 +156,35 @@ async def list_pending_posts(limit: int = 20) -> list[dict[str, Any]]:
             "link": p.affiliate_link,
             "created_at": _iso(p.created_at),
         }
-        for p in rows
-    ]
+        if include_caption:
+            item["caption"] = p.caption or ""
+        items.append(item)
+    return items
 
 
 def _post_id(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise OperatorError("post_id deve ser um inteiro positivo")
     return value
+
+
+async def get_post(post_id: int) -> dict[str, Any]:
+    post_id = _post_id(post_id)
+    async with AsyncSession(engine) as session:
+        post = await session.get(ScheduledPost, post_id)
+    if post is None:
+        raise OperatorError(f"post {post_id} não existe")
+    return {
+        "id": post.id,
+        "status": post.status,
+        "niche": post.niche,
+        "product": post.product_name,
+        "price": post.price,
+        "coupon": post.coupon_code,
+        "link": post.affiliate_link,
+        "deal_kind": post.deal_kind,
+        "caption": post.caption or "",
+    }
 
 
 # --- 3. approve_post ---

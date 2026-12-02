@@ -29,8 +29,18 @@ def run(coro):
 
 async def _post(status="awaiting_approval", channel="-100pet", niche="pet", **kw):
     async with AsyncSession(engine) as s:
-        p = ScheduledPost(product_name=f"P {status}", channel_id=channel, niche=niche, image_url="https://i",
-                          caption="c", scheduled_time=NOW, created_at=NOW, status=status, **kw)
+        data = {
+            "product_name": f"P {status}",
+            "channel_id": channel,
+            "niche": niche,
+            "image_url": "https://i",
+            "caption": "c",
+            "scheduled_time": NOW,
+            "created_at": NOW,
+            "status": status,
+        }
+        data.update(kw)
+        p = ScheduledPost(**data)
         s.add(p)
         await s.commit()
         await s.refresh(p)
@@ -53,6 +63,18 @@ def test_servidor_expoe_somente_as_seis_ferramentas():
     tools = run(server.list_tools())
     assert sorted(t.name for t in tools) == sorted(TOOLS)
     assert len(tools) == 6
+    list_tool = next(t for t in tools if t.name == "list_pending_posts")
+    schema = list_tool.inputSchema if hasattr(list_tool, "inputSchema") else list_tool.input_schema
+    assert "include_caption" not in str(schema)
+
+
+def test_list_pending_posts_do_mcp_nao_traz_caption(fresh_db):
+    run(_post(caption="<b>Oferta</b>"))
+    result = run(server.call_tool("list_pending_posts", {"limit": 10}))
+    assert not getattr(result, "is_error", False)
+    structured = result.structuredContent if hasattr(result, "structuredContent") else result.structured_content
+    items = structured["result"] if isinstance(structured, dict) and "result" in structured else structured
+    assert items and all("caption" not in item for item in items)
 
 
 def test_chamada_pelo_servidor_grava_auditoria(fresh_db):
@@ -86,6 +108,25 @@ def test_approve_e_reject(fresh_db):
             run(op.approve_post(bad))
     with pytest.raises(op.OperatorError, match="reason"):
         run(op.reject_post(a, "x" * 201))
+
+
+def test_get_post(fresh_db):
+    pid = run(_post(caption="<b>Oferta</b> &amp; top", price=9.9, coupon_code="CUPOM10",
+                    affiliate_link="https://s.shopee.com.br/a1"))
+    post = run(op.get_post(pid))
+    assert post["id"] == pid
+    assert post["caption"] == "<b>Oferta</b> &amp; top"
+    assert post["status"] == "awaiting_approval"
+    assert post["niche"] == "pet"
+    assert post["price"] == 9.9
+    assert post["coupon"] == "CUPOM10"
+    assert post["link"] == "https://s.shopee.com.br/a1"
+    assert post["deal_kind"] == "regular"
+    with pytest.raises(op.OperatorError, match="não existe"):
+        run(op.get_post(999))
+    for bad in (0, -1, "1", True):
+        with pytest.raises(op.OperatorError, match="inteiro positivo"):
+            run(op.get_post(bad))
 
 
 def test_post_aguardando_aprovacao_nao_e_publicado(fresh_db):
@@ -122,9 +163,14 @@ def test_list_pending_posts(fresh_db):
     run(_post(status="wa_queued"))
     posts = run(op.list_pending_posts(10))
     assert sorted(p["status"] for p in posts) == ["awaiting_approval", "pending"]
+    assert all("caption" not in p for p in posts)
+    posts_with_caption = run(op.list_pending_posts(10, include_caption=True))
+    assert all("caption" in p for p in posts_with_caption)
     for bad in (0, 101, "5"):
         with pytest.raises(op.OperatorError):
             run(op.list_pending_posts(bad))
+    with pytest.raises(op.OperatorError, match="include_caption"):
+        run(op.list_pending_posts(10, include_caption="sim"))
 
 
 # --- cupom ---

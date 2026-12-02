@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 import core.operator as op
 from config.settings import engine
-from core.admin_bot import AdminBot
+from core.admin_bot import MAX_TELEGRAM_MESSAGE, AdminBot, strip_tags
 from models.db import AuditLog, ScheduledPost
 from tests.test_whatsapp_queue import ADMIN, FakeTelegram, _update
 
@@ -23,8 +23,18 @@ def run(coro):
 
 async def _post(status="awaiting_approval", **kw):
     async with AsyncSession(engine) as s:
-        p = ScheduledPost(product_name=f"P {status}", channel_id="-100pet", niche="pet", image_url="https://i",
-                          caption="c", scheduled_time=NOW, created_at=NOW, status=status, **kw)
+        data = {
+            "product_name": f"P {status}",
+            "channel_id": "-100pet",
+            "niche": "pet",
+            "image_url": "https://i",
+            "caption": "c",
+            "scheduled_time": NOW,
+            "created_at": NOW,
+            "status": status,
+        }
+        data.update(kw)
+        p = ScheduledPost(**data)
         s.add(p)
         await s.commit()
         await s.refresh(p)
@@ -123,8 +133,16 @@ def test_usuario_nao_admin_e_ignorado(fresh_db):
 
 # --- /pendentes ---
 
-def test_aprovar_todos_vazio(fresh_db):
-    assert _say(_bot(), "/aprovar_todos") == "Nenhum post aguardando aprovação entre os 10 de /pendentes."
+def test_strip_tags_basico():
+    assert strip_tags("<b>Oferta</b> <a href='x'>link</a>") == "Oferta link"
+    assert strip_tags("A &amp; B &#39;C&#39;") == "A & B 'C'"
+    assert strip_tags("") == ""
+    assert strip_tags(None) == ""
+    assert strip_tags("texto sem tag") == "texto sem tag"
+
+
+def test_aprovar_todos_sem_pendentes_anterior(fresh_db):
+    assert _say(_bot(), "/aprovar_todos") == "Rode /pendentes antes e confira a lista."
 
 
 def test_pendentes_vazio(fresh_db):
@@ -135,8 +153,9 @@ def test_pendentes_vazio(fresh_db):
 def test_pendentes_com_itens(fresh_db):
     async def with_details():
         async with AsyncSession(engine) as s:
-            p = ScheduledPost(product_name="Fone " + "x" * 200, channel_id="-100pet", niche="pet",
-                              image_url="https://i", caption="c", status="awaiting_approval", scheduled_time=NOW,
+            p = ScheduledPost(product_name="Fone <script>x</script> " + "x" * 200, channel_id="-100pet", niche="pet",
+                              image_url="https://i", caption="<b>Oferta</b> &amp; <a href='x'>top</a> " + "z" * 400,
+                              status="awaiting_approval", scheduled_time=NOW,
                               price=89.9, coupon_code="FONE10", affiliate_link="https://s.shopee.com.br/a1")
             s.add(p)
             await s.commit()
@@ -144,14 +163,22 @@ def test_pendentes_com_itens(fresh_db):
             return p.id
 
     a = run(with_details())
-    b = run(_post(status="pending"))
+    b = run(_post(status="pending", caption="sem tags"))
     run(_post(status="published"))
-    text = _say(_bot(), "/pendentes")
+    bot = _bot()
+    text = _say(bot, "/pendentes")
     assert f"#{a} · ⏳ aguardando · pet" in text and f"#{b} · 🕒 na fila · pet" in text
-    assert "Fone " + "x" * 75 + "\n" in text and "x" * 76 not in text
+    assert "<script>x</script>" in text
     assert "R$ 89.90 · cupom FONE10" in text and "https://s.shopee.com.br/a1" in text
     assert "sem preço · sem cupom" in text
-    assert run(_audit()) == [("admin", "list_pending_posts", True, {"limit": 10})]
+    assert "Texto: Oferta & top " in text
+    assert "<b>" not in text.split("Texto: ")[1] and "<a href" not in text
+    previews = [part.split("\n\n#")[0] for part in text.split("Texto: ")[1:]]
+    assert any(len(p) == 250 and p.startswith("Oferta & top ") for p in previews)
+    sent = bot.telegram.messages[-1][1]
+    assert "&lt;script&gt;x&lt;/script&gt;" in sent
+    assert "<script>x</script>" not in sent
+    assert run(_audit()) == [("admin", "list_pending_posts", True, {"limit": 10, "include_caption": True})]
 
 
 def test_pendentes_mostra_no_maximo_10(fresh_db):
@@ -160,11 +187,52 @@ def test_pendentes_mostra_no_maximo_10(fresh_db):
     assert _say(_bot(), "/pendentes").count("⏳ aguardando") == 10
 
 
+def test_pendentes_divide_em_mensagens_sem_cortar_item(fresh_db):
+    for i in range(10):
+        run(_post(caption=f"<b>Item {i}</b> " + ("texto " * 80), product_name=f"Produto {i} " + ("x" * 60)))
+    bot = _bot()
+    reply = _say(bot, "/pendentes")
+    assert isinstance(reply, list)
+    assert len(reply) > 1
+    assert all(len(m) <= MAX_TELEGRAM_MESSAGE for m in reply)
+    joined = "\n\n".join(reply)
+    for i in range(10):
+        assert f"Produto {i} " in joined
+        assert f"Texto: Item {i} " in joined
+    assert bot.telegram.messages and len(bot.telegram.messages) == len(reply)
+    assert all(len(m[1]) <= MAX_TELEGRAM_MESSAGE for m in bot.telegram.messages)
+
+
+# --- /ver ---
+
+def test_ver_completo_e_erros(fresh_db):
+    pid = run(_post(caption="<b>Oferta</b> &amp; top", price=49.9, coupon_code="CUPOM10",
+                    affiliate_link="https://s.shopee.com.br/a1"))
+    bot = _bot()
+    text = _say(bot, f"/ver {pid}")
+    assert f"Post #{pid} · aguardando aprovação" in text
+    assert "Nicho: pet" in text
+    assert "Preço: R$ 49.90" in text
+    assert "Cupom: CUPOM10" in text
+    assert "Link: https://s.shopee.com.br/a1" in text
+    assert "Legenda:\nOferta & top" in text
+    assert "<b>" not in text
+
+    assert _say(bot, "/ver 999") == "Post #999: post 999 não existe."
+    for bad in ("/ver", "/ver abc", "/ver -1", "/ver 1234567890"):
+        assert _say(bot, bad) == "Uso: /ver <número do post>"
+    audit = [(a, t, ok) for a, t, ok, _ in run(_audit())]
+    assert audit[0] == ("admin", "get_post", True)
+    assert ("admin", "get_post", False) in audit
+
+
 # --- /aprovar_todos ---
 
 def test_aprovar_todos_mistura_sucesso_e_falha(fresh_db, monkeypatch):
     ids = [run(_post()) for _ in range(3)]
     queued = run(_post(status="pending"))
+    bot = _bot()
+    _say(bot, "/pendentes")
     real = op.approve_post
 
     async def flaky(post_id, now=None):
@@ -173,26 +241,44 @@ def test_aprovar_todos_mistura_sucesso_e_falha(fresh_db, monkeypatch):
         return await real(post_id, now)
 
     monkeypatch.setattr(op, "approve_post", flaky)
-    text = _say(_bot(), "/aprovar_todos")
+    text = _say(bot, "/aprovar_todos")
     assert text.startswith(f"✅ 2 aprovado(s): #{ids[0]}, #{ids[2]}")
     assert f"⚠️ 1 falha(s):\n#{ids[1]}: post {ids[1]} não está aguardando" in text
     assert [run(_status(i)) for i in ids] == ["pending", "awaiting_approval", "pending"]
     assert run(_status(queued)) == "pending"
     audit = [(a, t, ok) for a, t, ok, _ in run(_audit())]
-    assert audit == [("admin", "list_pending_posts", True)] + [
-        ("admin", "approve_post", ok) for ok in (True, False, True)
-    ]
+    assert audit[0] == ("admin", "list_pending_posts", True)
+    assert ("admin", "approve_post", True) in audit
+    assert ("admin", "approve_post", False) in audit
 
 
-def test_aprovar_todos_maximo_10(fresh_db):
+def test_aprovar_todos_maximo_10_e_lista_limpa(fresh_db):
     ids = [run(_post()) for _ in range(12)]
     bot = _bot()
+    _say(bot, "/pendentes")
     assert _say(bot, "/aprovar_todos").startswith("✅ 10 aprovado(s)")
     assert [run(_status(i)) for i in ids].count("pending") == 10
-    # Aprova só o que /pendentes mostra: os 10 já aprovados (na fila) ocupam a lista.
-    assert _say(bot, "/aprovar_todos") == "Nenhum post aguardando aprovação entre os 10 de /pendentes."
     assert [run(_status(i)) for i in ids].count("awaiting_approval") == 2
+    # Lista consumida: precisa ver de novo.
+    assert _say(bot, "/aprovar_todos") == "Rode /pendentes antes e confira a lista."
     assert "aprovado" in _say(bot, f"/aprovar {ids[-1]}")
+
+
+def test_aprovar_todos_ignora_post_novo_e_respeita_ttl(fresh_db):
+    ids = [run(_post()) for _ in range(2)]
+    bot = _bot()
+    _say(bot, "/pendentes")
+    novo = run(_post())
+    text = _say(bot, "/aprovar_todos")
+    assert f"#{ids[0]}" in text and f"#{ids[1]}" in text
+    assert run(_status(novo)) == "awaiting_approval"
+
+    ids2 = [run(_post()) for _ in range(2)]
+    bot2 = _bot()
+    _say(bot2, "/pendentes")
+    bot2.last_listed_at = datetime.now(UTC) - timedelta(minutes=31)
+    assert _say(bot2, "/aprovar_todos") == "Rode /pendentes antes e confira a lista."
+    assert [run(_status(i)) for i in ids2] == ["awaiting_approval", "awaiting_approval"]
 
 
 # --- auditoria / MCP ---

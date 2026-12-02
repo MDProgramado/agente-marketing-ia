@@ -36,8 +36,7 @@ dashboard.
 
 Para o Hermes aprovar posts, ligue `REQUIRE_APPROVAL=true` no `.env` do agente.
 Assim os posts novos ficam em `awaiting_approval` e só saem depois de
-`approve_post`. Sem o Hermes, o admin aprova pelo bot do agente (`/pendentes`,
-`/aprovar`, `/rejeitar`, `/aprovar_todos`; ver `docs/DEPLOY.md`, seção 6.1);
+`approve_post`. Sem o Hermes, o admin aprova pelo bot do agente (`/pendentes`, `/ver`, `/aprovar`, `/rejeitar`, `/aprovar_todos`; ver `docs/DEPLOY.md`, seção 6.1);
 essas ações entram no `audit_log` com actor `admin`.
 
 > Fontes conferidas em 2026-11-28 na documentação oficial
