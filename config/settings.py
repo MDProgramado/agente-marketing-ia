@@ -159,6 +159,18 @@ class Settings(BaseSettings):
     # 0 = relevância. Mais vendidos tende a passar no MIN_SCORE.
     shopee_sort_type: int = 2
 
+    # Mercado Livre automático (ml_service na VPS, ver docs/ML_SERVICE.md).
+    # Sem ML_SERVICE_URL o ML continua só pelo /ml manual.
+    ml_service_url: str = ""
+    ml_service_token: str = ""
+    # Link de afiliado gerado é reaproveitado por item durante N horas (0 = sem cache).
+    ml_link_cache_hours: float = 24
+    # Alerta de saúde: erros seguidos do ml_service (busca ou link) a partir dos quais avisar.
+    # Sessão expirada no Chrome do serviço alerta já no primeiro erro.
+    ml_error_alert_threshold: int = 3
+    # Fontes de descoberta do ciclo, em rodízio: "shopee" ou "shopee,mercadolivre".
+    discovery_sources: Annotated[list[str], NoDecode] = ["shopee"]
+
     # Métricas: job que consulta conversionReport da Shopee
     metrics_interval_hours: int = 6
     metrics_lookback_days: int = 30
@@ -281,6 +293,40 @@ class Settings(BaseSettings):
     def _positivo(cls, value: int) -> int:
         if value < 1:
             raise ValueError("deve ser um inteiro maior que zero")
+        return value
+
+    @field_validator("discovery_sources", mode="before")
+    @classmethod
+    def _parse_fontes(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.split(",")
+        if isinstance(value, list | tuple):
+            value = [str(v).strip().lower() for v in value if str(v).strip()]
+        return value
+
+    @field_validator("discovery_sources")
+    @classmethod
+    def _fontes_validas(cls, value: list[str]) -> list[str]:
+        permitidas = ("shopee", "mercadolivre")
+        if not value:
+            raise ValueError('DISCOVERY_SOURCES não pode ser vazio; ex.: "shopee" ou "shopee,mercadolivre"')
+        desconhecidas = sorted(set(value) - set(permitidas))
+        if desconhecidas:
+            raise ValueError(f"DISCOVERY_SOURCES tem fontes desconhecidas {desconhecidas}; válidas: {list(permitidas)}")
+        return list(dict.fromkeys(value))  # sem repetidas, na ordem dada
+
+    @field_validator("ml_link_cache_hours")
+    @classmethod
+    def _cache_ml(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("ML_LINK_CACHE_HOURS não pode ser negativo")
+        return value
+
+    @field_validator("ml_error_alert_threshold")
+    @classmethod
+    def _limiar_ml(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("ML_ERROR_ALERT_THRESHOLD deve ser um inteiro maior que zero")
         return value
 
     @field_validator("whatsapp_digest_size")
