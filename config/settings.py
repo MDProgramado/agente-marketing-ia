@@ -168,6 +168,8 @@ class Settings(BaseSettings):
     # Alerta de saúde: erros seguidos do ml_service (busca ou link) a partir dos quais avisar.
     # Sessão expirada no Chrome do serviço alerta já no primeiro erro.
     ml_error_alert_threshold: int = 3
+    # Score mínimo só para ofertas do ML (0-100). Vazio = usa MIN_SCORE.
+    ml_min_score: int | None = None
     # Fontes de descoberta do ciclo, em rodízio: "shopee" ou "shopee,mercadolivre".
     discovery_sources: Annotated[list[str], NoDecode] = ["shopee"]
 
@@ -327,6 +329,21 @@ class Settings(BaseSettings):
     def _limiar_ml(cls, value: int) -> int:
         if value < 1:
             raise ValueError("ML_ERROR_ALERT_THRESHOLD deve ser um inteiro maior que zero")
+        return value
+
+    @field_validator("ml_min_score", mode="before")
+    @classmethod
+    def _ml_min_score_vazio(cls, value: Any) -> Any:
+        # ML_MIN_SCORE= (vazio no .env) é o mesmo que não definir.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("ml_min_score")
+    @classmethod
+    def _ml_min_score_faixa(cls, value: int | None) -> int | None:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("ML_MIN_SCORE deve estar entre 0 e 100")
         return value
 
     @field_validator("whatsapp_digest_size")

@@ -158,15 +158,27 @@ class Navegador:
         with contextlib.suppress(self._erro_playwright):
             await pagina.close()
 
+    def _falha_playwright(self, browser: Any, exc: BaseException, senao: Exception) -> Exception:
+        """Erro do Playwright -> exceção do serviço (e o código da API).
+
+        Timeout vira TempoEsgotado; conexão CDP caída vira CdpIndisponivel;
+        o resto (net::ERR_*, elemento sumiu, aba fechada...) vira ``senao``.
+        """
+        if isinstance(exc, self._erros_tempo):
+            return TempoEsgotado("tempo esgotado no navegador")
+        if not browser.is_connected():
+            return CdpIndisponivel("conexão CDP caiu durante a navegação")
+        return senao
+
     async def _abrir(self, browser: Any, pagina: Any, url: str, mensagem: str) -> None:
         try:
             await pagina.goto(url, wait_until="domcontentloaded", timeout=self._page_timeout_ms)
         except self._erros_tempo as exc:
             raise TempoEsgotado(mensagem) from exc
         except self._erro_playwright as exc:  # net::ERR_*, aba/conexão fechada...
-            if not browser.is_connected():
-                raise CdpIndisponivel("conexão CDP caiu durante a navegação") from exc
-            raise Bloqueado("falha ao carregar a página do Mercado Livre") from exc
+            raise self._falha_playwright(
+                browser, exc, Bloqueado("falha ao carregar a página do Mercado Livre")
+            ) from exc
 
     async def _user_agent(self, contexto: Any) -> str:
         paginas = getattr(contexto, "pages", None) or []
@@ -214,6 +226,10 @@ class Navegador:
             try:
                 await self._abrir(browser, pagina, url, "tempo esgotado ao abrir a página")
                 html = await pagina.content()
+            except self._erro_playwright as exc:  # content() com a aba ou a conexão caindo
+                raise self._falha_playwright(
+                    browser, exc, Bloqueado("falha ao ler a página do Mercado Livre")
+                ) from exc
             finally:
                 await self._fechar_aba(pagina)
             if not extrair_produtos(html):
@@ -262,6 +278,10 @@ class Navegador:
                     link = await self._valor_link(campo)
                 except self._erros_tempo as exc:
                     raise TempoEsgotado("tempo esgotado ao gerar o link") from exc
+            except self._erro_playwright as exc:  # wait_for, click, input_value fora do timeout
+                raise self._falha_playwright(
+                    browser, exc, SemBotaoAfiliado("falha ao usar o botão de afiliado")
+                ) from exc
             finally:
                 await self._fechar_aba(pagina)
             self._links.append(time.monotonic())

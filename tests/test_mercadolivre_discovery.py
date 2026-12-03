@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from config.settings import Settings, settings
-from core.agent import ConfigError, MarketingAgent, score_offer
+from core.agent import ConfigError, MarketingAgent, min_score_for, score_offer
 from core.health import ML_LINK, problems, record_marketplace_result
 from models.offer import Offer
 from services.marketplaces.base import MarketplaceAdapter
@@ -202,6 +202,71 @@ def test_ml_sem_comissao_alcanca_score_maximo():
 
 def test_score_da_shopee_inalterado():
     assert score_offer(_offer("shopee", commission=50)) == 100
+
+
+# --- ML_MIN_SCORE -----------------------------------------------------------
+
+
+def test_ml_min_score_padrao_e_vazio():
+    assert Settings(_env_file=None).ml_min_score is None
+    assert Settings(_env_file=None, ml_min_score="").ml_min_score is None
+    assert Settings(_env_file=None, ml_min_score="70").ml_min_score == 70
+
+
+@pytest.mark.parametrize("value", [-1, 101])
+def test_ml_min_score_fora_da_faixa(value):
+    with pytest.raises(ValidationError, match="ML_MIN_SCORE"):
+        Settings(_env_file=None, ml_min_score=value)
+
+
+def test_min_score_for_sem_ml_min_score_usa_min_score(ml_settings):
+    ml_settings(min_score=75, ml_min_score=None)
+    assert min_score_for(_offer("mercadolivre")) == 75
+    assert min_score_for(_offer("shopee")) == 75
+
+
+def test_min_score_for_com_ml_min_score_vale_so_para_o_ml(ml_settings):
+    ml_settings(min_score=75, ml_min_score=30)
+    assert min_score_for(_offer("mercadolivre")) == 30
+    assert min_score_for(_offer("shopee")) == 75
+
+
+def _medium_offer(source, item_id):
+    # Nota 5 e 30% de desconto, sem vendas nem comissão: score 40 no ML
+    # (peso da comissão redistribuído) e 36 na Shopee.
+    return Offer(
+        source=source, item_id=item_id, title=f"Produto {item_id}", image="https://cdn/img.jpg",
+        link_product="https://www.mercadolivre.com.br/x/p/MLB123" if source == "mercadolivre"
+        else "https://shopee.com.br/product/1/2",
+        price_now=10.0, discount_pct=30, rating=5,
+    )
+
+
+def _process(agent, offer):
+    return run(agent._process_offer(offer, "tecnologia", dry_run=True, now=NOW))
+
+
+def test_sem_ml_min_score_o_ml_usa_min_score(fresh_db, ml_settings):
+    ml_settings(min_score=75, ml_min_score=None)
+    agent, _ = _make_agent([NODE])
+    agent.extra_adapters = {"mercadolivre": FakeML()}
+    ml = _medium_offer("mercadolivre", "MLB123")
+    assert score_offer(ml) == 40
+    assert _process(agent, ml) is False
+    assert "score 40 < 75" in agent.last_skip_reason
+
+
+def test_ml_min_score_libera_o_ml_e_nao_afeta_a_shopee(fresh_db, ml_settings):
+    ml_settings(min_score=75, ml_min_score=30)
+    agent, _ = _make_agent([NODE])
+    agent.extra_adapters = {"mercadolivre": FakeML()}
+
+    assert _process(agent, _medium_offer("mercadolivre", "MLB123")) is True
+
+    shopee = _medium_offer("shopee", "2")
+    assert score_offer(shopee) == 36  # passaria em 30, mas a Shopee continua em 75
+    assert _process(agent, shopee) is False
+    assert "score 36 < 75" in agent.last_skip_reason
 
 
 # --- saúde ------------------------------------------------------------------
