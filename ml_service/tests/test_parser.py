@@ -104,3 +104,15 @@ def test_fallback_html_sem_item_id_e_descartado():
     """
 
     assert extrair_produtos_html(html) == []
+
+
+def test_tokens_dentro_de_strings_sao_preservados(card_base, com_card, montar_json):
+    card = com_card(card_base, **{
+        "polycard.components.0.title.text": "Kit a,u,b [NaN] x,@1,y",
+        "polycard.metadata.signal.sales": '"__U__"',
+    })
+    produtos = extrair_produtos_json(montar_json(card, tokens={'"__U__"': "u"}))
+
+    assert len(produtos) == 1
+    assert produtos[0]["titulo"] == "Kit a,u,b [NaN] x,@1,y"
+    assert produtos[0]["vendas"] is None

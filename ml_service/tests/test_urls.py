@@ -49,3 +49,12 @@ def test_validar_url_produto_valida():
 def test_validar_url_produto_recusa(url):
     with pytest.raises(ValueError, match="url_invalida"):
         validar_url_produto(url)
+
+
+def test_resolver_categoria_nao_casa_texto_vazio_ou_curto():
+    from ml_service.urls import resolver_categoria
+
+    assert resolver_categoria("!!!") is None
+    assert resolver_categoria("a") is None
+    assert resolver_categoria("informatica") == "MLB1648"
+    assert resolver_categoria("eletrodom") == "MLB5726"

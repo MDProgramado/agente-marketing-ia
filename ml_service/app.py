@@ -5,7 +5,8 @@ Rodar com: uvicorn ml_service.app:app (na VPS: ml_service/deploy/ml-service.serv
 from __future__ import annotations
 
 import secrets
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -54,6 +55,8 @@ def _erro(status: int, codigo: str) -> JSONResponse:
 
 def _navegador_real(configuracao: Config) -> Navegador:
     # Importado aqui: os testes (e o CI) rodam sem Playwright instalado.
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
     from playwright.async_api import async_playwright
 
     return Navegador(
@@ -62,6 +65,8 @@ def _navegador_real(configuracao: Config) -> Navegador:
         min_interval=configuracao.min_interval_seconds,
         max_links_per_hour=configuracao.max_links_per_hour,
         page_timeout_ms=configuracao.page_timeout_ms,
+        erro_tempo=PlaywrightTimeoutError,
+        erro_playwright=PlaywrightError,
     )
 
 
@@ -73,11 +78,27 @@ def criar_app(
     as requisições: é ele que guarda a conexão CDP, o lock e o rate limit."""
     fabrica = fabrica_navegador or (lambda: _navegador_real(configuracao))
 
-    async def autorizado(authorization: str | None = Header(default=None)) -> None:
+    def token_valido(authorization: str | None) -> bool:
         prefixo = "Bearer "
         recebido = authorization[len(prefixo):] if authorization and authorization.startswith(prefixo) else ""
-        if not secrets.compare_digest(recebido.encode(), configuracao.token.encode()):
+        return secrets.compare_digest(recebido.encode(), configuracao.token.encode())
+
+    async def autorizado(authorization: str | None = Header(default=None)) -> None:
+        if not token_valido(authorization):
             raise ErroApi(401, "nao_autorizado")
+
+    @asynccontextmanager
+    async def ciclo_de_vida(app: FastAPI) -> AsyncIterator[None]:
+        app.state.navegador = None
+        try:
+            yield
+        finally:
+            # Para o driver do Playwright; o Chrome (systemd) continua aberto.
+            navegador = app.state.navegador
+            app.state.navegador = None
+            fechar = getattr(navegador, "fechar", None)
+            if fechar is not None:
+                await fechar()
 
     # Dependência no nível do app: resolvida antes dos parâmetros da rota, então
     # uma requisição sem token recebe 401 mesmo com parâmetros inválidos.
@@ -87,6 +108,7 @@ def criar_app(
         redoc_url=None,
         openapi_url=None,
         dependencies=[Depends(autorizado)],
+        lifespan=ciclo_de_vida,
     )
     app.state.navegador = None
 
@@ -100,7 +122,11 @@ def criar_app(
         return _erro(exc.status, exc.codigo)
 
     @app.exception_handler(RequestValidationError)
-    async def parametros_invalidos(_: Request, __: RequestValidationError) -> JSONResponse:
+    async def parametros_invalidos(request: Request, __: RequestValidationError) -> JSONResponse:
+        # JSON malformado é rejeitado pelo FastAPI ao ler o corpo, ANTES das
+        # dependências: sem esta checagem, POST /link sem token daria 400.
+        if not token_valido(request.headers.get("authorization")):
+            return _erro(401, "nao_autorizado")
         return _erro(400, "parametros_invalidos")
 
     for classe, (status, codigo) in ERROS_NAVEGADOR.items():
@@ -132,7 +158,13 @@ def criar_app(
         vistos: set[str] = set()
         for pagina in range(1, paginas + 1):
             url = url_busca(termo, pagina) if termo else url_ofertas(tipo, categoria, pagina)
-            for oferta in extrair_produtos(await navegador.baixar(url)):
+            try:
+                html = await navegador.baixar(url)
+            except Bloqueado:
+                if pagina == 1:
+                    raise
+                break  # página seguinte vazia = fim dos resultados; devolve o que já veio
+            for oferta in extrair_produtos(html):
                 if oferta["patrocinado"] or oferta["item_id"] in vistos:
                     continue
                 vistos.add(oferta["item_id"])

@@ -6,7 +6,8 @@ import re
 from typing import Any
 
 RE_BLOCOS_JSON = re.compile(r'_n\.ctx\.s\["nr"\]\.q\("((?:[^"\\]|\\.)*)"\)')
-RE_TOKENS_JS = re.compile(r'(?<=[:\[,])(?:u|NaN|\$\w+|@\d+)(?=[,}\]])')
+# Strings JSON casam primeiro e são mantidas: só tokens FORA de aspas viram null.
+RE_TOKENS_JS = re.compile(r'("(?:[^"\\]|\\.)*")|(?<=[:\[,])(?:u|NaN|\$\w+|@\d+)(?=[,}\]])')
 RE_PORCENTAGEM = re.compile(r"(\d+)\s*%")
 RE_ITEM_ID = re.compile(r"MLB-?\d+", re.IGNORECASE)
 
@@ -158,7 +159,7 @@ def extrair_produtos_json(html: str) -> list[dict[str, Any]]:
             continue
         if not isinstance(bloco, str):
             continue
-        bloco = RE_TOKENS_JS.sub("null", bloco)
+        bloco = RE_TOKENS_JS.sub(lambda m: m.group(1) or "null", bloco)
 
         for encontrado in re.finditer(r'"polycard":\{', bloco):
             trecho = _recortar_objeto(bloco, encontrado.end() - 1)

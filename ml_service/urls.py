@@ -63,6 +63,8 @@ def resolver_categoria(categoria: str | None) -> str | None:
     chave = _normalizar_texto(texto)
     if chave in CATEGORIAS_ML:
         return CATEGORIAS_ML[chave]
+    if len(chave) < 3:  # "" ou "a" casariam com qualquer categoria
+        return None
     return next((id_ml for nome, id_ml in CATEGORIAS_ML.items() if chave in nome), None)
 
 
