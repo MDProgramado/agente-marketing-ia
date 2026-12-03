@@ -57,6 +57,7 @@ services:
       TELEGRAM_CHANNELS: ${TELEGRAM_CHANNELS:-{}}
       HEARTBEAT_PATH: /app/data/agent_heartbeat
       SHOPEE_ERROR_ALERT_THRESHOLD: ${SHOPEE_ERROR_ALERT_THRESHOLD:-3}
+      ML_ERROR_ALERT_THRESHOLD: ${ML_ERROR_ALERT_THRESHOLD:-3}
     volumes:
       - data:/app/data
     ports:
