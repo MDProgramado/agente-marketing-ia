@@ -1,0 +1,7 @@
+# Dependências do serviço isolado do Mercado Livre (fora do container do agente).
+# As versões exatas e hashes ficam em requirements.lock.
+beautifulsoup4>=4.14,<5
+fastapi>=0.135,<0.136
+httpx>=0.28,<0.29
+playwright>=1.58,<2
+uvicorn[standard]>=0.44,<0.45
