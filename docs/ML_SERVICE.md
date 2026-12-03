@@ -175,6 +175,7 @@ DISCOVERY_SOURCES=shopee,mercadolivre
 # opcionais
 ML_LINK_CACHE_HOURS=24
 ML_ERROR_ALERT_THRESHOLD=3
+ML_MIN_SCORE=70
 ```
 
 `COMPOSE_FILE` faz o `docker compose` juntar o override
@@ -197,6 +198,9 @@ O que muda no agente:
   cooldown, aprovação). O "preço anterior" do ML fica como `was` e **nunca**
   vira "de" na legenda.
 - O score do ML redistribui o peso da comissão (o ML não informa comissão).
+- `ML_MIN_SCORE` (0-100, opcional) é o score mínimo só das ofertas do ML;
+  sem ele, vale o `MIN_SCORE` de todas as fontes. A Shopee não é afetada, e
+  ofertas do `/ml` continuam dispensadas do score.
 - Link: oferta do `/ml` usa o link do admin, sem chamar o serviço; as outras
   usam o cache por item (`ML_LINK_CACHE_HOURS`) ou `POST /link`. O link
   recebido é validado de novo.

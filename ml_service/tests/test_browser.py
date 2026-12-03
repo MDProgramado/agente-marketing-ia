@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from functools import wraps
 from types import SimpleNamespace
 
@@ -44,15 +45,24 @@ class FakeLocator:
         self.visivel = visivel
         self.valores = iter(valores)
         self.cliques = 0
+        # Erro a levantar por método ("wait_for", "click", "input_value").
+        self.erros = {}
+
+    def _falhar(self, metodo):
+        if metodo in self.erros:
+            raise self.erros[metodo]
 
     async def wait_for(self, state, timeout=None):
+        self._falhar("wait_for")
         if not self.visivel:
             raise asyncio.TimeoutError
 
     async def click(self):
+        self._falhar("click")
         self.cliques += 1
 
     async def input_value(self):
+        self._falhar("input_value")
         return next(self.valores, "")
 
 
@@ -60,6 +70,7 @@ class FakePagina:
     def __init__(self, html="", botao_visivel=True, valores=(), erro_goto=None):
         self.html = html
         self.erro_goto = erro_goto
+        self.erro_content = None
         self.gotos = []
         self.fechada = False
         self.avaliacoes = []
@@ -83,6 +94,8 @@ class FakePagina:
             raise self.erro_goto
 
     async def content(self):
+        if self.erro_content is not None:
+            raise self.erro_content
         return self.html
 
     async def close(self):
@@ -415,3 +428,67 @@ def test_erro_de_navegacao_do_playwright_tem_codigo(conectado, esperada):
             await navegador.baixar(URL_PRODUTO)
 
     cenario()
+
+
+# --- erros do Playwright fora do goto ---------------------------------------
+
+
+def _montar_com_erros_playwright(html="", **opcoes):
+    return _montar(html, erro_tempo=TimeoutPlaywright, erro_playwright=ErroPlaywright, **opcoes)
+
+
+@pytest.mark.parametrize(("conectado", "esperada"), [(True, Bloqueado), (False, CdpIndisponivel)])
+def test_erro_do_playwright_no_content_de_baixar(conectado, esperada):
+    @assincrono
+    async def cenario():
+        navegador, objetos = _montar_com_erros_playwright(status_http=403)
+        objetos["pagina"].erro_content = ErroPlaywright("Target page, context or browser has been closed")
+        await navegador.status()
+        objetos["chromium"].browser._conectado = conectado
+
+        with pytest.raises(esperada):
+            await navegador.baixar(URL_PRODUTO)
+        assert objetos["pagina"].fechada
+
+    cenario()
+
+
+@pytest.mark.parametrize("metodo", ["wait_for", "click", "input_value"])
+@pytest.mark.parametrize(("conectado", "esperada"), [(True, SemBotaoAfiliado), (False, CdpIndisponivel)])
+def test_erro_do_playwright_em_gerar_link(metodo, conectado, esperada):
+    @assincrono
+    async def cenario():
+        navegador, objetos = _montar_com_erros_playwright(
+            cookies=[_cookie_logado()], valores=["https://meli.la/abc"]
+        )
+        localizador = objetos["pagina"].campo if metodo == "input_value" else objetos["pagina"].botao
+        localizador.erros[metodo] = ErroPlaywright("Element is not attached to the DOM")
+        await navegador.status()
+        objetos["chromium"].browser._conectado = conectado
+
+        with pytest.raises(esperada):
+            await navegador.gerar_link(URL_PRODUTO)
+        assert objetos["pagina"].fechada
+        assert navegador._links == deque()  # falha não gasta o limite horário
+
+    cenario()
+
+
+@assincrono
+async def test_timeout_do_playwright_no_click_vira_tempo_esgotado():
+    navegador, objetos = _montar_com_erros_playwright(cookies=[_cookie_logado()])
+    objetos["pagina"].botao.erros["click"] = TimeoutPlaywright("Timeout 30000ms exceeded")
+
+    with pytest.raises(TempoEsgotado):
+        await navegador.gerar_link(URL_PRODUTO)
+    assert objetos["pagina"].fechada
+
+
+@assincrono
+async def test_sem_playwright_os_erros_nao_sao_engolidos():
+    # Sem as classes reais injetadas, um erro qualquer não vira código da API.
+    navegador, objetos = _montar("", status_http=403)
+    objetos["pagina"].erro_content = RuntimeError("inesperado")
+
+    with pytest.raises(RuntimeError):
+        await navegador.baixar(URL_PRODUTO)
