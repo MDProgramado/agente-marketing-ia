@@ -1,6 +1,6 @@
 """API HTTP do serviço de descoberta e links do Mercado Livre.
 
-Rodar com: uvicorn ml_service.app:app --host 127.0.0.1 --port 8090
+Rodar com: uvicorn ml_service.app:app (na VPS: ml_service/deploy/ml-service.service)
 """
 from __future__ import annotations
 

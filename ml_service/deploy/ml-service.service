@@ -1,0 +1,15 @@
+[Unit]
+Description=ml_service (ofertas e link de afiliado do ML)
+After=chrome-cdp.service docker.service
+Wants=chrome-cdp.service
+
+[Service]
+User=mlbot
+WorkingDirectory=/opt/ml-afiliado/app
+EnvironmentFile=/etc/ml-service.env
+ExecStart=/opt/ml-afiliado/venv/bin/uvicorn ml_service.app:app --host 172.17.0.1 --port 8100 --workers 1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
