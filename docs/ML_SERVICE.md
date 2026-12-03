@@ -58,7 +58,7 @@ Erros sempre como `{"erro": "<codigo>"}`:
 | 400 | `parametros_invalidos` / `url_invalida` | parâmetro fora da faixa; URL que não é anúncio do ML |
 | 401 | `nao_autorizado` | token ausente ou errado (sai antes de qualquer 400) |
 | 429 | `limite_excedido` | passou de `ML_MAX_LINKS_PER_HOUR` |
-| 502 | `bloqueado` / `sem_botao_afiliado` | o ML não entregou produtos; anúncio sem botão de afiliado |
+| 502 | `bloqueado` / `sem_botao_afiliado` | o ML não entregou produtos (ou a navegação falhou, ex.: `net::ERR_*`); anúncio sem botão de afiliado. Em `/ofertas`, página 2 ou 3 sem produtos encerra a busca e devolve o que já veio |
 | 503 | `cdp_indisponivel` / `sessao_expirada` | Chrome fora do ar; conta deslogada |
 | 504 | `tempo_esgotado` | página ou botão não carregou a tempo |
 
@@ -235,7 +235,7 @@ O ML desloga a conta de tempos em tempos. Sinais:
 
 A busca de ofertas continua funcionando deslogada; só o link para. Para
 resolver, faça o login de novo pela seção 3. O alerta some quando o próximo
-link for gerado. Não é preciso reiniciar nada.
+link for gerado pelo serviço (link reaproveitado do cache não conta). Não é preciso reiniciar nada.
 
 Outros erros:
 

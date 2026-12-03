@@ -260,3 +260,20 @@ def test_aclose_fecha_os_adapters_extras():
     agent.extra_adapters = {"mercadolivre": ml}
     run(agent.aclose())
     assert ml.closed
+
+
+def test_link_do_cache_nao_zera_o_alerta_de_sessao(fresh_db, ml_settings):
+    # Um meli.la em cache não prova que a sessão do Chrome voltou.
+    ml_settings(discovery_sources=["mercadolivre"])
+    transport, calls = ml_service()
+    adapter = MercadoLivreAdapter("http://ml:8090", TOKEN, transport=transport)
+    offer = asyncio.run(adapter.search_offers("fone"))[0]
+    run(adapter.make_affiliate_link(offer, []))  # agora está em cache
+    run(record_marketplace_result(ML_LINK, ok=False, error="ml_service: sessao_expirada (HTTP 503)",
+                                  code="sessao_expirada"))
+
+    agent, _ = _make_agent([NODE])
+    agent.extra_adapters = {"mercadolivre": adapter}
+    assert run(agent._resolve_affiliate_link(offer, [])) == "https://meli.la/abc"
+    assert calls.count("/link") == 1
+    assert any("sessão do Chrome" in p for p in run(problems(NOW)))

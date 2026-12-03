@@ -145,24 +145,45 @@ class MercadoLivreAdapter(MarketplaceAdapter):
     async def get_offer(self, item_id: str, shop_id: str | None = None) -> Offer:
         raise NotImplementedError("ml_service não consulta item por id")
 
-    async def make_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
-        url = offer.link_product or ""
+    def _known_link(self, offer: Offer) -> str | None:
+        """Link que dispensa o serviço: já de afiliado (oferta do /ml) ou em cache."""
         try:
-            return validate_link(url)  # já é de afiliado (oferta do /ml)
+            return validate_link(offer.link_product or "")
         except ManualEntryError:
             pass
-
         cached = self._links.get(offer.item_id)
         if cached and cached[1] > self._clock():
             return cached[0]
+        return None
 
-        data = await self._request("POST", "/link", json={"url": url})
+    def needs_service(self, offer: Offer) -> bool:
+        """True se ``make_affiliate_link`` vai chamar ``POST /link`` para esta oferta.
+
+        O agente usa isto para só contar sucesso/erro de link (alerta de saúde)
+        quando o serviço foi de fato chamado: um link do cache não prova que a
+        sessão do Chrome está viva.
+        """
+        return self._known_link(offer) is None
+
+    def _remember(self, item_id: str, link: str) -> None:
+        now = self._clock()
+        # Limpa os vencidos a cada inserção: o cache não cresce sem limite.
+        for key in [k for k, (_, expires) in self._links.items() if expires <= now]:
+            del self._links[key]
+        self._links[item_id] = (link, now + self._cache_seconds)
+
+    async def make_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
+        known = self._known_link(offer)
+        if known is not None:
+            return known
+
+        data = await self._request("POST", "/link", json={"url": offer.link_product or ""})
         try:
             link = validate_link(str(data.get("link") or ""))
         except ManualEntryError:
             raise MarketplaceError("ml_service: link_invalido (HTTP 200)", code="link_invalido") from None
         if self._cache_seconds:
-            self._links[offer.item_id] = (link, self._clock() + self._cache_seconds)
+            self._remember(offer.item_id, link)
         return link
 
     async def aclose(self) -> None:

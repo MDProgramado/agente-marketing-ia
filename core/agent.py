@@ -280,7 +280,9 @@ class MarketingAgent:
         if not offer.link_product:
             return ""
         adapter = self.adapters.get(offer.source, self.marketplace)
-        via_service = isinstance(adapter, MercadoLivreAdapter)
+        # Só conta para o alerta de saúde quando o ml_service é chamado de fato:
+        # link do /ml ou do cache não prova que a sessão do Chrome está viva.
+        via_service = isinstance(adapter, MercadoLivreAdapter) and adapter.needs_service(offer)
         try:
             link = await adapter.make_affiliate_link(offer, sub_ids) or ""
         except MarketplaceError as exc:
@@ -289,7 +291,7 @@ class MarketingAgent:
                 # Sessão expirada aparece aqui (a busca funciona sem login): vai para o alerta.
                 await record_marketplace_result(ML_LINK, ok=False, error=str(exc), code=exc.code)
             return ""
-        if via_service and link != offer.link_product:  # link do /ml não passou pelo serviço
+        if via_service:
             await record_marketplace_result(ML_LINK, ok=True)
         return link
 

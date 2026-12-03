@@ -269,3 +269,25 @@ def test_atributos_e_aclose_fecha_o_client():
     assert adapter.source == "mercadolivre" and adapter.supports_flash is False
     run(adapter.aclose())
     assert adapter._client.is_closed
+
+
+# --- correções da revisão ---------------------------------------------------
+
+
+def test_needs_service_so_quando_vai_chamar_o_link():
+    adapter, server = adapter_with(link_response())
+    assert not adapter.needs_service(ml_offer(url=SHORT))  # já é de afiliado (/ml)
+    offer = ml_offer()
+    assert adapter.needs_service(offer)
+    run(adapter.make_affiliate_link(offer, []))
+    assert not adapter.needs_service(offer)  # agora vem do cache
+    assert len(server.requests) == 1
+
+
+def test_cache_descarta_links_vencidos():
+    now = [1000.0]
+    adapter, _ = adapter_with(link_response(), cache_hours=1, clock=lambda: now[0])
+    run(adapter.make_affiliate_link(ml_offer(item_id="MLB1"), []))
+    now[0] += 3601
+    run(adapter.make_affiliate_link(ml_offer(item_id="MLB2"), []))
+    assert list(adapter._links) == ["MLB2"]

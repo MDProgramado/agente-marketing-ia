@@ -1,5 +1,6 @@
 import asyncio
 from functools import wraps
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -25,8 +26,9 @@ def assincrono(func):
 
 
 class FakeRoute:
+    # Como no Playwright: o tipo do recurso fica em route.request, não na rota.
     def __init__(self, resource_type):
-        self.resource_type = resource_type
+        self.request = SimpleNamespace(resource_type=resource_type)
         self.abortada = False
         self.continuada = False
 
@@ -43,7 +45,7 @@ class FakeLocator:
         self.valores = iter(valores)
         self.cliques = 0
 
-    async def wait_for(self, state):
+    async def wait_for(self, state, timeout=None):
         if not self.visivel:
             raise asyncio.TimeoutError
 
@@ -55,8 +57,9 @@ class FakeLocator:
 
 
 class FakePagina:
-    def __init__(self, html="", botao_visivel=True, valores=()):
+    def __init__(self, html="", botao_visivel=True, valores=(), erro_goto=None):
         self.html = html
+        self.erro_goto = erro_goto
         self.gotos = []
         self.fechada = False
         self.avaliacoes = []
@@ -74,8 +77,10 @@ class FakePagina:
     async def route(self, padrao, manipulador):
         self.rota = (padrao, manipulador)
 
-    async def goto(self, url, wait_until=None):
+    async def goto(self, url, wait_until=None, timeout=None):
         self.gotos.append((url, wait_until))
+        if self.erro_goto is not None:
+            raise self.erro_goto
 
     async def content(self):
         return self.html
@@ -116,6 +121,7 @@ class FakeChromium:
 
     async def connect_over_cdp(self, url):
         self.conexoes.append(url)
+        await asyncio.sleep(0)  # cede o loop, como a conexão real
         if self.falha:
             raise OSError("cdp caiu")
         return self.browser
@@ -125,10 +131,14 @@ class FakePlaywright:
     def __init__(self, chromium):
         self.chromium = chromium
         self.inicios = 0
+        self.paradas = 0
 
     async def start(self):
         self.inicios += 1
         return self
+
+    async def stop(self):
+        self.paradas += 1
 
 
 def _transporte(html, status=200, captura=None):
@@ -151,8 +161,10 @@ def _montar(
     falha_cdp=False,
     min_interval=0,
     max_links=30,
+    erro_goto=None,
+    **opcoes,
 ):
-    pagina = FakePagina(html, botao_visivel, valores)
+    pagina = FakePagina(html, botao_visivel, valores, erro_goto)
     contexto = FakeContexto(pagina, cookies)
     browser = FakeBrowser(contexto)
     chromium = FakeChromium(browser, falha_cdp)
@@ -167,6 +179,7 @@ def _montar(
         min_interval=min_interval,
         max_links_per_hour=max_links,
         transport=_transporte(html, status_http, captura),
+        **opcoes,
     )
     return navegador, {
         "pagina": pagina,
@@ -311,3 +324,94 @@ async def test_limite_de_links_por_hora(card_base, montar_json):
     assert await navegador.gerar_link(URL_PRODUTO) == "https://meli.la/abc"
     with pytest.raises(LimiteExcedido):
         await navegador.gerar_link(URL_PRODUTO)
+
+
+# --- correções da revisão ---------------------------------------------------
+
+
+class ErroPlaywright(Exception):
+    """Faz o papel de playwright.async_api.Error."""
+
+
+class TimeoutPlaywright(ErroPlaywright):
+    """Faz o papel de playwright.async_api.TimeoutError (herda de Error, não do embutido)."""
+
+
+@assincrono
+async def test_intervalo_minimo_entre_acessos(card_base, montar_json, monkeypatch):
+    esperas = []
+
+    async def sleep_falso(segundos):
+        if segundos:  # sleep(0) dos fakes só cede o loop
+            esperas.append(segundos)
+
+    monkeypatch.setattr("ml_service.browser.asyncio.sleep", sleep_falso)
+    navegador, _ = _montar(montar_json(card_base), min_interval=3)
+
+    await navegador.baixar(URL_PRODUTO)
+    await navegador.baixar(URL_PRODUTO)
+
+    assert len(esperas) == 1 and 0 < esperas[0] <= 3
+
+
+@assincrono
+async def test_falha_de_cdp_para_o_driver_e_reconecta(card_base, montar_json):
+    navegador, objetos = _montar(montar_json(card_base), falha_cdp=True)
+
+    for _ in range(2):
+        with pytest.raises(CdpIndisponivel):
+            await navegador.baixar(URL_PRODUTO)
+    assert objetos["playwright"].inicios == objetos["playwright"].paradas == 2
+
+    objetos["chromium"].falha = False
+    assert await navegador.status() == {"cdp": True, "logado": False}
+
+
+@assincrono
+async def test_status_e_baixar_simultaneos_iniciam_um_driver(card_base, montar_json):
+    navegador, objetos = _montar(montar_json(card_base))
+
+    await asyncio.gather(navegador.status(), navegador.baixar(URL_PRODUTO), navegador.status())
+
+    assert objetos["playwright"].inicios == 1
+    assert len(objetos["chromium"].conexoes) == 1
+
+
+@assincrono
+async def test_fechar_para_o_driver(card_base, montar_json):
+    navegador, objetos = _montar(montar_json(card_base))
+    await navegador.status()
+
+    await navegador.fechar()
+    await navegador.fechar()
+
+    assert objetos["playwright"].paradas == 1
+
+
+@assincrono
+async def test_timeout_nativo_do_playwright_vira_tempo_esgotado():
+    navegador, objetos = _montar(
+        "", status_http=403, erro_goto=TimeoutPlaywright("Timeout 25000ms exceeded"),
+        erro_tempo=TimeoutPlaywright, erro_playwright=ErroPlaywright,
+    )
+
+    with pytest.raises(TempoEsgotado):
+        await navegador.baixar(URL_PRODUTO)
+    assert objetos["pagina"].fechada
+
+
+@pytest.mark.parametrize(("conectado", "esperada"), [(True, Bloqueado), (False, CdpIndisponivel)])
+def test_erro_de_navegacao_do_playwright_tem_codigo(conectado, esperada):
+    @assincrono
+    async def cenario():
+        navegador, objetos = _montar(
+            "", status_http=403, erro_goto=ErroPlaywright("net::ERR_CONNECTION_RESET"),
+            erro_tempo=TimeoutPlaywright, erro_playwright=ErroPlaywright,
+        )
+        await navegador.status()
+        objetos["chromium"].browser._conectado = conectado
+
+        with pytest.raises(esperada):
+            await navegador.baixar(URL_PRODUTO)
+
+    cenario()

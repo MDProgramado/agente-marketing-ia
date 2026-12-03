@@ -284,3 +284,56 @@ def test_app_do_modulo_criado_sob_demanda(monkeypatch):
     assert resposta.status_code == 401
     with pytest.raises(AttributeError):
         _ = modulo_app.nao_existe
+
+
+# --- correções da revisão ---------------------------------------------------
+
+
+def test_json_malformado_sem_token_retorna_401_e_com_token_400():
+    # O FastAPI rejeita JSON malformado ao ler o corpo, antes das dependências.
+    cliente = cliente_com(FakeNavegador())
+    cabecalho_json = {"Content-Type": "application/json"}
+
+    resposta = cliente.post("/link", content=b"{nao-e-json", headers=cabecalho_json)
+    assert resposta.status_code == 401
+    assert resposta.json() == {"erro": "nao_autorizado"}
+
+    resposta = cliente.post("/link", content=b"{nao-e-json", headers={**cabecalho_json, **AUTH})
+    assert resposta.status_code == 400
+    assert resposta.json() == {"erro": "parametros_invalidos"}
+
+
+class NavegadorComPaginaVazia(FakeNavegador):
+    async def baixar(self, url):
+        self.baixadas.append(url)
+        if len(self.baixadas) > 1:
+            raise Bloqueado("página sem produtos")
+        return self.paginas[0]
+
+
+def test_ofertas_pagina_seguinte_vazia_devolve_o_que_ja_veio(card_base, montar_json):
+    navegador = NavegadorComPaginaVazia(paginas=[montar_json(card_base)])
+    resposta = cliente_com(navegador).get("/ofertas?termo=fone&paginas=3", headers=AUTH)
+    assert resposta.status_code == 200
+    assert [o["item_id"] for o in resposta.json()["ofertas"]] == ["MLB1234567890"]
+    assert len(navegador.baixadas) == 2
+
+
+def test_ofertas_categoria_vazia_apos_normalizar_e_invalida():
+    navegador = FakeNavegador()
+    resposta = cliente_com(navegador).get("/ofertas?categoria=!!!", headers=AUTH)
+    assert resposta.status_code == 400
+    assert navegador.baixadas == []
+
+
+def test_lifespan_fecha_o_navegador():
+    class NavegadorFechavel(FakeNavegador):
+        fechado = 0
+
+        async def fechar(self):
+            self.fechado += 1
+
+    navegador = NavegadorFechavel()
+    with TestClient(criar_app(config_teste(), lambda: navegador)) as cliente:
+        assert cliente.get("/health", headers=AUTH).status_code == 200
+    assert navegador.fechado == 1

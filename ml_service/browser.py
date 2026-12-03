@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import time
 from collections import deque
@@ -37,6 +38,10 @@ class LimiteExcedido(RuntimeError):
     pass
 
 
+class _NuncaLevantada(Exception):
+    """Placeholder dos erros do Playwright quando ele não está instalado (testes)."""
+
+
 DOMINIOS_ML = ("mercadolivre.com.br", "mercadolivre.com", "mercadolibre.com.ar")
 RECURSOS_BLOQUEADOS = frozenset({"image", "media", "font"})
 TEMPO_BOTAO_SEGUNDOS = 15
@@ -51,7 +56,9 @@ class Navegador:
         min_interval: float = 3.0,
         max_links_per_hour: int = 30,
         page_timeout_ms: int = 25000,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        erro_tempo: type[Exception] = _NuncaLevantada,
+        erro_playwright: type[Exception] = _NuncaLevantada,
     ) -> None:
         self.cdp_url = cdp_url
         self._playwright = playwright
@@ -59,7 +66,14 @@ class Navegador:
         self._max_links = int(max_links_per_hour)
         self._page_timeout_ms = int(page_timeout_ms)
         self._transport = transport
+        # playwright.async_api.TimeoutError herda de playwright.async_api.Error,
+        # não do TimeoutError embutido: precisa ser capturado explicitamente.
+        self._erros_tempo: tuple[type[BaseException], ...] = (TimeoutError, asyncio.TimeoutError, erro_tempo)
+        self._erro_playwright = erro_playwright
         self._lock = asyncio.Lock()
+        # Separado do _lock: /health conecta sem esperar uma navegação em curso,
+        # mas nunca duas coroutines iniciam driver/conexão ao mesmo tempo.
+        self._lock_conexao = asyncio.Lock()
         self._driver: Any = None
         self._browser: Any = None
         self._ultimo_acesso: float | None = None
@@ -69,18 +83,34 @@ class Navegador:
         dominio = (dominio or "").lower().lstrip(".")
         return any(dominio == host or dominio.endswith("." + host) for host in DOMINIOS_ML)
 
+    async def _parar_driver(self) -> None:
+        driver, self._driver, self._browser = self._driver, None, None
+        if driver is not None:
+            with contextlib.suppress(Exception):
+                await driver.stop()
+
     async def _conectar(self) -> Any:
-        if self._browser is not None and self._browser.is_connected():
+        async with self._lock_conexao:
+            if self._browser is not None and self._browser.is_connected():
+                return self._browser
+            try:
+                if self._driver is None:
+                    self._driver = await self._playwright().start()
+                self._browser = await self._driver.chromium.connect_over_cdp(self.cdp_url)
+            except Exception as exc:
+                # Sem isto cada falha de conexão deixaria um processo do driver órfão.
+                await self._parar_driver()
+                raise CdpIndisponivel("CDP indisponível") from exc
             return self._browser
-        try:
-            if self._driver is None:
-                self._driver = await self._playwright().start()
-            self._browser = await self._driver.chromium.connect_over_cdp(self.cdp_url)
-        except Exception as exc:
-            self._driver = None
-            self._browser = None
-            raise CdpIndisponivel("CDP indisponível") from exc
-        return self._browser
+
+    async def fechar(self) -> None:
+        """Encerra o driver do Playwright (no desligamento do serviço).
+
+        Não chama ``browser.close()``: o Chrome é do systemd e deve continuar
+        aberto e logado; parar o driver só desfaz a conexão CDP.
+        """
+        async with self._lock_conexao:
+            await self._parar_driver()
 
     def _contexto(self, browser: Any) -> Any:
         contextos = getattr(browser, "contexts", None) or []
@@ -100,16 +130,15 @@ class Navegador:
             browser = await self._conectar()
             contexto = self._contexto(browser)
             logado = await self._esta_logado(contexto)
-        except (CdpIndisponivel, AttributeError, IndexError, TypeError):
+        except (CdpIndisponivel, AttributeError, IndexError, TypeError, self._erro_playwright):
             return {"cdp": False, "logado": False}
         return {"cdp": True, "logado": logado}
 
     async def _aguardar_intervalo(self) -> None:
-        if self._ultimo_acesso is None:
-            return
-        restante = self._min_interval - (time.monotonic() - self._ultimo_acesso)
-        if restante > 0:
-            await asyncio.sleep(restante)
+        if self._ultimo_acesso is not None:
+            restante = self._min_interval - (time.monotonic() - self._ultimo_acesso)
+            if restante > 0:
+                await asyncio.sleep(restante)
         self._ultimo_acesso = time.monotonic()
 
     async def _preparar_aba(self, contexto: Any) -> Any:
@@ -118,17 +147,41 @@ class Navegador:
         return pagina
 
     async def _bloquear_recursos(self, route: Any) -> None:
-        if getattr(route, "resource_type", None) in RECURSOS_BLOQUEADOS:
+        # O tipo do recurso fica no Request da rota (Route não tem resource_type).
+        if route.request.resource_type in RECURSOS_BLOQUEADOS:
             await route.abort()
         else:
             await route.continue_()
 
-    async def _buscar_http(self, contexto: Any, url: str) -> str:
+    async def _fechar_aba(self, pagina: Any) -> None:
+        # Fechar uma aba de conexão já caída não pode mascarar o erro original.
+        with contextlib.suppress(self._erro_playwright):
+            await pagina.close()
+
+    async def _abrir(self, browser: Any, pagina: Any, url: str, mensagem: str) -> None:
+        try:
+            await pagina.goto(url, wait_until="domcontentloaded", timeout=self._page_timeout_ms)
+        except self._erros_tempo as exc:
+            raise TempoEsgotado(mensagem) from exc
+        except self._erro_playwright as exc:  # net::ERR_*, aba/conexão fechada...
+            if not browser.is_connected():
+                raise CdpIndisponivel("conexão CDP caiu durante a navegação") from exc
+            raise Bloqueado("falha ao carregar a página do Mercado Livre") from exc
+
+    async def _user_agent(self, contexto: Any) -> str:
         paginas = getattr(contexto, "pages", None) or []
-        user_agent = await paginas[0].evaluate("navigator.userAgent") if paginas else ""
+        if not paginas:
+            return ""
+        try:
+            return str(await paginas[0].evaluate("navigator.userAgent") or "")
+        except self._erro_playwright:
+            return ""
+
+    async def _buscar_http(self, contexto: Any, url: str) -> str:
         headers = {"Accept-Language": "pt-BR,pt;q=0.9"}
+        user_agent = await self._user_agent(contexto)
         if user_agent:
-            headers["User-Agent"] = str(user_agent)
+            headers["User-Agent"] = user_agent
         kwargs: dict[str, Any] = {"timeout": 15.0, "headers": headers, "follow_redirects": True}
         if self._transport is not None:
             kwargs["transport"] = self._transport
@@ -159,16 +212,10 @@ class Navegador:
 
             pagina = await self._preparar_aba(contexto)
             try:
-                try:
-                    await asyncio.wait_for(
-                        pagina.goto(url, wait_until="domcontentloaded"),
-                        self._page_timeout_ms / 1000,
-                    )
-                except (TimeoutError, asyncio.TimeoutError) as exc:
-                    raise TempoEsgotado("tempo esgotado ao abrir a página") from exc
+                await self._abrir(browser, pagina, url, "tempo esgotado ao abrir a página")
                 html = await pagina.content()
             finally:
-                await pagina.close()
+                await self._fechar_aba(pagina)
             if not extrair_produtos(html):
                 raise Bloqueado("Mercado Livre não entregou produtos")
             return html
@@ -199,21 +246,12 @@ class Navegador:
             contexto = self._contexto(browser)
             pagina = await self._preparar_aba(contexto)
             try:
-                try:
-                    await asyncio.wait_for(
-                        pagina.goto(url, wait_until="domcontentloaded"),
-                        self._page_timeout_ms / 1000,
-                    )
-                except (TimeoutError, asyncio.TimeoutError) as exc:
-                    raise TempoEsgotado("tempo esgotado ao abrir o anúncio") from exc
+                await self._abrir(browser, pagina, url, "tempo esgotado ao abrir o anúncio")
 
                 botao = pagina.get_by_test_id("generate_link_button")
                 try:
-                    await asyncio.wait_for(
-                        botao.wait_for(state="visible"),
-                        TEMPO_BOTAO_SEGUNDOS,
-                    )
-                except (TimeoutError, asyncio.TimeoutError) as exc:
+                    await botao.wait_for(state="visible", timeout=TEMPO_BOTAO_SEGUNDOS * 1000)
+                except self._erros_tempo as exc:
                     if not await self._esta_logado(contexto):
                         raise SessaoExpirada("sessão expirada") from exc
                     raise SemBotaoAfiliado("botão de afiliado ausente") from exc
@@ -222,9 +260,9 @@ class Navegador:
                 campo = pagina.get_by_test_id("text-field__label_link")
                 try:
                     link = await self._valor_link(campo)
-                except (TimeoutError, asyncio.TimeoutError) as exc:
+                except self._erros_tempo as exc:
                     raise TempoEsgotado("tempo esgotado ao gerar o link") from exc
             finally:
-                await pagina.close()
+                await self._fechar_aba(pagina)
             self._links.append(time.monotonic())
             return link
