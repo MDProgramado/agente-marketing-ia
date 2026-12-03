@@ -1,8 +1,16 @@
-# Mercado Livre (entrada manual pelo bot)
+# Mercado Livre (entrada manual pelo bot e modo automático)
 
-O Mercado Livre não tem API de afiliado: não dá para buscar produtos, gerar
-link nem ler vendas automaticamente. Você escolhe a oferta, gera o link no
-ML e manda para o bot do agente. A partir daí ela segue o **mesmo fluxo** da
+O Mercado Livre não tem API de afiliado: não há API para buscar produtos,
+gerar link nem ler vendas. Há dois modos, que convivem:
+
+- **manual (`/ml`)**, sempre disponível: você escolhe a oferta, gera o link no
+  ML e manda para o bot do agente (seções 1 a 3);
+- **automático (opcional)**: o `ml_service`, com um Chrome logado na sua
+  conta, busca ofertas e gera o link na Barra de Afiliados (seção 4 e
+  [ML_SERVICE.md](ML_SERVICE.md)).
+
+No modo manual, você escolhe a oferta, gera o link no ML e manda para o bot
+do agente. A partir daí ela segue o **mesmo fluxo** da
 Shopee:
 - histórico de preço próprio;
 - cooldown de republicação e filtro de quase duplicados;
@@ -82,14 +90,15 @@ manual (a escolha é sua): o bot só avisa "parece o mesmo produto do post #N".
 
 ## 3. O que muda em relação à Shopee
 
-| | Shopee | Mercado Livre (manual) |
-|---|---|---|
-| Descoberta | automática (busca por nicho) | você escolhe |
-| Link de afiliado | API oficial, com sub_ids por post | o link que você gerou |
-| Score mínimo | sim | não (a escolha é sua) |
-| Histórico de preço / "de" | sim | sim, a partir das ofertas que você manda |
-| Watchlist noturna | sim | não (não há como consultar preço) |
-| Vendas e comissão no dashboard | sim (conversionReport) | não: confira na Central de Afiliados do ML |
+| | Shopee | Mercado Livre (manual, `/ml`) | Mercado Livre (automático) |
+|---|---|---|---|
+| Descoberta | automática (busca por nicho) | você escolhe | automática, em rodízio com a Shopee (`DISCOVERY_SOURCES`) |
+| Link de afiliado | API oficial, com sub_ids por post | o link que você gerou | Barra de Afiliados pelo `ml_service` (`meli.la`, sem sub_ids), validado e em cache por item |
+| Score mínimo | sim | não (a escolha é sua) | sim (peso da comissão redistribuído) |
+| Histórico de preço / "de" | sim | sim, a partir das ofertas que você manda | sim, a partir das buscas; o "preço anterior" do ML nunca vira "de" |
+| Watchlist noturna | sim | não (não há como consultar preço) | não |
+| Relâmpago | não (a API não identifica) | não | não |
+| Vendas e comissão no dashboard | sim (conversionReport) | não: confira na Central de Afiliados do ML | não: confira na Central de Afiliados do ML |
 
 O histórico só cresce quando você manda a mesma oferta de novo em outros dias.
 Para o "de" aparecer, vale a mesma regra da Shopee:
@@ -120,3 +129,23 @@ mensagem ao bot faça o servidor acessar URLs arbitrárias (risco de SSRF), e o
 comportamento do redirecionamento do `meli.la` não foi verificado (pode
 exigir cookies, mudar sem aviso ou cair em página de login). Por isso, o
 código MLB vem de você.
+
+## 4. Modo automático
+
+Com o `ml_service` instalado na VPS ([ML_SERVICE.md](ML_SERVICE.md)) e
+`DISCOVERY_SOURCES=shopee,mercadolivre`, o agente alterna a fonte a cada
+ciclo. Nos ciclos do ML ele busca ofertas pela palavra-chave do nicho e, para
+as que passam nos filtros, pede ao serviço o link `meli.la` gerado pela Barra
+de Afiliados oficial, no Chrome logado na sua conta.
+
+- O `/ml` continua valendo e não depende do serviço: o link que você manda é
+  usado como está.
+- O link devolvido pelo serviço passa pelo mesmo `validate_link` do `/ml`;
+  link fora das regras da seção 1 é recusado (`link_refused`).
+- O agente nunca acessa o Chrome nem o CDP: só o `ml_service`, por HTTP com
+  token.
+- Quando a sessão do Chrome expira, o alerta de saúde avisa no primeiro erro
+  ("sessão do Chrome do ml_service expirou"): entre de novo pelo VNC
+  ([ML_SERVICE.md](ML_SERVICE.md), seção 6).
+- O "preço anterior" que o ML mostra fica registrado como `was` e não aparece
+  como "de" na legenda; o "de" continua vindo só do histórico próprio.

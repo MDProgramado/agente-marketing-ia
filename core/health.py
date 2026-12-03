@@ -38,7 +38,15 @@ async def _put(session: AsyncSession, key: str, value: str) -> None:
         row.updated_at = datetime.now(UTC)
 
 
-async def record_marketplace_result(source: str, ok: bool, error: str = "") -> int:
+# Contadores do Mercado Livre automático: a busca e a geração de link falham
+# por motivos diferentes (a busca funciona até com a sessão do Chrome expirada),
+# então cada uma tem o seu.
+ML_SEARCH = "mercadolivre"
+ML_LINK = "mercadolivre_link"
+ML_SESSION_EXPIRED = "sessao_expirada"
+
+
+async def record_marketplace_result(source: str, ok: bool, error: str = "", code: str | int | None = None) -> int:
     """Conta erros SEGUIDOS de busca no marketplace (zera no primeiro sucesso)."""
     async with AsyncSession(engine) as session:
         current = int(await _get(session, _key(source, "consecutive_errors")) or 0)
@@ -47,6 +55,7 @@ async def record_marketplace_result(source: str, ok: bool, error: str = "") -> i
         if not ok:
             # Só o começo da mensagem: erros da API não carregam segredos, mas não precisamos do resto.
             await _put(session, _key(source, "last_error"), error[:160])
+            await _put(session, _key(source, "last_code"), str(code or "")[:40])
         await session.commit()
     return current
 
@@ -56,6 +65,27 @@ async def marketplace_errors(source: str = "shopee") -> tuple[int, str]:
         count = int(await _get(session, _key(source, "consecutive_errors")) or 0)
         last = await _get(session, _key(source, "last_error")) or ""
     return count, last
+
+
+async def _last_code(source: str) -> str:
+    async with AsyncSession(engine) as session:
+        return await _get(session, _key(source, "last_code")) or ""
+
+
+async def _ml_problems() -> list[str]:
+    found: list[str] = []
+    for source, what in ((ML_SEARCH, "na busca de ofertas"), (ML_LINK, "na geração de links")):
+        errors, last = await marketplace_errors(source)
+        if not errors:
+            continue
+        if await _last_code(source) == ML_SESSION_EXPIRED:
+            found.append(
+                "Mercado Livre: sessão do Chrome do ml_service expirou; links de afiliado não estão sendo "
+                "gerados. Entre de novo na conta pelo VNC (docs/ML_SERVICE.md)."
+            )
+        elif errors >= settings.ml_error_alert_threshold:
+            found.append(f"Mercado Livre: {errors} erros seguidos {what} (último: {last or 'n/d'}).")
+    return found
 
 
 async def published_since(since: datetime) -> int:
@@ -79,6 +109,7 @@ async def problems(now: datetime | None = None) -> list[str]:
     errors, last = await marketplace_errors("shopee")
     if errors >= settings.shopee_error_alert_threshold:
         found.append(f"Shopee: {errors} erros seguidos na busca de produtos (último: {last or 'n/d'}).")
+    found.extend(await _ml_problems())
 
     async with AsyncSession(engine) as session:
         unknown = (await session.execute(

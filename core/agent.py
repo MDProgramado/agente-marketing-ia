@@ -1,8 +1,9 @@
 """Agente de Marketing — Orquestrador principal.
 
 Fluxo:
-  1. Descobre ofertas via ``MarketplaceAdapter`` (hoje: ShopeeAdapter,
-     productOfferV2 por keyword do nicho), já normalizadas como ``Offer``.
+  1. Descobre ofertas via ``MarketplaceAdapter`` (Shopee, productOfferV2 por
+     keyword do nicho; com DISCOVERY_SOURCES=shopee,mercadolivre, alterna a
+     cada ciclo com o ml_service), já normalizadas como ``Offer``.
   2. Calcula score determinístico a partir de dados reais.
   3. Avalia a regra de promoção real (preço X% abaixo da mediana recente); se
      valer, a mediana vira ``price_ref`` com ``price_ref_type="own_history"``.
@@ -28,7 +29,7 @@ from sqlmodel import select
 from config.niches import NICHES
 from config.settings import engine, settings
 from core.admin_bot import AdminBot
-from core.health import record_marketplace_result
+from core.health import ML_LINK, record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
 from core.sent import sent_key
@@ -42,6 +43,7 @@ from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceAdapter, MarketplaceError
 from services.marketplaces.manual import SOURCE as SOURCE_ML
 from services.marketplaces.manual import ManualEntry, ManualEntryError, ManualMarketplaceAdapter, parse_ml_command
+from services.marketplaces.mercadolivre import MercadoLivreAdapter
 from services.marketplaces.shopee import ShopeeAdapter
 from services.price_history import evaluate, get_observations, local_day, record_observations
 from services.scoring import (
@@ -70,7 +72,26 @@ def dedup_key(offer: Offer) -> str:
     return sent_key(offer.source, offer.item_id)
 
 
+# Fontes cuja oferta não informa comissão: o peso da comissão é redistribuído
+# entre os outros componentes, senão o score delas teria teto de 90.
+SOURCES_WITHOUT_COMMISSION = frozenset({SOURCE_ML})
+
+
 def score_offer(offer: Offer) -> int:
+    if offer.source in SOURCES_WITHOUT_COMMISSION:
+        weights = (settings.score_weight_sales, settings.score_weight_rating, settings.score_weight_discount)
+        rest = sum(weights)
+        if rest > 0:
+            factor = (rest + settings.score_weight_commission) / rest
+            return calculate_score(
+                sales=offer.sales,
+                rating=offer.rating,
+                discount=offer.discount_pct,
+                weight_sales=weights[0] * factor,
+                weight_rating=weights[1] * factor,
+                weight_discount=weights[2] * factor,
+                weight_commission=0,
+            )
     return calculate_score(
         sales=offer.sales,
         rating=offer.rating,
@@ -117,8 +138,9 @@ class MarketingAgent:
             self.whatsapp_auto = WhatsAppUnofficialSink(self.telegram)
         self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, whatsapp_auto=self.whatsapp_auto)
         self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
-        # Mercado Livre sem API: ofertas entram pelo /ml do admin.
-        self.extra_adapters = {SOURCE_ML: ManualMarketplaceAdapter()}
+        # Mercado Livre: automático pelo ml_service quando configurado (que também
+        # aceita as ofertas do /ml); senão só o /ml manual do admin.
+        self.extra_adapters: dict[str, MarketplaceAdapter] = {SOURCE_ML: self._ml_adapter()}
         if self.admin_bot:
             self.admin_bot.register("ml", self._cmd_ml)
         if self.admin_bot and self.whatsapp_auto:
@@ -126,6 +148,18 @@ class MarketingAgent:
             self.admin_bot.register("wa_on", self.whatsapp_auto.cmd_on)
             self.admin_bot.register("wa_status", self.whatsapp_auto.cmd_status)
         self.metrics = MetricsJob(self.shopee)
+
+    @staticmethod
+    def _ml_adapter() -> MarketplaceAdapter:
+        if not settings.ml_service_url:
+            if SOURCE_ML in settings.discovery_sources:
+                raise ConfigError("DISCOVERY_SOURCES com mercadolivre exige ML_SERVICE_URL e ML_SERVICE_TOKEN")
+            return ManualMarketplaceAdapter()
+        if len(settings.ml_service_token) < 32:
+            raise ConfigError("ML_SERVICE_URL exige ML_SERVICE_TOKEN (mínimo 32 caracteres, o mesmo do ml_service)")
+        return MercadoLivreAdapter(
+            settings.ml_service_url, settings.ml_service_token, cache_hours=settings.ml_link_cache_hours,
+        )
 
     # --- Marketplace ---
     @property
@@ -149,6 +183,19 @@ class MarketingAgent:
     def adapters(self) -> dict[str, MarketplaceAdapter]:
         """Todos os marketplaces ativos, por fonte (o principal + extras, ex.: manual)."""
         return {**getattr(self, "extra_adapters", {}), self.marketplace.source: self.marketplace}
+
+    def _next_discovery_adapter(self) -> MarketplaceAdapter:
+        """Fonte deste ciclo, em rodízio (contador em memória) sobre DISCOVERY_SOURCES.
+
+        Com o padrão ("shopee") é sempre ``self.marketplace``, como antes.
+        """
+        sources = settings.discovery_sources
+        turn = getattr(self, "_discovery_turn", 0)
+        self._discovery_turn = turn + 1
+        source = sources[turn % len(sources)]
+        if source == "shopee":
+            return self.marketplace
+        return self.adapters[source]
 
     # --- Memória de produtos (dedup por item_id) ---
     async def _check_memory(self, offer: Offer, now: datetime | None = None) -> str | None:
@@ -232,12 +279,21 @@ class MarketingAgent:
         """Link curto gerado pela API oficial do marketplace, ou ''."""
         if not offer.link_product:
             return ""
+        adapter = self.adapters.get(offer.source, self.marketplace)
+        # Só conta para o alerta de saúde quando o ml_service é chamado de fato:
+        # link do /ml ou do cache não prova que a sessão do Chrome está viva.
+        via_service = isinstance(adapter, MercadoLivreAdapter) and adapter.needs_service(offer)
         try:
-            adapter = self.adapters.get(offer.source, self.marketplace)
-            return await adapter.make_affiliate_link(offer, sub_ids) or ""
+            link = await adapter.make_affiliate_link(offer, sub_ids) or ""
         except MarketplaceError as exc:
             logger.error(f"{offer.source} recusou o link de {offer.title}: {exc}")
+            if via_service:
+                # Sessão expirada aparece aqui (a busca funciona sem login): vai para o alerta.
+                await record_marketplace_result(ML_LINK, ok=False, error=str(exc), code=exc.code)
             return ""
+        if via_service:
+            await record_marketplace_result(ML_LINK, ok=True)
+        return link
 
     # --- Agendamento ---
     async def _create_draft(
@@ -451,18 +507,19 @@ class MarketingAgent:
         topic = random.choice(NICHES[niche])
         logger.info(f"🎲 Nicho: {niche} | keyword: {topic}")
 
+        adapter = self._next_discovery_adapter()
         try:
-            offers = await self.marketplace.search_offers(topic)
+            offers = await adapter.search_offers(topic)
         except MarketplaceError as exc:
-            logger.error(f"Falha ao buscar ofertas ({self.marketplace.source}): {exc}")
-            await record_marketplace_result(self.marketplace.source, ok=False, error=str(exc))
+            logger.error(f"Falha ao buscar ofertas ({adapter.source}): {exc}")
+            await record_marketplace_result(adapter.source, ok=False, error=str(exc), code=exc.code)
             return 0
-        await record_marketplace_result(self.marketplace.source, ok=True)
+        await record_marketplace_result(adapter.source, ok=True)
         if not dry_run:
             # Todo resultado vira observação de preço ANTES de qualquer filtro.
             await record_observations(offers, niche=niche, now=now)
 
-        logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}'")
+        logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}' ({adapter.source})")
 
         # Melhores primeiro; para ao atingir o máximo por ciclo e pula quase
         # duplicados (o mesmo produto costuma vir de lojas diferentes com
@@ -655,3 +712,5 @@ class MarketingAgent:
     async def aclose(self) -> None:
         await self.http_client.aclose()
         await self.shopee.aclose()
+        for adapter in getattr(self, "extra_adapters", {}).values():
+            await adapter.aclose()
