@@ -1,0 +1,28 @@
+[Unit]
+Description=Google Chrome 24/7 com CDP para o Mercado Livre
+After=xvfb.service network-online.target
+Requires=xvfb.service
+Wants=network-online.target
+
+[Service]
+User=mlbot
+Environment=DISPLAY=:99
+ExecStart=/usr/bin/google-chrome \
+  --remote-debugging-address=127.0.0.1 \
+  --remote-debugging-port=9222 \
+  --user-data-dir=/opt/ml-afiliado/chrome-perfil \
+  --password-store=basic \
+  --no-first-run --no-default-browser-check \
+  --disable-dev-shm-usage --disable-gpu \
+  --disable-background-timer-throttling \
+  --disable-renderer-backgrounding \
+  --disable-backgrounding-occluded-windows \
+  --lang=pt-BR \
+  about:blank
+Restart=always
+RestartSec=5
+MemoryMax=1500M
+RuntimeMaxSec=1d
+
+[Install]
+WantedBy=multi-user.target
