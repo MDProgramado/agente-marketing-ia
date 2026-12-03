@@ -72,6 +72,13 @@ def dedup_key(offer: Offer) -> str:
     return sent_key(offer.source, offer.item_id)
 
 
+def min_score_for(offer: Offer) -> int:
+    """Score mínimo da fonte: ML_MIN_SCORE para o ML quando definido; senão MIN_SCORE."""
+    if offer.source == SOURCE_ML and settings.ml_min_score is not None:
+        return settings.ml_min_score
+    return settings.min_score
+
+
 # Fontes cuja oferta não informa comissão: o peso da comissão é redistribuído
 # entre os outros componentes, senão o score delas teria teto de 90.
 SOURCES_WITHOUT_COMMISSION = frozenset({SOURCE_ML})
@@ -381,8 +388,9 @@ class MarketingAgent:
             return self._skip(f"🚫 {blocked} ({offer.item_id})", offer)
 
         score = score_offer(offer)
-        if not curated and score < settings.min_score:
-            return self._skip(f"📉 score {score} < {settings.min_score}", offer)
+        min_score = min_score_for(offer)
+        if not curated and score < min_score:
+            return self._skip(f"📉 score {score} < {min_score}", offer)
 
         if not offer.image:
             return self._skip("🖼️ sem imagem", offer)
