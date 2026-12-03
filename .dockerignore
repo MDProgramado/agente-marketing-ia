@@ -12,3 +12,9 @@ __pycache__/
 .git
 hermes-data/
 whatsapp_sender/node_modules/
+ml_service/
+chrome-perfil/
+perfil_*/
+cookie*.txt
+*storage_state*.json
+pagina_recebida*.html

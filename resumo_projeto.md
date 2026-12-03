@@ -7,7 +7,9 @@ Agente Python assíncrono de afiliados que:
 - descobre produtos da Shopee pela API oficial de afiliados (GraphQL assinado
   com SHA256);
 - recebe ofertas do Mercado Livre por entrada manual no bot (`/ml`), porque o
-  ML não tem API de afiliado;
+  ML não tem API de afiliado, e, opcionalmente, busca ofertas e gera links do
+  ML pelo `ml_service` (serviço isolado com Chrome logado via CDP), em rodízio
+  com a Shopee (`DISCOVERY_SOURCES`);
 - decide o que postar com regras determinísticas: score, histórico de preço
   próprio, cooldown e filtro de quase duplicados. O LLM só escreve uma frase
   de copy;
@@ -22,7 +24,10 @@ Agente Python assíncrono de afiliados que:
 ```mermaid
 graph TD
     A["Ciclo (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia nicho com canal"]
-    B --> C["ShopeeAdapter.search_offers"]
+    B --> B2{"DISCOVERY_SOURCES (rodízio)"}
+    B2 -->|shopee| C["ShopeeAdapter.search_offers"]
+    B2 -->|mercadolivre| C3["MercadoLivreAdapter → ml_service GET /ofertas"]
+    C3 --> R
     M0["/ml do admin"] --> C2["ManualMarketplaceAdapter (link validado)"]
     W0["Watchlist 03:00"] --> W1["get_offers_by_ids (item a item)"]
     C --> R["record_observations: 1 preço por item por dia"]
@@ -30,7 +35,7 @@ graph TD
     W1 --> R
     R --> D["score + quase duplicados + cooldown"]
     D --> E["evaluate: queda real? (mediana sem 3 dias, ≥10%, abaixo do p25)"]
-    E --> F["link de afiliado (API oficial / link do admin no ML)"]
+    E --> F["link de afiliado (API oficial / link do admin no ML / ml_service POST /link)"]
     F --> G["LLM: só a frase de copy"]
     G --> H["legenda montada em código"]
     H --> I{"REQUIRE_APPROVAL?"}
@@ -57,7 +62,9 @@ graph TD
 | `core/operator.py`, `mcp_server/` | As 6 operações do operador e o servidor MCP (stdio) |
 | `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
 | `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
-| `services/marketplaces/` | `MarketplaceAdapter`, `ShopeeAdapter` e o adapter manual do ML |
+| `services/marketplaces/` | `MarketplaceAdapter`, `ShopeeAdapter`, o adapter manual do ML e o `MercadoLivreAdapter` (cliente HTTP do `ml_service`) |
+| `ml_service/` | Serviço isolado do ML (fora do Docker): FastAPI + Playwright via CDP no Chrome logado; parser, URLs, navegador, units systemd em `deploy/` (ver `docs/ML_SERVICE.md`) |
+| `docker-compose.ml.yml` | Override que dá ao agente o `ML_SERVICE_URL` (`COMPOSE_FILE`) |
 | `services/price_history.py` | Histórico de preço e a regra de queda real |
 | `services/dedup.py` | Quase duplicados pelo título (ver `docs/DEDUP.md`) |
 | `services/caption.py`, `services/whatsapp_format.py` | Copy via LLM (sanitizada) e legendas montadas em código |
@@ -70,15 +77,15 @@ graph TD
 | `whatsapp_sender/` | Serviço Node isolado (Baileys) para envio não oficial, desligado por padrão |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
 | `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, início no Render |
-| `docs/` | Deploy (VPS e Render), WhatsApp, Hermes, Mercado Livre, quase duplicados |
+| `docs/` | Deploy (VPS e Render), WhatsApp, Hermes, Mercado Livre (manual e `ml_service`), quase duplicados |
 | `tests/` | pytest (APIs mockadas com `httpx.MockTransport`; nenhum teste usa rede) |
 
 ## Regras
 
 Ver `AGENTS.md`:
 
-- link de afiliado pela API oficial (exceção documentada: o link do ML vem do
-  admin e é validado);
+- link de afiliado pela API oficial (exceção documentada: o link do ML vem da
+  Barra de Afiliados, pelo admin ou pelo `ml_service`, e é sempre validado);
 - nada de URL crua nem parâmetros de rastreio de terceiros;
 - o LLM nunca decide preço, desconto, cupom ou link;
 - "de/por" só com queda real no histórico próprio.
@@ -101,4 +108,9 @@ ruff check .
 python -c "import main"
 python main.py --dry-run
 python scripts/simulate_price_history.py   # 10 dias simulados da regra de preço
+
+# ml_service (venv próprio, Python 3.10+)
+pip install --require-hashes -r ml_service/requirements.lock
+pip install -r requirements-dev.txt
+pytest ml_service/tests
 ```

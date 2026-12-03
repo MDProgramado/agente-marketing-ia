@@ -46,3 +46,11 @@ htmlcov/
 
 # Node
 node_modules/
+
+# Mercado Livre / ml_service (perfil e dados de sessão nunca versionados)
+chrome-perfil/
+perfil_*/
+cookie*.txt
+*storage_state*.json
+pagina_recebida*.html
+ml_service/ml_pipeline_ref.py
