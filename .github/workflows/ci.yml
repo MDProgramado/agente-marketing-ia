@@ -27,6 +27,22 @@ jobs:
       - name: Pytest
         run: pytest --cov=services --cov=core --cov=models --cov-report=term
 
+  ml-service:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Dependências (versões e hashes do lock do serviço)
+        run: |
+          pip install --require-hashes -r ml_service/requirements.lock
+          pip install -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check ml_service
+      - name: Testes do serviço (sem Chrome/CDP real)
+        run: pytest ml_service/tests
+
   whatsapp-sender:
     runs-on: ubuntu-24.04
     defaults:
