@@ -68,8 +68,21 @@ def resolver_categoria(categoria: str | None) -> str | None:
     return next((id_ml for nome, id_ml in CATEGORIAS_ML.items() if chave in nome), None)
 
 
+def slug_busca(termo: str) -> str:
+    """Slug da lista de busca: sem acento, minúsculo, só [a-z0-9] separados por "-".
+
+    O ML responde sem produtos quando o acento vai percent-encoded no slug
+    ("autom%C3%A1tico"); "automatico" funciona. ValueError se nada sobrar.
+    """
+    sem_acento = "".join(c for c in unicodedata.normalize("NFKD", termo) if not unicodedata.combining(c))
+    slug = re.sub(r"[^a-z0-9]+", "-", sem_acento.lower()).strip("-")
+    if not slug:
+        raise ValueError("termo_invalido")
+    return quote(slug, safe="")  # nada a codificar: só [a-z0-9-]
+
+
 def url_busca(termo: str, pagina: int = 1) -> str:
-    slug = quote(termo.strip().replace(" ", "-"), safe="")
+    slug = slug_busca(termo)
     if pagina <= 1:
         return f"https://lista.mercadolivre.com.br/{slug}"
     inicio = (pagina - 1) * ITENS_POR_PAGINA + 1

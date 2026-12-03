@@ -130,6 +130,13 @@ def test_ofertas_por_termo(card_base, montar_json):
     assert navegador.baixadas == ["https://lista.mercadolivre.com.br/fone-sem-fio"]
 
 
+def test_ofertas_termo_acentuado_busca_sem_acento(card_base, montar_json):
+    navegador = FakeNavegador([montar_json(card_base)])
+    resposta = cliente_com(navegador).get("/ofertas?termo=comedouro automático", headers=AUTH)
+    assert resposta.status_code == 200
+    assert navegador.baixadas == ["https://lista.mercadolivre.com.br/comedouro-automatico"]
+
+
 def test_ofertas_por_tipo_e_categoria(card_base, montar_json):
     navegador = FakeNavegador([montar_json(card_base)])
     resposta = cliente_com(navegador).get("/ofertas?tipo=relampago&categoria=games", headers=AUTH)
@@ -167,6 +174,8 @@ def test_ofertas_respeita_limite_sem_baixar_paginas_extras(card_base, com_card, 
         "tipo=outro",
         "termo=",
         "termo=%20%20",
+        "termo=%21%40%23%24",  # só símbolos: "!@#$" não vira slug
+        "termo=%C2%A8%C2%B4",  # "¨´": só acentos soltos
         "termo=" + "a" * 101,
         "categoria=categoria-que-nao-existe",
     ],
