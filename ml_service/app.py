@@ -25,7 +25,7 @@ from ml_service.browser import (
 )
 from ml_service.config import Config, carregar_config
 from ml_service.parser import extrair_produtos
-from ml_service.urls import resolver_categoria, url_busca, url_ofertas, validar_url_produto
+from ml_service.urls import resolver_categoria, slug_busca, url_busca, url_ofertas, validar_url_produto
 
 # Exceção do navegador -> (status HTTP, código no corpo {"erro": ...}).
 ERROS_NAVEGADOR: dict[type[Exception], tuple[int, str]] = {
@@ -149,8 +149,11 @@ def criar_app(
         limite: int = Query(default=20, ge=1, le=100),
         navegador: Any = Depends(obter_navegador),
     ) -> dict[str, list[dict[str, Any]]]:
-        if termo is not None and not termo.strip():
-            raise ErroApi(400, "parametros_invalidos")
+        if termo is not None:
+            try:
+                slug_busca(termo)  # vazio, só espaços ou só símbolos não vira busca
+            except ValueError as exc:
+                raise ErroApi(400, "parametros_invalidos") from exc
         if categoria and resolver_categoria(categoria) is None:
             raise ErroApi(400, "parametros_invalidos")
 

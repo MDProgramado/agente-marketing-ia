@@ -7,7 +7,37 @@ def test_url_busca():
     assert url_busca("fone bluetooth", 3) == (
         "https://lista.mercadolivre.com.br/fone-bluetooth_Desde_101_NoIndex_True"
     )
-    assert url_busca("café", 2) == "https://lista.mercadolivre.com.br/caf%C3%A9_Desde_51_NoIndex_True"
+    assert url_busca("café", 2) == "https://lista.mercadolivre.com.br/cafe_Desde_51_NoIndex_True"
+
+
+@pytest.mark.parametrize(
+    ("termo", "slug"),
+    [
+        ("comedouro automático", "comedouro-automatico"),
+        ("Fone  Bluetooth!", "fone-bluetooth"),
+        ("ção ÇÃO", "cao-cao"),
+        ("  --Smart TV 50\"--  ", "smart-tv-50"),
+    ],
+)
+def test_url_busca_slug_sem_acento_nem_simbolos(termo, slug):
+    url = url_busca(termo)
+    assert url == f"https://lista.mercadolivre.com.br/{slug}"
+    assert "%" not in url  # quote não tem mais o que codificar
+
+
+def test_url_busca_paginacao_mantem_o_slug():
+    assert url_busca("comedouro automático", 2) == (
+        "https://lista.mercadolivre.com.br/comedouro-automatico_Desde_51_NoIndex_True"
+    )
+    assert url_busca("comedouro automático", 3) == (
+        "https://lista.mercadolivre.com.br/comedouro-automatico_Desde_101_NoIndex_True"
+    )
+
+
+@pytest.mark.parametrize("termo", ["", "   ", "!!!", "-- ? --", "§¨´"])
+def test_url_busca_termo_sem_letras_nem_numeros_e_value_error(termo):
+    with pytest.raises(ValueError):
+        url_busca(termo)
 
 
 def test_url_ofertas():
