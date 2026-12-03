@@ -1,0 +1,313 @@
+import asyncio
+from functools import wraps
+
+import httpx
+import pytest
+from ml_service.browser import (
+    Bloqueado,
+    CdpIndisponivel,
+    LimiteExcedido,
+    Navegador,
+    SemBotaoAfiliado,
+    SessaoExpirada,
+    TempoEsgotado,
+)
+
+URL_PRODUTO = "https://www.mercadolivre.com.br/MLB1234567890-fone-teste"
+
+
+def assincrono(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        return asyncio.run(func(*args, **kwargs))
+
+    return wrapper
+
+
+class FakeRoute:
+    def __init__(self, resource_type):
+        self.resource_type = resource_type
+        self.abortada = False
+        self.continuada = False
+
+    async def abort(self):
+        self.abortada = True
+
+    async def continue_(self):
+        self.continuada = True
+
+
+class FakeLocator:
+    def __init__(self, visivel=True, valores=()):
+        self.visivel = visivel
+        self.valores = iter(valores)
+        self.cliques = 0
+
+    async def wait_for(self, state):
+        if not self.visivel:
+            raise asyncio.TimeoutError
+
+    async def click(self):
+        self.cliques += 1
+
+    async def input_value(self):
+        return next(self.valores, "")
+
+
+class FakePagina:
+    def __init__(self, html="", botao_visivel=True, valores=()):
+        self.html = html
+        self.gotos = []
+        self.fechada = False
+        self.avaliacoes = []
+        self.rota = None
+        self.botao = FakeLocator(botao_visivel)
+        self.campo = FakeLocator(valores=valores)
+
+    def get_by_test_id(self, identificador):
+        return self.botao if identificador == "generate_link_button" else self.campo
+
+    async def evaluate(self, expressao):
+        self.avaliacoes.append(expressao)
+        return "FakeChrome/1.0"
+
+    async def route(self, padrao, manipulador):
+        self.rota = (padrao, manipulador)
+
+    async def goto(self, url, wait_until=None):
+        self.gotos.append((url, wait_until))
+
+    async def content(self):
+        return self.html
+
+    async def close(self):
+        self.fechada = True
+
+
+class FakeContexto:
+    def __init__(self, pagina, cookies=()):
+        self.pages = [pagina]
+        self._cookies = list(cookies)
+        self.novas = []
+        self._pagina = pagina
+
+    async def cookies(self):
+        return self._cookies
+
+    async def new_page(self):
+        self.novas.append(self._pagina)
+        return self._pagina
+
+
+class FakeBrowser:
+    def __init__(self, contexto, conectado=True):
+        self.contexts = [contexto]
+        self._conectado = conectado
+
+    def is_connected(self):
+        return self._conectado
+
+
+class FakeChromium:
+    def __init__(self, browser, falha=False):
+        self.browser = browser
+        self.falha = falha
+        self.conexoes = []
+
+    async def connect_over_cdp(self, url):
+        self.conexoes.append(url)
+        if self.falha:
+            raise OSError("cdp caiu")
+        return self.browser
+
+
+class FakePlaywright:
+    def __init__(self, chromium):
+        self.chromium = chromium
+        self.inicios = 0
+
+    async def start(self):
+        self.inicios += 1
+        return self
+
+
+def _transporte(html, status=200, captura=None):
+    def manipulador(request):
+        if captura is not None:
+            captura.append(request)
+        return httpx.Response(status, text=html)
+
+    return httpx.MockTransport(manipulador)
+
+
+def _montar(
+    html,
+    *,
+    cookies=(),
+    botao_visivel=True,
+    valores=(),
+    status_http=200,
+    captura=None,
+    falha_cdp=False,
+    min_interval=0,
+    max_links=30,
+):
+    pagina = FakePagina(html, botao_visivel, valores)
+    contexto = FakeContexto(pagina, cookies)
+    browser = FakeBrowser(contexto)
+    chromium = FakeChromium(browser, falha_cdp)
+    playwright = FakePlaywright(chromium)
+
+    def fabrica():
+        return playwright
+
+    navegador = Navegador(
+        "http://127.0.0.1:9222",
+        fabrica,
+        min_interval=min_interval,
+        max_links_per_hour=max_links,
+        transport=_transporte(html, status_http, captura),
+    )
+    return navegador, {
+        "pagina": pagina,
+        "contexto": contexto,
+        "chromium": chromium,
+        "playwright": playwright,
+    }
+
+
+def _cookie_logado():
+    return {"name": "orguserid", "value": "123", "domain": "mercadolivre.com.br", "path": "/"}
+
+
+@assincrono
+async def test_status_logado(card_base, montar_json):
+    navegador, objetos = _montar(montar_json(card_base), cookies=[_cookie_logado()])
+
+    assert await navegador.status() == {"cdp": True, "logado": True}
+    assert objetos["chromium"].conexoes == ["http://127.0.0.1:9222"]
+
+
+@assincrono
+async def test_status_sem_sessao(card_base, montar_json):
+    navegador, _ = _montar(montar_json(card_base))
+
+    assert await navegador.status() == {"cdp": True, "logado": False}
+
+
+@assincrono
+async def test_status_sem_cdp(card_base, montar_json, ):
+    navegador, _ = _montar(montar_json(card_base), falha_cdp=True)
+
+    assert await navegador.status() == {"cdp": False, "logado": False}
+
+
+@assincrono
+async def test_baixar_por_http_usa_cookies_e_user_agent(card_base, montar_json):
+    html = montar_json(card_base)
+    requisicoes = []
+    navegador, objetos = _montar(html, cookies=[_cookie_logado()], captura=requisicoes)
+
+    assert await navegador.baixar(URL_PRODUTO) == html
+    assert not objetos["contexto"].novas
+    assert requisicoes[0].headers["user-agent"] == "FakeChrome/1.0"
+    assert "orguserid=123" in requisicoes[0].headers["cookie"]
+
+
+@assincrono
+async def test_baixar_fallback_bloqueia_recursos_e_fecha_aba(card_base, montar_json):
+    html = montar_json(card_base)
+    navegador, objetos = _montar(html, status_http=403)
+
+    assert await navegador.baixar(URL_PRODUTO) == html
+    pagina = objetos["pagina"]
+    assert pagina.gotos == [(URL_PRODUTO, "domcontentloaded")]
+    assert pagina.fechada
+    padrao, manipulador = pagina.rota
+    assert padrao == "**/*"
+    for recurso in ("image", "media", "font"):
+        rota = FakeRoute(recurso)
+        await manipulador(rota)
+        assert rota.abortada
+    rota = FakeRoute("document")
+    await manipulador(rota)
+    assert rota.continuada
+
+
+@assincrono
+async def test_baixar_sem_produtos_nas_duas_tentativas():
+    navegador, objetos = _montar("<html><body>bloqueado</body></html>")
+
+    with pytest.raises(Bloqueado):
+        await navegador.baixar(URL_PRODUTO)
+    assert objetos["pagina"].fechada
+
+
+@assincrono
+async def test_baixar_sem_cdp(card_base, montar_json):
+    navegador, _ = _montar(montar_json(card_base), falha_cdp=True)
+
+    with pytest.raises(CdpIndisponivel):
+        await navegador.baixar(URL_PRODUTO)
+
+
+@assincrono
+async def test_gerar_link_valida_url_antes_de_abrir_aba(card_base, montar_json):
+    navegador, objetos = _montar(montar_json(card_base))
+
+    with pytest.raises(ValueError, match="url_invalida"):
+        await navegador.gerar_link("http://www.mercadolivre.com.br/MLB1234567890")
+    assert not objetos["contexto"].novas
+    assert not objetos["chromium"].conexoes
+
+
+@assincrono
+async def test_gerar_link(card_base, montar_json):
+    navegador, objetos = _montar(
+        montar_json(card_base),
+        valores=("https://meli.la/abc123",),
+        cookies=[_cookie_logado()],
+    )
+
+    assert await navegador.gerar_link(URL_PRODUTO) == "https://meli.la/abc123"
+    assert objetos["pagina"].botao.cliques == 1
+    assert objetos["pagina"].fechada
+
+
+@assincrono
+async def test_sessao_expirada(card_base, montar_json):
+    navegador, objetos = _montar(montar_json(card_base), botao_visivel=False)
+
+    with pytest.raises(SessaoExpirada):
+        await navegador.gerar_link(URL_PRODUTO)
+    assert objetos["pagina"].fechada
+
+
+@assincrono
+async def test_sem_botao_afiliado(card_base, montar_json):
+    navegador, _ = _montar(montar_json(card_base), botao_visivel=False, cookies=[_cookie_logado()])
+
+    with pytest.raises(SemBotaoAfiliado):
+        await navegador.gerar_link(URL_PRODUTO)
+
+
+@assincrono
+async def test_tempo_esgotado_no_campo(card_base, montar_json, monkeypatch):
+    monkeypatch.setattr("ml_service.browser.TEMPO_BOTAO_SEGUNDOS", 0.05)
+    navegador, _ = _montar(montar_json(card_base))
+
+    with pytest.raises(TempoEsgotado):
+        await navegador.gerar_link(URL_PRODUTO)
+
+
+@assincrono
+async def test_limite_de_links_por_hora(card_base, montar_json):
+    navegador, _ = _montar(
+        montar_json(card_base),
+        valores=("https://meli.la/abc", "https://meli.la/def"),
+        max_links=1,
+    )
+
+    assert await navegador.gerar_link(URL_PRODUTO) == "https://meli.la/abc"
+    with pytest.raises(LimiteExcedido):
+        await navegador.gerar_link(URL_PRODUTO)

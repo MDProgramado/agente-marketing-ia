@@ -198,6 +198,11 @@ def extrair_produtos_json(html: str) -> list[dict[str, Any]]:
     return _dedup(produtos)
 
 
+def extrair_produtos(html: str) -> list[dict[str, Any]]:
+    """JSON primeiro; o HTML só é usado quando o JSON não trouxer cards."""
+    return extrair_produtos_json(html) or extrair_produtos_html(html)
+
+
 def _valor_money_amount(tag: Any) -> float | None:
     if tag is None:
         return None
