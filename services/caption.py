@@ -21,7 +21,10 @@ Regras de preço (``build_offer_caption``):
     costuma ser inflado).
 
 Cupom: o código vem sempre do banco (``Offer.coupon_code``, preenchido por
-``services.coupons``), nunca do LLM; legenda com cupom vencido não é montada.
+``services.coupons`` ou pelo CouponJob a partir de ``ml_coupon``), nunca do
+LLM; legenda com cupom vencido não é montada. Cupom do canal oficial do ML
+(``Offer.coupon_kind``) mostra o preço ESTIMADO com o cupom, sempre com "~"
+(o desconto real só aparece no checkout) e nunca como "de R$ X por R$ Y".
 """
 from __future__ import annotations
 
@@ -36,6 +39,7 @@ from openai import AsyncOpenAI
 from config.settings import settings
 from models.offer import Offer
 from models.schemas import ProductOpportunity
+from services.ml_coupons import estimated_price
 
 COPY_MAX_CHARS = 280
 NAME_MAX_CHARS = 200
@@ -114,6 +118,37 @@ def _format_local(dt: datetime) -> str:
     return dt.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m às %H:%M")
 
 
+def format_brl_short(value: float) -> str:
+    """Valor redondo sem centavos: 500 -> 'R$ 500'; 150.5 -> 'R$ 150,50'."""
+    if float(value).is_integer():
+        return "R$ " + f"{int(value):,}".replace(",", ".")
+    return format_brl(value)
+
+
+def _format_pct(value: float) -> str:
+    return f"{int(value)}" if float(value).is_integer() else f"{value:g}".replace(".", ",")
+
+
+def ml_coupon_lines(offer: Offer, now: datetime) -> list[str]:
+    """Bloco do cupom do canal oficial do ML: preço estimado com "~" e validade."""
+    code = f"<code>{html.escape(offer.coupon_code or '')}</code>"
+    if offer.coupon_kind == "pct":
+        detail = f"{_format_pct(float(offer.coupon_value))}% OFF"
+        if offer.coupon_max_discount is not None:
+            detail += f", máx. {format_brl_short(float(offer.coupon_max_discount))}"
+    else:
+        detail = f"{format_brl_short(float(offer.coupon_value))} OFF"
+    if offer.price_now is not None:
+        estimate = estimated_price(offer.price_now, offer.coupon_kind, offer.coupon_value, offer.coupon_max_discount)
+        line = f"🎟 Com o cupom {code}: ~{format_brl(float(estimate))} ({detail})"
+    else:
+        line = f"🎟 Cupom {code} ({detail})"
+    tz = ZoneInfo(settings.timezone)
+    until = offer.coupon_valid_until.astimezone(tz)
+    when = "só hoje" if until.date() == now.astimezone(tz).date() else f"até {until:%d/%m}"
+    return [line, f"⏳ Válido {when}, enquanto durarem os estoques"]
+
+
 def build_offer_caption(offer: Offer, copy: str, link: str, *, now: datetime | None = None) -> str:
     """Monta a legenda HTML final do post (limite do Telegram: 1024).
 
@@ -145,7 +180,9 @@ def build_offer_caption(offer: Offer, copy: str, link: str, *, now: datetime | N
     if offer.discount_pct and offer.price_ref_type != "list":
         label = SOURCE_LABELS.get(offer.source, f"em {offer.source}")
         lines.append(f"🏷️ {int(round(offer.discount_pct))}% de desconto {label}")
-    if offer.coupon_code:
+    if offer.coupon_code and offer.coupon_kind:
+        lines.extend(ml_coupon_lines(offer, now))
+    elif offer.coupon_code:
         coupon = f"🎟️ Cupom: <code>{html.escape(offer.coupon_code)}</code>"
         if offer.coupon_min_value:
             coupon += f" (compras a partir de {format_brl(float(offer.coupon_min_value))})"

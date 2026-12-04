@@ -348,6 +348,8 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (9, "status de revisão dos cupons", _m009_status_cupom),
     (10, "item do WhatsApp ligado ao post de origem", _m010_post_de_origem),
     (11, "um lote do WhatsApp por nicho e horário", _m011_lote_unico_por_horario),
+    # 12: ml_coupon é tabela nova (create_all); nada a migrar.
+    (12, "cupons do canal oficial de afiliados do ML", lambda conn: None),
 ]
 
 

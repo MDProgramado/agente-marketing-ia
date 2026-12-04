@@ -1,0 +1,3 @@
+# Dependências do leitor de cupons (container próprio, fora do agente).
+# As versões exatas e hashes ficam em requirements.lock.
+telethon>=1.40,<2

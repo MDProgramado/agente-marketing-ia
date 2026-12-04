@@ -22,10 +22,18 @@ from ml_service.browser import (
     SemBotaoAfiliado,
     SessaoExpirada,
     TempoEsgotado,
+    UrlInvalida,
 )
 from ml_service.config import Config, carregar_config
 from ml_service.parser import extrair_produtos
-from ml_service.urls import resolver_categoria, slug_busca, url_busca, url_ofertas, validar_url_produto
+from ml_service.urls import (
+    resolver_categoria,
+    slug_busca,
+    url_busca,
+    url_ofertas,
+    validar_url_lista,
+    validar_url_produto,
+)
 
 # Exceção do navegador -> (status HTTP, código no corpo {"erro": ...}).
 ERROS_NAVEGADOR: dict[type[Exception], tuple[int, str]] = {
@@ -35,6 +43,7 @@ ERROS_NAVEGADOR: dict[type[Exception], tuple[int, str]] = {
     CdpIndisponivel: (503, "cdp_indisponivel"),
     SessaoExpirada: (503, "sessao_expirada"),
     TempoEsgotado: (504, "tempo_esgotado"),
+    UrlInvalida: (400, "url_invalida"),
 }
 
 
@@ -175,6 +184,21 @@ def criar_app(
                 if len(encontradas) >= limite:
                     return {"ofertas": encontradas}
         return {"ofertas": encontradas}
+
+    @app.get("/lista")
+    async def lista(
+        url: str = Query(min_length=1, max_length=2000),
+        limite: int = Query(default=40, ge=1, le=100),
+        navegador: Any = Depends(obter_navegador),
+    ) -> dict[str, Any]:
+        """Primeira página de uma lista do ML (link bit.ly de cupom ou URL do ML)."""
+        try:
+            url = validar_url_lista(url)
+        except ValueError as exc:
+            raise ErroApi(400, "url_invalida") from exc
+        url_final, html = await navegador.abrir_lista(url)
+        ofertas = [o for o in extrair_produtos(html) if not o["patrocinado"]]
+        return {"url_final": url_final, "ofertas": ofertas[:limite]}
 
     @app.post("/link")
     async def link(body: LinkRequest, navegador: Any = Depends(obter_navegador)) -> dict[str, str]:

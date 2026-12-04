@@ -119,3 +119,43 @@ def validar_url_produto(url: str) -> str:
     if not RE_ITEM_ID.search(texto):
         raise ValueError("url_invalida")
     return partes._replace(fragment="").geturl()
+
+
+# Lista de produtos elegíveis a um cupom: link encurtado (bit.ly) do canal de
+# afiliados que redireciona para uma lista comum do ML.
+HOSTS_LISTA_ML = ("mercadolivre.com.br", "mercadolivre.com")
+HOSTS_ENCURTADOR = ("bit.ly",)
+
+
+def _host_em(host: str, permitidos: tuple[str, ...]) -> bool:
+    return any(host == h or host.endswith("." + h) for h in permitidos)
+
+
+def validar_url_lista(url: str) -> str:
+    """URL https de bit.ly ou do ML, sem truques de host; devolve sem fragmento.
+
+    Recusa espaço, barra invertida, "@", usuário/senha e porta: com eles o host
+    lido aqui pode não ser o host que o navegador abre.
+    """
+    texto = (url or "").strip()
+    if not texto or len(texto) > 2000 or any(c.isspace() for c in texto) or "\\" in texto or "@" in texto:
+        raise ValueError("url_invalida")
+    partes = urlsplit(texto)
+    host = (partes.hostname or "").lower()
+    if partes.scheme != "https" or partes.username or partes.password:
+        raise ValueError("url_invalida")
+    try:
+        porta = partes.port
+    except ValueError as exc:
+        raise ValueError("url_invalida") from exc
+    if porta is not None:
+        raise ValueError("url_invalida")
+    if not (host in HOSTS_ENCURTADOR or _host_em(host, HOSTS_LISTA_ML)):
+        raise ValueError("url_invalida")
+    return partes._replace(fragment="").geturl()
+
+
+def e_url_ml(url: str) -> bool:
+    """True se é https num host do ML (mercadolivre.com.br/.com e subdomínios)."""
+    partes = urlsplit(url or "")
+    return partes.scheme == "https" and _host_em((partes.hostname or "").lower(), HOSTS_LISTA_ML)

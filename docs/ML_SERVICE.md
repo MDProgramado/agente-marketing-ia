@@ -50,6 +50,7 @@ Rotas (todas exigem `Authorization: Bearer <ML_SERVICE_TOKEN>`):
 | `GET /health` | `{"cdp": true, "logado": true}` |
 | `GET /ofertas?termo=...` ou `?tipo=todas\|relampago\|imbativeis&categoria=...` | `{"ofertas": [...]}`; também `paginas` (1-3) e `limite` (1-100) |
 | `POST /link` `{"url": "https://www.mercadolivre.com.br/...MLB..."}` | `{"link": "https://meli.la/..."}` |
+| `GET /lista?url=...&limite=1-100` | `{"url_final": ..., "ofertas": [...]}`: 1ª página de uma lista do ML (link `bit.ly` de cupom ou URL do ML). O `bit.ly` é resolvido pelo httpx, salto a salto, só para `bit.ly`/ML; a aba só abre o ML e precisa terminar no ML (senão 400 `url_invalida`, sem ler o conteúdo) |
 
 Erros sempre como `{"erro": "<codigo>"}`:
 

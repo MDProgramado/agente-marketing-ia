@@ -1,0 +1,371 @@
+"""Posts com cupom do canal oficial do ML: cálculo, legenda, CouponJob e expiração. Sem rede."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from config.settings import engine, settings
+from core.coupon_job import CouponJob, niche_from_category
+from core.scheduler import SchedulerService
+from models.db import MlCoupon, ScheduledPost
+from models.offer import Offer
+from services.caption import build_offer_caption
+from services.marketplaces.mercadolivre import MercadoLivreAdapter
+from services.ml_coupons import estimated_price
+from tests.test_agent_dry_run import NODE, FakeTelegram, _make_agent
+
+# 20/12/2026 12:00 em São Paulo (dentro da janela de postagem).
+NOW = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+END_OF_DAY = datetime(2026, 12, 21, 2, 59, 59, tzinfo=UTC)  # 23:59:59 de 20/12 em SP
+TOKEN = "x" * 40  # baixa entropia de propósito (gitleaks)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# --- cálculo ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("price", "kind", "value", "cap", "expected"),
+    [
+        (203.40, "pct", 30, None, "142.38"),  # % sem teto
+        (203.40, "pct", 30, 500, "142.38"),  # teto não atingido
+        (2000, "pct", 30, 500, "1500.00"),  # teto atingido: 600 -> 500
+        (2299, "fixed", 250, None, "2049.00"),
+        (199.90, "fixed", 250, None, "0.00"),  # nunca negativo
+        (0.05, "pct", 50, None, "0.02"),  # 0.025 -> ROUND_HALF_EVEN
+        (0.15, "pct", 50, None, "0.08"),  # 0.075 -> ROUND_HALF_EVEN
+    ],
+)
+def test_estimated_price(price, kind, value, cap, expected):
+    assert estimated_price(price, kind, value, cap) == Decimal(expected)
+
+
+def test_estimated_price_tipo_invalido():
+    with pytest.raises(ValueError):
+        estimated_price(10, "bogus", 1, None)
+
+
+def test_offer_recusa_tipo_de_cupom_invalido():
+    with pytest.raises(ValueError):
+        Offer(source="mercadolivre", item_id="1", title="x", image=None, link_product=None,
+              price_now=1.0, coupon_kind="bogus")
+
+
+# --- legenda ----------------------------------------------------------------
+
+
+def ml_offer(**changes) -> Offer:
+    values = dict(
+        source="mercadolivre", item_id="MLB1", title="Panela de Pressão", image="https://http2.mlstatic.com/i.jpg",
+        link_product="https://www.mercadolivre.com.br/p/MLB1", price_now=203.40,
+    )
+    values.update(changes)
+    return Offer(**values)
+
+
+def with_ml_coupon(offer: Offer, **changes) -> Offer:
+    from dataclasses import replace
+
+    values = dict(coupon_code="PEGAESSA30", coupon_valid_until=datetime(2026, 12, 24, 2, 59, 59, tzinfo=UTC),
+                  coupon_kind="pct", coupon_value=30.0, coupon_max_discount=500.0, coupon_min_value=1.0)
+    values.update(changes)
+    return replace(offer, **values)
+
+
+def test_legenda_com_cupom_do_ml():
+    caption = build_offer_caption(with_ml_coupon(ml_offer()), "", "https://meli.la/abc", now=NOW)
+    assert caption == (
+        "<b>Panela de Pressão</b>\n"
+        "\n"
+        "💰 R$ 203,40\n"
+        "🎟 Com o cupom <code>PEGAESSA30</code>: ~R$ 142,38 (30% OFF, máx. R$ 500)\n"
+        "⏳ Válido até 23/12, enquanto durarem os estoques\n"
+        "\n"
+        "👉 https://meli.la/abc"
+    )
+
+
+def test_legenda_cupom_fixo_sem_teto_valido_so_hoje():
+    offer = with_ml_coupon(ml_offer(price_now=2299.0), coupon_code="TECHMELI", coupon_kind="fixed",
+                           coupon_value=250.0, coupon_max_discount=None, coupon_valid_until=END_OF_DAY)
+    caption = build_offer_caption(offer, "", "https://meli.la/abc", now=NOW)
+    assert "🎟 Com o cupom <code>TECHMELI</code>: ~R$ 2.049,00 (R$ 250 OFF)" in caption
+    assert "⏳ Válido só hoje, enquanto durarem os estoques" in caption
+
+
+def test_legenda_com_cupom_nunca_vira_de_por():
+    caption = build_offer_caption(with_ml_coupon(ml_offer(price_ref=300.0, price_ref_type="was")), "", "l", now=NOW)
+    assert "<s>" not in caption and "→" not in caption
+    assert "~R$" in caption
+
+
+def test_legenda_com_cupom_vencido_nao_e_montada():
+    from services.caption import ExpiredCouponError
+
+    offer = with_ml_coupon(ml_offer(), coupon_valid_until=NOW - timedelta(seconds=1))
+    with pytest.raises(ExpiredCouponError):
+        build_offer_caption(offer, "", "l", now=NOW)
+
+
+def test_legendas_antigas_nao_mudam():
+    # Sem cupom.
+    assert build_offer_caption(ml_offer(), "", "https://meli.la/abc", now=NOW) == (
+        "<b>Panela de Pressão</b>\n\n💰 R$ 203,40\n\n👉 https://meli.la/abc"
+    )
+    # Cupom do admin (tabela coupon, sem tipo/valor): o bloco antigo, sem preço estimado.
+    admin = ml_offer(coupon_code="ADMIN10", coupon_min_value=100.0,
+                     coupon_valid_until=datetime(2026, 12, 24, 2, 59, 59, tzinfo=UTC))
+    caption = build_offer_caption(admin, "", "https://meli.la/abc", now=NOW)
+    assert "🎟️ Cupom: <code>ADMIN10</code> (compras a partir de R$ 100,00)" in caption
+    assert "⏳ Cupom válido até 23/12 às 23:59" in caption
+    assert "~" not in caption
+
+
+# --- categoria -> nicho -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("category", "expected"),
+    [("Tecnologia", "tecnologia"), ("Celulares e Telefones", "tecnologia"), ("Pet Shop", "pet"),
+     ("Eletrodomésticos", None),  # nicho sem canal no ambiente de teste
+     ("Livros", None), (None, None)],
+)
+def test_niche_from_category(category, expected):
+    assert niche_from_category(category) == expected
+
+
+# --- CouponJob --------------------------------------------------------------
+
+
+def ml_item(item_id, title, price, **changes):
+    item = {
+        "item_id": item_id, "titulo": title, "url": f"https://www.mercadolivre.com.br/p/{item_id}",
+        "preco": price, "preco_anterior": None, "desconto": 30, "nota": 4.9, "vendas": 5000,
+        "imagem": "https://http2.mlstatic.com/i.jpg", "patrocinado": False,
+    }
+    item.update(changes)
+    return item
+
+
+class MlService:
+    """ml_service falso: GET /lista e POST /link."""
+
+    def __init__(self, items, lista_status=200, lista_erro="sessao_expirada", link_status=200):
+        self.items = items
+        self.lista_status = lista_status
+        self.lista_erro = lista_erro
+        self.link_status = link_status
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append((request.url.path, request.url.params.get("url", "")))
+        if request.url.path == "/lista":
+            if self.lista_status != 200:
+                return httpx.Response(self.lista_status, json={"erro": self.lista_erro})
+            return httpx.Response(200, json={"url_final": "https://lista.mercadolivre.com.br/x", "ofertas": self.items})
+        if request.url.path == "/link" and self.link_status != 200:
+            return httpx.Response(self.link_status, json={"erro": "cdp_indisponivel"})
+        if request.url.path == "/link":
+            item_id = json.loads(request.content)["url"].rsplit("/", 1)[-1]
+            return httpx.Response(200, json={"link": f"https://meli.la/{item_id}"})
+        return httpx.Response(404, json={"erro": "x"})
+
+
+@pytest.fixture
+def coupons_on(monkeypatch):
+    for name, value in {"coupons_enabled": True, "coupon_max_posts_per_coupon": 2,
+                        "coupon_require_approval": True, "min_score": 75, "ml_min_score": None}.items():
+        monkeypatch.setattr(settings, name, value)
+
+
+def make_agent(service: MlService):
+    agent, _ = _make_agent([NODE])
+    agent.extra_adapters = {
+        "mercadolivre": MercadoLivreAdapter("http://ml:8090", TOKEN, transport=httpx.MockTransport(service)),
+    }
+    return agent
+
+
+async def add_coupon(**changes) -> int:
+    values = dict(code="TECHMELI", kind="fixed", value=250.0, min_purchase=1000.0, max_discount=None,
+                  category="Tecnologia", valid_until=END_OF_DAY, scope="categoria",
+                  link="https://bit.ly/4kOsYmy", source_msg_id=1, status="ativo")
+    values.update(changes)
+    async with AsyncSession(engine) as session:
+        row = MlCoupon(**values)
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        return int(row.id)
+
+
+async def posts():
+    async with AsyncSession(engine) as session:
+        return (await session.execute(
+            select(ScheduledPost).where(ScheduledPost.destination == "telegram").order_by(ScheduledPost.id)
+        )).scalars().all()
+
+
+async def coupon(coupon_id):
+    async with AsyncSession(engine) as session:
+        return await session.get(MlCoupon, coupon_id)
+
+
+ITEMS = [
+    ml_item("MLB1001", "Fone Bluetooth Pro Max", 1500.0),
+    ml_item("MLB1002", "Smartwatch Esportivo Titanium", 1800.0),
+    ml_item("MLB1003", "Mouse sem fio Gamer RGB", 1200.0),
+    ml_item("MLB1004", "Carregador portátil 20000mAh", 400.0),  # abaixo da compra mínima
+]
+
+
+def test_fluxo_inteiro_cria_posts_com_cupom_para_aprovacao(fresh_db, coupons_on):
+    service = MlService(ITEMS)
+    agent = make_agent(service)
+    coupon_id = run(add_coupon())
+
+    assert run(CouponJob(agent).run(now=NOW)) == 2  # COUPON_MAX_POSTS_PER_COUPON
+
+    created = run(posts())
+    assert len(created) == 2
+    assert {p.status for p in created} == {"awaiting_approval"}
+    assert {p.coupon_code for p in created} == {"TECHMELI"}
+    assert {p.niche for p in created} == {"tecnologia"}
+    assert all("~R$" in p.caption and "(R$ 250 OFF)" in p.caption for p in created)
+    assert "MLB1004" not in {p.item_id for p in created}  # compra mínima não atingida
+    assert ("/lista", "https://bit.ly/4kOsYmy") in service.calls
+    assert run(coupon(coupon_id)).posts_checked_at is not None
+
+    # Cupom já processado: não gera de novo.
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert len(run(posts())) == 2
+
+
+def test_compra_minima_nao_atingida_por_nenhum(fresh_db, coupons_on):
+    agent = make_agent(MlService(ITEMS))
+    run(add_coupon(min_purchase=5000.0))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert run(posts()) == []
+
+
+def test_sem_aprovacao_vai_direto_para_a_fila(fresh_db, coupons_on, monkeypatch):
+    monkeypatch.setattr(settings, "coupon_require_approval", False)
+    monkeypatch.setattr(settings, "coupon_max_posts_per_coupon", 1)
+    agent = make_agent(MlService(ITEMS))
+    run(add_coupon())
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert [p.status for p in run(posts())] == ["pending"]
+
+
+def test_nicho_pela_categoria_do_cupom_e_sem_nicho_pula(fresh_db, coupons_on):
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]  # sem keyword de nicho no título
+    agent = make_agent(MlService(items))
+    run(add_coupon(category="Tecnologia"))
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert run(posts())[0].niche == "tecnologia"
+
+
+def test_sem_nicho_nenhum_pula(fresh_db, coupons_on):
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]
+    agent = make_agent(MlService(items))
+    coupon_id = run(add_coupon(category=None))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert run(coupon(coupon_id)).posts_checked_at is not None
+
+
+def test_falha_do_servico_deixa_o_cupom_para_depois(fresh_db, coupons_on):
+    agent = make_agent(MlService(ITEMS, lista_status=503))
+    coupon_id = run(add_coupon())
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert run(coupon(coupon_id)).posts_checked_at is None
+
+
+def test_falha_transitoria_tenta_de_novo_depois_do_intervalo_sem_cupom_novo(fresh_db, coupons_on):
+    service = MlService(ITEMS, lista_status=503)
+    job = CouponJob(make_agent(service))
+    coupon_id = run(add_coupon())
+
+    assert run(job.run(now=NOW)) == 0
+    assert run(job.run(now=NOW + timedelta(minutes=5))) == 0  # dentro do intervalo: nem chama
+    assert len([c for c in service.calls if c[0] == "/lista"]) == 1
+
+    service.lista_status = 200  # serviço voltou
+    assert run(job.run(now=NOW + timedelta(minutes=11))) == 2
+    assert run(coupon(coupon_id)).posts_checked_at is not None
+
+
+def test_link_recusado_pelo_servico_e_falha_permanente(fresh_db, coupons_on):
+    service = MlService(ITEMS, lista_status=400, lista_erro="url_invalida")
+    job = CouponJob(make_agent(service))
+    coupon_id = run(add_coupon())
+    assert run(job.run(now=NOW)) == 0
+    assert run(coupon(coupon_id)).posts_checked_at is not None  # não insiste até vencer
+
+
+def test_todas_as_ofertas_falharam_no_link_fica_para_depois(fresh_db, coupons_on):
+    service = MlService(ITEMS, link_status=503)
+    job = CouponJob(make_agent(service))
+    coupon_id = run(add_coupon())
+    assert run(job.run(now=NOW)) == 0
+    assert run(coupon(coupon_id)).posts_checked_at is None
+
+    service.link_status = 200
+    assert run(job.run(now=NOW + timedelta(minutes=11))) == 2
+    assert run(coupon(coupon_id)).posts_checked_at is not None
+
+
+def test_cupom_vencido_ou_sem_link_nao_e_processado(fresh_db, coupons_on):
+    service = MlService(ITEMS)
+    agent = make_agent(service)
+    run(add_coupon(code="SEMLINK", link=None))
+    run(add_coupon(code="VENCIDO", status="vencido"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert service.calls == []
+
+
+def test_desligado_nao_faz_nada(fresh_db, coupons_on, monkeypatch):
+    monkeypatch.setattr(settings, "coupons_enabled", False)
+    service = MlService(ITEMS)
+    run(add_coupon())
+    assert run(CouponJob(make_agent(service)).run(now=NOW)) == 0
+    assert service.calls == []
+
+
+def test_sem_ml_service_nao_faz_nada(fresh_db, coupons_on):
+    agent, _ = _make_agent([NODE])
+    run(add_coupon())
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+
+
+def test_cupom_do_admin_nao_substitui_o_do_ml(fresh_db, coupons_on):
+    from services.coupons import add_coupon as add_admin_coupon
+
+    run(add_admin_coupon("ADMIN10", NOW + timedelta(days=3), source="mercadolivre", now=NOW))
+    agent = make_agent(MlService(ITEMS[:1]))
+    run(add_coupon())
+    run(CouponJob(agent).run(now=NOW))
+    assert [p.coupon_code for p in run(posts())] == ["TECHMELI"]
+
+
+def test_post_com_cupom_vencido_no_meio_da_fila_nao_e_publicado(fresh_db, coupons_on, monkeypatch):
+    monkeypatch.setattr(settings, "coupon_require_approval", False)
+    monkeypatch.setattr(settings, "coupon_max_posts_per_coupon", 1)
+    agent = make_agent(MlService(ITEMS))
+    run(add_coupon(valid_until=NOW + timedelta(hours=1)))
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+
+    telegram = FakeTelegram()
+    later = NOW + timedelta(hours=2)  # 14:00 em SP: janela aberta, cupom já vencido
+    assert run(SchedulerService(telegram).process_pending_posts(later)) == 0
+    assert telegram.sent == []
+    assert [p.status for p in run(posts())] == ["expired"]
