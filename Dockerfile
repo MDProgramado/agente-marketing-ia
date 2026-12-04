@@ -13,9 +13,11 @@ RUN pip install --require-hashes -r requirements.lock
 
 COPY . .
 
-# Usuário sem privilégios; /app/data é o volume do banco.
+# Usuário sem privilégios; /app/data é o volume do banco. /app/data/coupons
+# já nasce do UID 1000: o volume coupons (compartilhado com o coupon_reader)
+# herda o dono se o agente subir primeiro.
 RUN useradd --create-home --uid 1000 app \
-    && mkdir -p /app/data /app/data/wa \
+    && mkdir -p /app/data /app/data/wa /app/data/coupons \
     && chown -R app:app /app/data
 USER app
 

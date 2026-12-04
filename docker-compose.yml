@@ -8,6 +8,14 @@
 # (recebe só as variáveis dele), sem acesso ao banco e sem token do Telegram;
 # troca arquivos com o agente pelo volume wa_exchange. Queda ou ban dele não
 # afeta o agente.
+#
+# coupon_reader (opcional): só sobe com
+#   docker compose --profile coupons up -d
+# Lê o canal oficial de cupons do ML com uma conta SECUNDÁRIA do Telegram
+# (docs/CUPONS.md). Imagem própria; as variáveis do Telegram (TG_*) ficam em
+# .env.coupons, que o agente NÃO carrega: o agente nunca vê a sessão e o
+# leitor nunca vê o banco nem o token do bot. Trocam arquivos pelo volume
+# coupons.
 
 x-app: &app
   build: .
@@ -28,9 +36,11 @@ services:
       DATABASE_URL: sqlite+aiosqlite:////app/data/marketing_agent.db
       HEARTBEAT_PATH: /app/data/agent_heartbeat
       WA_DIR: /app/data/wa
+      COUPONS_DIR: /app/data/coupons
     volumes:
       - data:/app/data
       - wa_exchange:/app/data/wa
+      - coupons:/app/data/coupons
     command: ["python", "main.py"]
     healthcheck:
       # O scheduler grava o heartbeat a cada SCHEDULER_INTERVAL_SECONDS (600s);
@@ -112,6 +122,36 @@ services:
       retries: 3
       start_period: 60s
 
+  coupon_reader:
+    profiles: ["coupons"]
+    build: ./coupon_reader
+    image: agente-coupon-reader:latest
+    # Só o .env.coupons (TG_API_ID, TG_API_HASH, TG_SESSION, COUPON_CHANNEL_ID).
+    env_file:
+      - path: .env.coupons
+        required: false
+    environment:
+      COUPONS_DIR: /data/coupons
+    volumes:
+      - coupons:/data/coupons
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      # O leitor grava o heartbeat a cada 60s enquanto conectado ao Telegram.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,sys,time; p='/data/coupons/reader_heartbeat'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < 300 else 1)"
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+
   hermes:
     # Operador opcional (docs/HERMES.md): docker compose --profile hermes up -d
     profiles: ["hermes"]
@@ -145,3 +185,5 @@ volumes:
   wa_exchange:
   # Sessão do WhatsApp (pareamento). Apague para desparear.
   wa_auth:
+  # Inbox de mensagens do canal de cupons (coupon_reader -> agent), sem o banco.
+  coupons:
