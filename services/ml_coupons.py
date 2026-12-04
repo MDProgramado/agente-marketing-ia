@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Sao_Paulo")
@@ -223,3 +223,26 @@ def parse_coupons(text: str, posted_at: datetime) -> list[ParsedCoupon]:
 def has_coupon_marker(text: str) -> bool:
     """True se a mensagem parece trazer cupom (tem 🎟️), para avisar quando o parse falha."""
     return "\U0001F39F" in (text or "")
+
+
+def coupon_discount(price: Decimal, kind: str, value: Decimal, max_discount: Decimal | None) -> Decimal:
+    """Desconto do cupom: % do preço limitado ao teto (se houver), ou o valor fixo."""
+    if kind == "pct":
+        discount = price * value / Decimal(100)
+        return min(discount, max_discount) if max_discount is not None else discount
+    if kind == "fixed":
+        return value
+    raise ValueError(f"tipo de cupom inválido: {kind!r}")
+
+
+def estimated_price(
+    price: Decimal | float, kind: str, value: Decimal | float, max_discount: Decimal | float | None,
+) -> Decimal:
+    """Preço ESTIMADO com o cupom: max(preço - desconto, 0), 2 casas, ROUND_HALF_EVEN.
+
+    Estimativa: o desconto real só aparece no checkout do ML.
+    """
+    p = Decimal(str(price))
+    m = Decimal(str(max_discount)) if max_discount is not None else None
+    result = max(p - coupon_discount(p, kind, Decimal(str(value)), m), Decimal(0))
+    return result.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)

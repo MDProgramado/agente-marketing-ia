@@ -30,6 +30,7 @@ from config.niches import NICHES
 from config.settings import engine, settings
 from core.admin_bot import AdminBot
 from core.coupon_ingest import CouponIngestJob
+from core.coupon_job import CouponJob
 from core.health import ML_LINK, record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
@@ -367,13 +368,15 @@ class MarketingAgent:
 
     async def _process_offer(
         self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None,
-        curated: bool = False,
+        curated: bool = False, require_approval: bool | None = None,
     ) -> bool:
         """Processa uma oferta. Retorna True se ela foi (ou seria) agendada.
 
         ``curated=True`` (oferta escolhida pelo admin, ex.: /ml) dispensa só o
         score, que depende de vendas/nota/comissão que a entrada manual não tem.
         Histórico de preço, cooldown, canal, cupom e aprovação valem igual.
+        ``require_approval`` sobrepõe REQUIRE_APPROVAL (ex.: COUPON_REQUIRE_APPROVAL).
+        Oferta que já chega com cupom (CouponJob) mantém o cupom dela.
         """
         now = now or datetime.now(UTC)
         self.last_skip_reason, self.last_post_id = None, None
@@ -403,7 +406,8 @@ class MarketingAgent:
         if not channel_id:
             return self._skip(f"nicho '{niche}' sem canal configurado", offer)
 
-        offer = with_coupon(offer, await find_coupon(offer, niche))
+        if not offer.coupon_code:
+            offer = with_coupon(offer, await find_coupon(offer, niche))
         promo = offer.price_ref_type == "own_history"
 
         if dry_run:
@@ -436,7 +440,8 @@ class MarketingAgent:
             except ExpiredCouponError as exc:
                 await self._finish_post(post_id, offer, niche, status="expired", sub_ids=sub_ids, now=now)
                 return self._skip(f"post {post_id} não agendado: {exc}", offer)
-            status = "awaiting_approval" if settings.require_approval else "pending"
+            approval = settings.require_approval if require_approval is None else require_approval
+            status = "awaiting_approval" if approval else "pending"
             await self._finish_post(
                 post_id, offer, niche, status=status, sub_ids=sub_ids, caption=caption,
                 affiliate_link=link, now=now,
@@ -678,7 +683,7 @@ class MarketingAgent:
         await self.telegram.send_message(settings.admin_chat_id, text)
 
     def coupon_ingest_job(self) -> CouponIngestJob:
-        return CouponIngestJob(notify=self.notify_admin)
+        return CouponIngestJob(notify=self.notify_admin, on_new=CouponJob(self).run)
 
     # --- Loop do agente ---
     async def start(self, dry_run: bool = False):

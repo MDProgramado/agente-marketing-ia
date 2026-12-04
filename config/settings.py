@@ -177,6 +177,9 @@ class Settings(BaseSettings):
     coupons_enabled: bool = False
     coupons_dir: str = "data/coupons"
     coupon_poll_minutes: int = 2
+    # Posts gerados por cupom novo (os de maior score) e se vão para aprovação.
+    coupon_max_posts_per_coupon: int = 2
+    coupon_require_approval: bool = True
     # Fontes de descoberta do ciclo, em rodízio: "shopee" ou "shopee,mercadolivre".
     discovery_sources: Annotated[list[str], NoDecode] = ["shopee"]
 
@@ -353,11 +356,11 @@ class Settings(BaseSettings):
             raise ValueError("ML_MIN_SCORE deve estar entre 0 e 100")
         return value
 
-    @field_validator("coupon_poll_minutes")
+    @field_validator("coupon_poll_minutes", "coupon_max_posts_per_coupon")
     @classmethod
     def _poll_cupons(cls, value: int) -> int:
         if value < 1:
-            raise ValueError("COUPON_POLL_MINUTES deve ser um inteiro maior que zero")
+            raise ValueError("COUPON_POLL_MINUTES e COUPON_MAX_POSTS_PER_COUPON devem ser inteiros maiores que zero")
         return value
 
     @field_validator("whatsapp_digest_size")

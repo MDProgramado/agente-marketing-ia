@@ -52,6 +52,12 @@ class Offer:
     coupon_code: str | None = None
     coupon_min_value: float | None = None
     coupon_valid_until: datetime | None = None
+    # Cupom do canal oficial de afiliados do ML (ml_coupon): tipo ("pct" |
+    # "fixed"), valor e teto. Com eles a legenda mostra o preço ESTIMADO com
+    # o cupom ("~R$ ..."); sem eles, o bloco de cupom antigo (cupom do admin).
+    coupon_kind: str | None = None
+    coupon_value: float | None = None
+    coupon_max_discount: float | None = None
     deal_ends_at: datetime | None = None
     deal_kind: str = "regular"
     # Dados extras do marketplace (score, dedup, exibição). Não obrigatórios.
@@ -84,6 +90,8 @@ class Offer:
         if self.deal_kind == "flash" and self.deal_ends_at is None:
             raise ValueError("oferta relâmpago precisa de deal_ends_at")
         _aware(self.coupon_valid_until, "coupon_valid_until")
+        if self.coupon_kind is not None and self.coupon_kind not in ("pct", "fixed"):
+            raise ValueError(f"coupon_kind inválido: {self.coupon_kind!r}")
         _aware(self.deal_ends_at, "deal_ends_at")
         _aware(self.commission_ends_at, "commission_ends_at")
 

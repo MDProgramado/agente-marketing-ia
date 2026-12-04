@@ -128,7 +128,14 @@ class MercadoLivreAdapter(MarketplaceAdapter):
 
     async def search_offers(self, keyword: str, limit: int = 20) -> list[Offer]:
         params = {"termo": keyword, "limite": max(1, min(int(limit), MAX_LIMIT))}
-        data = await self._request("GET", "/ofertas", params=params)
+        return self._offers(await self._request("GET", "/ofertas", params=params))
+
+    async def list_offers(self, url: str, limit: int = 40) -> list[Offer]:
+        """Produtos de uma lista do ML (ex.: o bit.ly de um cupom): cliente do ``GET /lista``."""
+        params = {"url": url, "limite": max(1, min(int(limit), MAX_LIMIT))}
+        return self._offers(await self._request("GET", "/lista", params=params))
+
+    def _offers(self, data: dict[str, Any]) -> list[Offer]:
         items = data.get("ofertas")
         if not isinstance(items, list):
             raise MarketplaceError("ml_service: resposta_invalida (HTTP 200)", code="resposta_invalida")
