@@ -159,8 +159,10 @@ Com `COUPONS_ENABLED=true`, o `/api/problems` do dashboard, o `get_stats` e
   log do agente, corrija se for o caso e apague o arquivo
   (`docker compose exec agent ls /app/data/coupons/failed`).
 
-O agente também manda uma mensagem ao admin quando um post com 🎟️ não rende
-nenhum cupom (o formato do canal pode ter mudado).
+O agente também manda uma mensagem ao admin quando um post tem uma linha com
+cara de cabeçalho de cupom (emoji + CÓDIGO + 👉 ou 🚨) que não virou cupom: o
+formato do canal pode ter mudado. A mensagem mostra só essas linhas. 🎟️ solto
+no texto (avisos de live, desenhos) não gera aviso.
 
 ## 9. Se a sessão cair
 
