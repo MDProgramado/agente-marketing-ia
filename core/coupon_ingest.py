@@ -8,10 +8,16 @@ nova do canal em ``<COUPONS_DIR>/inbox/<msg_id>.json``::
 Este job, no agente, a cada ``COUPON_POLL_MINUTES``:
   * lê os arquivos do inbox, faz o parse (``services.ml_coupons``) e grava os
     cupons em ``ml_coupon`` sem repetir (único por código + validade);
-  * move o arquivo para ``processed/`` ou, se não der para ler, ``failed/``;
+  * lê o inbox em ordem numérica de ``msg_id`` (a mensagem mais nova é a
+    última a atualizar um cupom repetido);
+  * move o arquivo para ``processed/`` ou, se não der para ler, ``failed/``.
+    Erro transitório (banco travado, disco) deixa o arquivo no inbox e
+    encerra a rodada: ele é lido de novo na próxima;
   * avisa o admin quando uma mensagem com 🎟️ não rendeu nenhum cupom
     (formato mudou?), uma vez por mensagem;
-  * marca como ``vencido`` todo cupom com validade no passado.
+  * marca como ``vencido`` todo cupom com validade no passado;
+  * chama ``after_run`` em TODA rodada (``CouponJob.run``): assim um cupom
+    que falhou no ml_service é tentado de novo mesmo sem cupom novo no canal.
 
 O agente nunca vê a sessão do Telegram; o reader nunca vê o banco.
 """
@@ -28,6 +34,7 @@ from pathlib import Path
 
 from loguru import logger
 from sqlalchemy import update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -36,7 +43,7 @@ from models.db import MlCoupon
 from services.ml_coupons import ParsedCoupon, has_coupon_marker, parse_coupons
 
 Notify = Callable[[str], Awaitable[None]]
-OnNew = Callable[[list[int]], Awaitable[object]]
+AfterRun = Callable[[list[int]], Awaitable[object]]
 PREVIEW_CHARS = 200
 
 
@@ -50,6 +57,12 @@ class IngestResult:
     failed: int = 0
     new_coupon_ids: list[int] = field(default_factory=list)
     expired: int = 0
+    deferred: int = 0  # ficou no inbox por erro transitório
+
+
+def _inbox_order(path: Path) -> tuple[int, int, str]:
+    """Ordem numérica do msg_id ("99" antes de "100"); nome não numérico vai por último."""
+    return (0, int(path.stem), "") if path.stem.isdigit() else (1, 0, path.name)
 
 
 def read_message(path: Path) -> tuple[int, datetime, str]:
@@ -124,14 +137,14 @@ class CouponIngestJob:
         self,
         base_dir: str | Path | None = None,
         notify: Notify | None = None,
-        on_new: OnNew | None = None,
+        after_run: AfterRun | None = None,
     ) -> None:
         self.base = Path(base_dir or settings.coupons_dir)
         self.inbox = self.base / "inbox"
         self.processed = self.base / "processed"
         self.failed = self.base / "failed"
         self.notify = notify
-        self.on_new = on_new
+        self.after_run = after_run
 
     def _ensure_dirs(self) -> None:
         for folder in (self.inbox, self.processed, self.failed):
@@ -154,7 +167,7 @@ class CouponIngestJob:
         now = now or datetime.now(UTC)
         self._ensure_dirs()
         result = IngestResult()
-        for path in sorted(self.inbox.glob("*.json")):
+        for path in sorted(self.inbox.glob("*.json"), key=_inbox_order):
             try:
                 msg_id, posted_at, text = read_message(path)
                 coupons = parse_coupons(text, posted_at)
@@ -164,6 +177,13 @@ class CouponIngestJob:
                 self._move(path, self.failed)
                 result.failed += 1
                 continue
+            except (OperationalError, OSError) as exc:
+                # Banco travado/disco: não é culpa do arquivo. Fica no inbox e a
+                # rodada para aqui (os seguintes esperariam pelo mesmo motivo).
+                logger.warning(f"Cupons: {path.name} fica no inbox ({type(exc).__name__}); "
+                               "tento de novo na próxima rodada")
+                result.deferred += 1
+                break
             except Exception as exc:  # noqa: BLE001 - um arquivo ruim não trava o inbox
                 logger.error(f"Cupons: erro ao processar {path.name}: {type(exc).__name__}: {exc}")
                 self._move(path, self.failed)
@@ -187,8 +207,8 @@ class CouponIngestJob:
         while True:
             try:
                 result = await self.run_once()
-                if result.new_coupon_ids and self.on_new is not None:
-                    await self.on_new(result.new_coupon_ids)
+                if self.after_run is not None:
+                    await self.after_run(result.new_coupon_ids)
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro na ingestão de cupons: {exc}")
             await asyncio.sleep(settings.coupon_poll_minutes * 60)
