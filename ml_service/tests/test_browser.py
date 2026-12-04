@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from ml_service.browser import (
+    MAX_REDIRECIONAMENTOS,
     Bloqueado,
     CdpIndisponivel,
     LimiteExcedido,
@@ -13,6 +14,7 @@ from ml_service.browser import (
     SemBotaoAfiliado,
     SessaoExpirada,
     TempoEsgotado,
+    UrlInvalida,
 )
 
 URL_PRODUTO = "https://www.mercadolivre.com.br/MLB1234567890-fone-teste"
@@ -71,6 +73,10 @@ class FakePagina:
         self.html = html
         self.erro_goto = erro_goto
         self.erro_content = None
+        # page.url depois do goto: o destino simulado, ou a própria URL aberta.
+        self.destino = None
+        self.url = "about:blank"
+        self.conteudos = 0
         self.gotos = []
         self.fechada = False
         self.avaliacoes = []
@@ -92,8 +98,10 @@ class FakePagina:
         self.gotos.append((url, wait_until))
         if self.erro_goto is not None:
             raise self.erro_goto
+        self.url = self.destino or url
 
     async def content(self):
+        self.conteudos += 1
         if self.erro_content is not None:
             raise self.erro_content
         return self.html
@@ -492,3 +500,137 @@ async def test_sem_playwright_os_erros_nao_sao_engolidos():
 
     with pytest.raises(RuntimeError):
         await navegador.baixar(URL_PRODUTO)
+
+
+# --- abrir_lista (lista de produtos de um cupom) ----------------------------
+
+BITLY = "https://bit.ly/4kOsYmy"
+LISTA_ML = "https://lista.mercadolivre.com.br/_Container_cupom-tech"
+
+
+def _montar_lista(html, redirecionamentos, *, destino=None, pagina_url=None):
+    """Navegador com o httpx do encurtador simulado: {url: (status, location)}."""
+    pedidos = []
+
+    def manipulador(request):
+        pedidos.append(str(request.url))
+        status, location = redirecionamentos.get(str(request.url), (404, None))
+        headers = {"location": location} if location else {}
+        return httpx.Response(status, headers=headers)
+
+    pagina = FakePagina(html)
+    pagina.destino = pagina_url
+    contexto = FakeContexto(pagina)
+    chromium = FakeChromium(FakeBrowser(contexto))
+    playwright = FakePlaywright(chromium)
+    navegador = Navegador(
+        "http://127.0.0.1:9222", lambda: playwright, min_interval=0,
+        transport=httpx.MockTransport(manipulador),
+    )
+    return navegador, pagina, pedidos
+
+
+@assincrono
+async def test_lista_bitly_que_cai_no_ml_abre_so_o_ml_na_aba(card_base, montar_json):
+    navegador, pagina, pedidos = _montar_lista(montar_json(card_base), {BITLY: (301, LISTA_ML)})
+
+    url_final, html = await navegador.abrir_lista(BITLY)
+
+    assert url_final == LISTA_ML
+    assert "MLB1234567890" in html
+    assert pedidos == [BITLY]  # o encurtador é resolvido pelo httpx...
+    assert [g[0] for g in pagina.gotos] == [LISTA_ML]  # ...e o Chrome só abre o ML
+    assert pagina.rota is not None  # mesmo bloqueio de image/media/font
+    assert pagina.fechada
+
+
+@assincrono
+async def test_lista_redirecionamento_relativo_e_em_cadeia(card_base, montar_json):
+    intermediario = "https://bit.ly/meio"
+    navegador, pagina, _ = _montar_lista(
+        montar_json(card_base), {BITLY: (302, "/meio"), intermediario: (301, LISTA_ML)}
+    )
+    url_final, _ = await navegador.abrir_lista(BITLY)
+    assert url_final == LISTA_ML
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://evil.example/x", "http://lista.mercadolivre.com.br/x", "http://127.0.0.1:9222/json/version"],
+)
+def test_lista_bitly_que_cai_fora_do_ml_nao_abre_aba(location):
+    @assincrono
+    async def cenario():
+        navegador, pagina, _ = _montar_lista("", {BITLY: (301, location)})
+        with pytest.raises(UrlInvalida):
+            await navegador.abrir_lista(BITLY)
+        assert pagina.gotos == []
+
+    cenario()
+
+
+@pytest.mark.parametrize("status", [200, 404])
+def test_lista_bitly_sem_redirecionamento_e_url_invalida(status):
+    @assincrono
+    async def cenario():
+        navegador, pagina, _ = _montar_lista("", {BITLY: (status, None)})
+        with pytest.raises(UrlInvalida):
+            await navegador.abrir_lista(BITLY)
+        assert pagina.gotos == []
+
+    cenario()
+
+
+@assincrono
+async def test_lista_redirecionamentos_demais():
+    cadeia = {f"https://bit.ly/{i}": (301, f"https://bit.ly/{i + 1}") for i in range(MAX_REDIRECIONAMENTOS + 2)}
+    navegador, pagina, pedidos = _montar_lista("", cadeia)
+    with pytest.raises(UrlInvalida):
+        await navegador.abrir_lista("https://bit.ly/0")
+    assert len(pedidos) == MAX_REDIRECIONAMENTOS + 1
+    assert pagina.gotos == []
+
+
+@assincrono
+async def test_lista_aba_que_termina_fora_do_ml_nao_le_o_conteudo(card_base, montar_json):
+    navegador, pagina, _ = _montar_lista(
+        montar_json(card_base), {BITLY: (301, LISTA_ML)}, pagina_url="https://evil.example/fim"
+    )
+    with pytest.raises(UrlInvalida):
+        await navegador.abrir_lista(BITLY)
+    assert pagina.conteudos == 0
+    assert pagina.fechada
+
+
+@assincrono
+async def test_lista_url_do_ml_direto_nao_usa_o_encurtador(card_base, montar_json):
+    navegador, pagina, pedidos = _montar_lista(montar_json(card_base), {})
+    url_final, _ = await navegador.abrir_lista(LISTA_ML)
+    assert url_final == LISTA_ML and pedidos == []
+
+
+@assincrono
+async def test_lista_sem_produtos_e_bloqueado():
+    navegador, pagina, _ = _montar_lista("<html>nada</html>", {BITLY: (301, LISTA_ML)})
+    with pytest.raises(Bloqueado):
+        await navegador.abrir_lista(BITLY)
+    assert pagina.fechada
+
+
+@assincrono
+async def test_lista_host_nao_permitido_nem_resolve():
+    navegador, pagina, pedidos = _montar_lista("", {})
+    with pytest.raises(ValueError):
+        await navegador.abrir_lista("https://tinyurl.com/abc")
+    assert pedidos == [] and pagina.gotos == []
+
+
+@assincrono
+async def test_lista_erro_do_encurtador():
+    def manipulador(request):
+        raise httpx.ConnectError("caiu")
+
+    navegador = Navegador("http://127.0.0.1:9222", lambda: None, min_interval=0,
+                          transport=httpx.MockTransport(manipulador))
+    with pytest.raises(Bloqueado):
+        await navegador.abrir_lista(BITLY)

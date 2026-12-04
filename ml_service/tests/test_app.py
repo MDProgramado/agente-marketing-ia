@@ -9,6 +9,7 @@ from ml_service.browser import (
     SemBotaoAfiliado,
     SessaoExpirada,
     TempoEsgotado,
+    UrlInvalida,
 )
 from ml_service.config import Config, carregar_config
 
@@ -26,6 +27,7 @@ class FakeNavegador:
         self.erro = erro
         self.baixadas = []
         self.gerados = []
+        self.url_final = "https://lista.mercadolivre.com.br/_Container_cupom-tech"
 
     async def status(self):
         return self._status
@@ -41,6 +43,12 @@ class FakeNavegador:
             raise self.erro
         self.gerados.append(url)
         return self.link
+
+    async def abrir_lista(self, url):
+        if self.erro:
+            raise self.erro
+        self.baixadas.append(url)
+        return self.url_final, self.paginas[0]
 
 
 def config_teste(**alteracoes):
@@ -346,3 +354,75 @@ def test_lifespan_fecha_o_navegador():
     with TestClient(criar_app(config_teste(), lambda: navegador)) as cliente:
         assert cliente.get("/health", headers=AUTH).status_code == 200
     assert navegador.fechado == 1
+
+
+# --- /lista -----------------------------------------------------------------
+
+BITLY = "https://bit.ly/4kOsYmy"
+
+
+def test_lista_bitly_que_cai_no_ml(card_base, com_card, montar_json):
+    patrocinado = com_card(card_base, **{"polycard.metadata.id": "MLB555", "polycard.metadata.is_pad": "true"})
+    outro = com_card(card_base, **{"polycard.metadata.id": "MLB777"})
+    navegador = FakeNavegador([montar_json(card_base, patrocinado, outro)])
+    resposta = cliente_com(navegador).get(f"/lista?url={BITLY}&limite=1", headers=AUTH)
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert dados["url_final"] == navegador.url_final
+    assert [o["item_id"] for o in dados["ofertas"]] == ["MLB1234567890"]
+    assert navegador.baixadas == [BITLY]
+
+
+def test_lista_sem_limite_devolve_todas_menos_patrocinadas(card_base, com_card, montar_json):
+    patrocinado = com_card(card_base, **{"polycard.metadata.id": "MLB555", "polycard.metadata.is_pad": "true"})
+    outro = com_card(card_base, **{"polycard.metadata.id": "MLB777"})
+    navegador = FakeNavegador([montar_json(card_base, patrocinado, outro)])
+    resposta = cliente_com(navegador).get(f"/lista?url={BITLY}", headers=AUTH)
+    assert [o["item_id"] for o in resposta.json()["ofertas"]] == ["MLB1234567890", "MLB777"]
+
+
+def test_lista_bitly_que_cai_fora_do_ml_e_400():
+    navegador = FakeNavegador(erro=UrlInvalida("a lista terminou fora do Mercado Livre"))
+    resposta = cliente_com(navegador).get(f"/lista?url={BITLY}", headers=AUTH)
+    assert resposta.status_code == 400
+    assert resposta.json() == {"erro": "url_invalida"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/lista",
+        "http://bit.ly/4kOsYmy",
+        "https://bit.ly.evil.example/x",
+        "https://tinyurl.com/abc",
+        "https://user@bit.ly/x",
+        "https://bit.ly:8443/x",
+        "https://mercadolivre.com.br.evil.example/x",
+    ],
+)
+def test_lista_host_nao_permitido_e_400_sem_abrir(url):
+    navegador = FakeNavegador()
+    resposta = cliente_com(navegador).get("/lista", params={"url": url}, headers=AUTH)
+    assert resposta.status_code == 400
+    assert resposta.json() == {"erro": "url_invalida"}
+    assert navegador.baixadas == []
+
+
+def test_lista_sem_produtos_e_502():
+    resposta = cliente_com(FakeNavegador(erro=Bloqueado("sem produtos"))).get(f"/lista?url={BITLY}", headers=AUTH)
+    assert resposta.status_code == 502
+    assert resposta.json() == {"erro": "bloqueado"}
+
+
+@pytest.mark.parametrize("query", ["", "?url=", f"?url={BITLY}&limite=0", f"?url={BITLY}&limite=101"])
+def test_lista_parametros_invalidos(query):
+    navegador = FakeNavegador()
+    resposta = cliente_com(navegador).get(f"/lista{query}", headers=AUTH)
+    assert resposta.status_code == 400
+    assert navegador.baixadas == []
+
+
+def test_lista_sem_token_e_401():
+    navegador = FakeNavegador()
+    assert cliente_com(navegador).get(f"/lista?url={BITLY}").status_code == 401
+    assert navegador.baixadas == []

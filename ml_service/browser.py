@@ -7,11 +7,12 @@ import re
 import time
 from collections import deque
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 
 from ml_service.parser import extrair_produtos
-from ml_service.urls import validar_url_produto
+from ml_service.urls import e_url_ml, validar_url_lista, validar_url_produto
 
 
 class CdpIndisponivel(RuntimeError):
@@ -38,6 +39,10 @@ class LimiteExcedido(RuntimeError):
     pass
 
 
+class UrlInvalida(ValueError):
+    """URL de lista que não leva ao Mercado Livre (vira 400 url_invalida)."""
+
+
 class _NuncaLevantada(Exception):
     """Placeholder dos erros do Playwright quando ele não está instalado (testes)."""
 
@@ -45,6 +50,7 @@ class _NuncaLevantada(Exception):
 DOMINIOS_ML = ("mercadolivre.com.br", "mercadolivre.com", "mercadolibre.com.ar")
 RECURSOS_BLOQUEADOS = frozenset({"image", "media", "font"})
 TEMPO_BOTAO_SEGUNDOS = 15
+MAX_REDIRECIONAMENTOS = 5
 
 
 class Navegador:
@@ -235,6 +241,66 @@ class Navegador:
             if not extrair_produtos(html):
                 raise Bloqueado("Mercado Livre não entregou produtos")
             return html
+
+    async def _resolver_encurtador(self, url: str) -> str:
+        """Segue o bit.ly salto a salto pelo httpx (sem cookies) até uma URL do ML.
+
+        O Chrome nunca abre o encurtador: senão ele seguiria o redirecionamento
+        para qualquer host (até 127.0.0.1:9222, o próprio CDP) antes da checagem.
+        Cada salto precisa ser https em bit.ly ou no ML.
+        """
+        kwargs: dict[str, Any] = {"timeout": 15.0, "follow_redirects": False}
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        atual = url
+        async with httpx.AsyncClient(**kwargs) as cliente:
+            for _ in range(MAX_REDIRECIONAMENTOS + 1):
+                try:
+                    atual = validar_url_lista(atual)
+                except ValueError as exc:
+                    raise UrlInvalida("redirecionamento para fora do Mercado Livre") from exc
+                if e_url_ml(atual):
+                    return atual
+                try:
+                    resposta = await cliente.get(atual)
+                except httpx.TimeoutException as exc:
+                    raise TempoEsgotado("tempo esgotado no encurtador") from exc
+                except httpx.HTTPError as exc:
+                    raise Bloqueado("encurtador inacessível") from exc
+                destino = resposta.headers.get("location")
+                if not resposta.is_redirect or not destino:
+                    raise UrlInvalida("encurtador não redirecionou para o Mercado Livre")
+                atual = urljoin(atual, destino)
+        raise UrlInvalida("redirecionamentos demais")
+
+    async def abrir_lista(self, url: str) -> tuple[str, str]:
+        """Lista de produtos (ex.: elegíveis a um cupom): (url_final, html) da 1ª página.
+
+        UrlInvalida se o encurtador ou a aba terminarem fora do ML; nesse caso
+        o conteúdo nem é lido. Bloqueado se a lista não tiver produtos.
+        """
+        url = validar_url_lista(url)
+        async with self._lock:
+            await self._aguardar_intervalo()
+            destino = await self._resolver_encurtador(url)
+            browser = await self._conectar()
+            contexto = self._contexto(browser)
+            pagina = await self._preparar_aba(contexto)
+            try:
+                await self._abrir(browser, pagina, destino, "tempo esgotado ao abrir a lista")
+                url_final = str(pagina.url or "")
+                if not e_url_ml(url_final):
+                    raise UrlInvalida("a lista terminou fora do Mercado Livre")
+                html = await pagina.content()
+            except self._erro_playwright as exc:
+                raise self._falha_playwright(
+                    browser, exc, Bloqueado("falha ao ler a lista do Mercado Livre")
+                ) from exc
+            finally:
+                await self._fechar_aba(pagina)
+        if not extrair_produtos(html):
+            raise Bloqueado("lista do Mercado Livre sem produtos")
+        return url_final, html
 
     async def _limite_disponivel(self) -> None:
         agora = time.monotonic()
