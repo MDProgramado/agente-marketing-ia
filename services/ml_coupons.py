@@ -409,6 +409,11 @@ def parse_message(text: str, posted_at: datetime) -> ParseResult:
     return ParseResult(coupons=coupons, suspicious=suspicious)
 
 
+def has_coupon_header(text: str) -> bool:
+    """True se alguma linha tem cara de cabeçalho de cupom (emoji + CÓDIGO + 👉/🚨)."""
+    return any(_HEADER_LIKE_RE.match(line.strip()) for line in (text or "").splitlines())
+
+
 def parse_coupons(text: str, posted_at: datetime) -> list[ParsedCoupon]:
     """Só os cupons da mensagem (ver ``parse_message``)."""
     return parse_message(text, posted_at).coupons
