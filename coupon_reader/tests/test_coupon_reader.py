@@ -12,7 +12,15 @@ import pytest
 from coupon_reader.config import ConfigError, load_config
 from coupon_reader.list_channels import list_channels
 from coupon_reader.login import login
-from coupon_reader.reader import CouponReader, SessionInvalid, heartbeat_loop, run_session, serve
+from coupon_reader.reader import (
+    ChannelNotFound,
+    CouponReader,
+    SessionInvalid,
+    describe,
+    poll_loop,
+    run_session,
+    serve,
+)
 from coupon_reader.store import MessageStore
 
 CHANNEL = -1001234567890
@@ -33,12 +41,12 @@ class FakeClient:
     join, ...) levanta erro: o teste falha se o leitor tentar escrever."""
 
     ALLOWED = {
-        "connect", "is_user_authorized", "get_dialogs", "add_event_handler", "iter_messages",
+        "connect", "is_user_authorized", "iter_dialogs", "add_event_handler", "iter_messages",
         "run_until_disconnected", "is_connected", "disconnect", "calls", "history",
-        "authorized", "fail_connect", "handlers", "on_run", "connected",
+        "authorized", "fail_connect", "handlers", "on_run", "connected", "dialogs", "fail_messages",
     }
 
-    def __init__(self, history=(), authorized=True, fail_connect=None, on_run=None):
+    def __init__(self, history=(), authorized=True, fail_connect=None, on_run=None, dialogs=None):
         self.calls: list[str] = []
         self.history = list(history)
         self.authorized = authorized
@@ -46,6 +54,9 @@ class FakeClient:
         self.handlers: list = []
         self.on_run = on_run
         self.connected = False
+        self.fail_messages = None
+        ids = [-100555, CHANNEL, -100777] if dialogs is None else dialogs
+        self.dialogs = [SimpleNamespace(id=i) for i in ids]
 
     def __getattribute__(self, name):
         if not name.startswith("__") and name not in FakeClient.ALLOWED:
@@ -61,16 +72,21 @@ class FakeClient:
     async def is_user_authorized(self):
         return self.authorized
 
-    async def get_dialogs(self):
-        self.calls.append("get_dialogs")
+    async def iter_dialogs(self):
+        self.calls.append("iter_dialogs")
+        for dialog in self.dialogs:
+            yield dialog
 
     def add_event_handler(self, handler, event):
         self.calls.append("add_event_handler")
         self.handlers.append((handler, event))
 
-    async def iter_messages(self, entity, limit):
-        self.calls.append(f"iter_messages({entity},{limit})")
-        for m in self.history[:limit]:
+    async def iter_messages(self, entity, limit, min_id=0):
+        self.calls.append(f"iter_messages({entity},{limit},{min_id})")
+        if self.fail_messages:
+            raise self.fail_messages
+        newer = [m for m in self.history if m.id > min_id]  # history: mais nova primeiro
+        for m in newer[:limit]:
             yield m
 
     async def run_until_disconnected(self):
@@ -158,7 +174,7 @@ def test_backfill_le_as_ultimas_30(tmp_path):
     client = FakeClient(history=[msg(i) for i in range(100, 60, -1)])
     reader = CouponReader(client, CHANNEL, MessageStore(tmp_path), backfill=30)
     assert run(reader.backfill()) == 30
-    assert client.calls == [f"iter_messages({CHANNEL},30)"]
+    assert client.calls == [f"iter_messages({CHANNEL},30,0)"]
     assert len(files(tmp_path / "inbox")) == 30
     assert reader.store.last_id() == 100
 
@@ -202,8 +218,8 @@ def test_sessao_completa_handler_antes_do_backfill(tmp_path):
     store = MessageStore(tmp_path)
     run(run_session(client, CHANNEL, store, "EVENTO", backfill=30))
 
-    assert client.calls == ["connect", "get_dialogs", "add_event_handler",
-                            f"iter_messages({CHANNEL},30)", "run_until_disconnected"]
+    assert client.calls == ["connect", "iter_dialogs", "add_event_handler",
+                            f"iter_messages({CHANNEL},30,0)", "run_until_disconnected"]
     assert client.handlers[0][1] == "EVENTO"
     assert files(store.inbox) == ["40.json", "41.json", "50.json"]
     assert (tmp_path / "reader_heartbeat").exists()
@@ -216,20 +232,89 @@ def test_sessao_nao_autorizada(tmp_path):
     assert "add_event_handler" not in client.calls
 
 
-def test_heartbeat_so_quando_conectado(tmp_path):
+def test_canal_fora_das_conversas_nao_registra_nada(tmp_path):
+    client = FakeClient(dialogs=[-100555])
+    with pytest.raises(ChannelNotFound):
+        run(run_session(client, CHANNEL, MessageStore(tmp_path), "EVENTO"))
+    assert "add_event_handler" not in client.calls
+    assert "entre pelo convite" in describe(ChannelNotFound())
+
+
+def test_reconexao_com_ids_gravados_busca_so_as_mais_novas(tmp_path):
     store = MessageStore(tmp_path)
-    client = FakeClient()
+    store.save(40, POSTED, "antiga")
+    client = FakeClient(history=[msg(42), msg(41), msg(40), msg(39)])
+    run(run_session(client, CHANNEL, store, "EVENTO", backfill=30))
+    assert f"iter_messages({CHANNEL},100,40)" in client.calls
+    assert files(store.inbox) == ["40.json", "41.json", "42.json"]
+
+
+def poll_once(client, store, timeout=1.0):
+    """Roda o poll_loop até a primeira volta completa e para."""
+    reader = CouponReader(client, CHANNEL, store)
 
     async def go():
-        task = asyncio.create_task(heartbeat_loop(client, store, interval=0.01))
-        await asyncio.sleep(0.05)
-        assert not store.heartbeat_path.exists()
-        client.connected = True
-        await asyncio.sleep(0.05)
+        task = asyncio.create_task(poll_loop(reader, store, interval=0.01, timeout=timeout))
+        await asyncio.sleep(0.1)
         task.cancel()
 
     run(go())
+
+
+def test_catch_up_recupera_mensagem_perdida_e_grava_heartbeat(tmp_path):
+    store = MessageStore(tmp_path)
+    store.save(40, POSTED, "já tinha")
+    client = FakeClient(history=[msg(41), msg(40)])  # 41 chegou durante uma queda
+    poll_once(client, store)
+    assert files(store.inbox) == ["40.json", "41.json"]
     assert store.heartbeat_path.exists()
+
+
+def test_sem_resposta_do_telegram_nao_grava_heartbeat(tmp_path, caplog):
+    class FloodWait(Exception):
+        seconds = 42
+
+    store = MessageStore(tmp_path)
+    client = FakeClient(history=[msg(1)])
+    client.fail_messages = FloodWait()
+    client.connected = True  # "conectado" segundo o cliente, mas sem resposta real
+    with caplog.at_level(logging.WARNING, logger="coupon_reader"):
+        poll_once(client, store)
+    assert not store.heartbeat_path.exists()
+    assert "pediu 42s de espera" in caplog.text
+
+
+def test_catch_up_que_trava_nao_grava_heartbeat(tmp_path):
+    class Hanging(FakeClient):
+        async def iter_messages(self, entity, limit, min_id=0):
+            await asyncio.sleep(10)
+            yield msg(1)
+
+    store = MessageStore(tmp_path)
+    poll_once(Hanging(), store, timeout=0.02)
+    assert not store.heartbeat_path.exists()
+
+
+def test_sem_nada_gravado_o_catch_up_so_confirma_o_canal(tmp_path):
+    store = MessageStore(tmp_path)
+    client = FakeClient(history=[msg(5), msg(4)])
+    reader = CouponReader(client, CHANNEL, store, backfill=0)
+    assert run(reader.catch_up()) == 0
+    assert files(store.inbox) == [] and client.calls == [f"iter_messages({CHANNEL},1,0)"]
+
+
+def test_flood_wait_respeita_a_espera_pedida(tmp_path):
+    class FloodWait(Exception):
+        seconds = 120
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    run(serve(lambda: FakeClient(fail_connect=FloodWait()), lambda: "EVENTO", CHANNEL,
+              MessageStore(tmp_path), sleep=fake_sleep, max_rounds=2))
+    assert sleeps == [120, 120]
 
 
 def test_reconecta_sozinho_com_backoff(tmp_path, caplog):
