@@ -1,0 +1,183 @@
+# Cupons do canal oficial de afiliados do Mercado Livre
+
+O canal de afiliados do ML no Telegram posta cupons do dia (`🎟️ CODIGO 👉 30% OFF`,
+compra mínima, teto do desconto, validade e um link `bit.ly` com os produtos
+elegíveis). Com esta função ligada, o agente:
+
+1. recebe cada mensagem nova do canal (serviço `coupon_reader`);
+2. lê os cupons da mensagem e grava na tabela `ml_coupon`;
+3. abre a lista do `bit.ly` pelo `ml_service` (`GET /lista`), fica com os
+   produtos que atingem a compra mínima e cria até
+   `COUPON_MAX_POSTS_PER_COUPON` posts com o cupom (os de maior score);
+4. por padrão, esses posts esperam a sua aprovação.
+
+Na legenda, o preço com cupom é **sempre estimativa**, com `~`:
+
+```
+🎟 Com o cupom TECHMELI: ~R$ 2.049,00 (R$ 250 OFF)
+⏳ Válido só hoje, enquanto durarem os estoques
+```
+
+Só entram cupons do canal oficial (o id em `COUPON_CHANNEL_ID`). Post na fila
+cujo cupom vence antes de sair é descartado (status `expired`).
+
+## Arquitetura e isolamento
+
+```
+Telegram (canal oficial)
+      │  só leitura, conta SECUNDÁRIA
+      ▼
+coupon_reader (container próprio, perfil "coupons")
+      │  inbox/<msg_id>.json   (volume "coupons")
+      ▼
+agent ── parse ── ml_coupon ── ml_service GET /lista ── posts (aprovação)
+```
+
+- O agente **nunca** guarda a sessão do Telegram: as variáveis `TG_*` ficam em
+  `.env.coupons`, que só o `coupon_reader` carrega.
+- O `coupon_reader` **nunca** acessa o banco nem o token do bot. Ele só grava
+  arquivos no volume `coupons`.
+- O leitor nunca envia mensagem e nunca entra em chat. Ele só lê o canal
+  configurado (texto; mídia é ignorada) e nunca loga a sessão.
+
+Pré-requisito: o `ml_service` rodando e configurado no agente
+(`ML_SERVICE_URL`/`ML_SERVICE_TOKEN`, ver [ML_SERVICE.md](ML_SERVICE.md)). Sem
+ele, os cupons são gravados, mas nenhum post é criado.
+
+## 1. Conta secundária
+
+Use um número **só para isso**, nunca a sua conta principal. A sessão dá acesso
+total à conta; se ela vazar ou for banida, você perde só a secundária.
+
+1. Crie a conta no app do Telegram com o chip secundário.
+2. Ative a verificação em duas etapas (Configurações > Privacidade).
+3. Entre no canal de afiliados do ML **pelo convite** (o link que o programa
+   de afiliados divulga). O leitor não entra em canal sozinho.
+
+## 2. api_id e api_hash (my.telegram.org)
+
+1. Abra <https://my.telegram.org> e entre com o número da conta secundária.
+2. Vá em **API development tools** e crie um app (nome e descrição livres;
+   plataforma "Other").
+3. Anote o **api_id** (número) e o **api_hash**. O api_hash é segredo.
+
+## 3. Login (gera a TG_SESSION), uma vez
+
+Na VPS, na pasta do projeto:
+
+```bash
+docker compose --profile coupons build coupon_reader
+docker compose --profile coupons run --rm coupon_reader python -m coupon_reader.login
+```
+
+O script pede o api_id, o api_hash (não aparece na tela), o telefone (com DDI,
+`+55...`), o código que chega no app do Telegram e, se houver, a senha de duas
+etapas. No fim, ele imprime a sessão em string.
+
+**A sessão é um segredo:** quem tiver a string entra na conta. Copie-a direto
+para o `.env.coupons`, nunca para chat, commit ou print, e limpe a tela
+(`clear`) depois.
+
+## 4. Id do canal
+
+Crie o `.env.coupons` a partir do exemplo e preencha `TG_API_ID`,
+`TG_API_HASH` e `TG_SESSION`:
+
+```bash
+cp .env.coupons.example .env.coupons
+chmod 600 .env.coupons
+nano .env.coupons
+docker compose --profile coupons run --rm coupon_reader python -m coupon_reader.list_channels
+```
+
+A saída lista `id<TAB>título` dos canais da conta. Copie o id do canal de
+afiliados (número negativo, começa com `-100`) para `COUPON_CHANNEL_ID` no
+`.env.coupons`.
+
+## 5. Configuração do agente (.env)
+
+No `.env` do agente (não no `.env.coupons`):
+
+| Variável | Padrão | Para quê |
+|---|---|---|
+| `COUPONS_ENABLED` | `false` | liga a ingestão, os posts com cupom e os alertas de saúde |
+| `COUPON_POLL_MINUTES` | `2` | intervalo de leitura do inbox |
+| `COUPON_MAX_POSTS_PER_COUPON` | `2` | posts criados por cupom novo |
+| `COUPON_REQUIRE_APPROVAL` | `true` | posts com cupom esperam aprovação |
+| `COUPONS_DIR` | `data/coupons` | pasta do inbox (no Docker o compose já define `/app/data/coupons`) |
+
+E no `.env.coupons` (só o leitor):
+
+| Variável | Para quê |
+|---|---|
+| `TG_API_ID`, `TG_API_HASH` | do my.telegram.org |
+| `TG_SESSION` | saída do login (segredo) |
+| `COUPON_CHANNEL_ID` | id numérico do canal (`list_channels`) |
+| `COUPON_BACKFILL` | mensagens antigas lidas ao conectar (padrão 30) |
+
+## 6. Subir
+
+```bash
+docker compose --profile coupons up -d
+docker compose up -d agent dashboard     # recarrega o .env do agente
+docker compose --profile coupons ps      # coupon_reader deve ficar "healthy"
+docker compose --profile coupons logs -f coupon_reader
+```
+
+Ao conectar, o leitor lê as últimas 30 mensagens do canal. Depois, ele recebe
+cada nova na hora e grava um heartbeat a cada minuto. Ids já vistos
+(`inbox/`, `processed/` ou `failed/`) não são gravados de novo. Ele reconecta
+sozinho se a rede cair.
+
+## 7. Aprovar os posts
+
+Com `COUPON_REQUIRE_APPROVAL=true` (padrão), os posts com cupom ficam em
+`awaiting_approval`. Pelo bot admin (ver [DEPLOY.md](DEPLOY.md), seção 6.1):
+
+- `/pendentes` lista os posts, com o cupom e a prévia da legenda;
+- `/ver <id>` mostra a legenda completa;
+- `/aprovar <id>` ou `/rejeitar <id>`.
+
+Confira se o cupom ainda vale e se o produto aparece na lista do `bit.ly`. O
+preço com cupom é estimado: o ML pode aplicar o teto ou recusar o cupom
+em algum item.
+
+## 8. Alertas de saúde
+
+Com `COUPONS_ENABLED=true`, o `/api/problems` do dashboard, o `get_stats` e
+`scripts/health_check.py` avisam:
+
+- **heartbeat do leitor com mais de 15 min**: o `coupon_reader` está parado,
+  sem rede ou com a sessão encerrada;
+- **arquivos em `failed/`**: mensagens que o agente não conseguiu ler. Veja o
+  log do agente, corrija se for o caso e apague o arquivo
+  (`docker compose exec agent ls /app/data/coupons/failed`).
+
+O agente também manda uma mensagem ao admin quando um post com 🎟️ não rende
+nenhum cupom (o formato do canal pode ter mudado).
+
+## 9. Se a sessão cair
+
+Sinais: o alerta de heartbeat, o `coupon_reader` "unhealthy" e, no log,
+`sessão do Telegram inválida ou encerrada`. O leitor espera 10 min antes de
+sair, para não insistir em logins recusados.
+
+1. Veja em **Configurações > Dispositivos** (na conta secundária) se a sessão
+   foi encerrada ou se a conta foi limitada.
+2. Encerre a sessão antiga, se ainda aparecer.
+3. Gere outra: `docker compose --profile coupons run --rm coupon_reader python -m coupon_reader.login`.
+4. Troque `TG_SESSION` no `.env.coupons` e rode
+   `docker compose --profile coupons up -d --force-recreate coupon_reader`.
+
+Se suspeitar que a sessão vazou, encerre-a em **Dispositivos** na hora: a
+string antiga para de funcionar.
+
+## 10. Desligar
+
+```bash
+docker compose --profile coupons stop coupon_reader
+```
+
+Depois, ponha `COUPONS_ENABLED=false` no `.env` e recrie o agente. Os cupons
+já gravados ficam no banco; os posts pendentes continuam na fila e saem
+normalmente, menos os de cupom vencido.

@@ -30,6 +30,7 @@ argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
 | `TIMEZONE` | fuso das datas (padrão `America/Sao_Paulo`) |
 | `OPERATOR_ACTOR` | nome gravado no `audit_log` (padrão `hermes`) |
 | `HEARTBEAT_PATH` | arquivo de heartbeat do agente, usado no `get_stats`/saúde |
+| `COUPONS_ENABLED`, `COUPONS_DIR` | alertas do `coupon_reader` na saúde (`true` e `/app/data/coupons`, volume montado só para leitura; ver `docs/CUPONS.md`) |
 
 Ele não vê o token do bot, as chaves da Shopee e da OpenRouter nem a senha do
 dashboard.
@@ -177,7 +178,9 @@ Falhas do agente:
 - nenhum post publicado no Telegram em 24h;
 - `SHOPEE_ERROR_ALERT_THRESHOLD` (padrão 3) erros seguidos na busca da Shopee;
 - posts com envio incerto (`unknown`) nas últimas 24h;
-- heartbeat do agente parado há mais de 30 min.
+- heartbeat do agente parado há mais de 30 min;
+- com `COUPONS_ENABLED`, heartbeat do `coupon_reader` parado há mais de 15 min
+  e mensagens do canal de cupons em `failed/` (ver `docs/CUPONS.md`).
 
 O que pede ação sua:
 - canal pausado há mais de `HEALTH_PAUSE_ALERT_HOURS` (24h);
