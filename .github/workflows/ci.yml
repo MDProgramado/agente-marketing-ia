@@ -43,6 +43,24 @@ jobs:
       - name: Testes do serviço (sem Chrome/CDP real)
         run: pytest ml_service/tests
 
+  coupon-reader:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Dependências (versões e hashes do lock do leitor)
+        run: |
+          pip install --require-hashes -r coupon_reader/requirements.lock
+          pip install -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check coupon_reader
+      - name: Testes do leitor (cliente do Telegram falso, sem rede)
+        run: pytest coupon_reader/tests
+      - name: Módulos importam com o Telethon do lock
+        run: python -c "import coupon_reader.__main__, coupon_reader.login, coupon_reader.list_channels; import telethon"
+
   whatsapp-sender:
     runs-on: ubuntu-24.04
     defaults:

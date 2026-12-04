@@ -7,12 +7,14 @@ data/
 .ruff_cache/
 videos/
 .env
+.env.coupons
 __pycache__/
 *.bak
 .git
 hermes-data/
 whatsapp_sender/node_modules/
 ml_service/
+coupon_reader/
 chrome-perfil/
 perfil_*/
 cookie*.txt

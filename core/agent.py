@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import weakref
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -29,6 +30,8 @@ from sqlmodel import select
 from config.niches import NICHES
 from config.settings import engine, settings
 from core.admin_bot import AdminBot
+from core.coupon_ingest import CouponIngestJob
+from core.coupon_job import CouponJob
 from core.health import ML_LINK, record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
@@ -364,15 +367,44 @@ class MarketingAgent:
         logger.info(f"[SKIP] {reason}: {offer.title}")
         return False
 
+    def _offer_lock(self) -> asyncio.Lock:
+        """Lock do processamento de oferta, um por event loop (os testes usam vários)."""
+        locks = getattr(self, "_offer_locks", None)
+        if locks is None:
+            # Chave fraca: loop encerrado sai do dicionário (sem reaproveitar lock velho).
+            locks = self._offer_locks = weakref.WeakKeyDictionary()
+        loop = asyncio.get_running_loop()
+        if loop not in locks:
+            locks[loop] = asyncio.Lock()
+        return locks[loop]
+
     async def _process_offer(
         self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None,
-        curated: bool = False,
+        curated: bool = False, require_approval: bool | None = None,
+    ) -> bool:
+        """Processa uma oferta, uma de cada vez (ver ``_process_offer_unlocked``).
+
+        Ciclo, relâmpago, watchlist, /ml e CouponJob rodam em tarefas paralelas e
+        leem ``last_skip_reason``/``last_post_id`` logo depois desta chamada, sem
+        ``await`` no meio. Com o lock, nenhuma outra tarefa sobrescreve esses
+        campos entre o fim do processamento e a leitura.
+        """
+        async with self._offer_lock():
+            return await self._process_offer_unlocked(
+                offer, niche, dry_run=dry_run, now=now, curated=curated, require_approval=require_approval,
+            )
+
+    async def _process_offer_unlocked(
+        self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None,
+        curated: bool = False, require_approval: bool | None = None,
     ) -> bool:
         """Processa uma oferta. Retorna True se ela foi (ou seria) agendada.
 
         ``curated=True`` (oferta escolhida pelo admin, ex.: /ml) dispensa só o
         score, que depende de vendas/nota/comissão que a entrada manual não tem.
         Histórico de preço, cooldown, canal, cupom e aprovação valem igual.
+        ``require_approval`` sobrepõe REQUIRE_APPROVAL (ex.: COUPON_REQUIRE_APPROVAL).
+        Oferta que já chega com cupom (CouponJob) mantém o cupom dela.
         """
         now = now or datetime.now(UTC)
         self.last_skip_reason, self.last_post_id = None, None
@@ -402,7 +434,8 @@ class MarketingAgent:
         if not channel_id:
             return self._skip(f"nicho '{niche}' sem canal configurado", offer)
 
-        offer = with_coupon(offer, await find_coupon(offer, niche))
+        if not offer.coupon_code:
+            offer = with_coupon(offer, await find_coupon(offer, niche))
         promo = offer.price_ref_type == "own_history"
 
         if dry_run:
@@ -435,7 +468,8 @@ class MarketingAgent:
             except ExpiredCouponError as exc:
                 await self._finish_post(post_id, offer, niche, status="expired", sub_ids=sub_ids, now=now)
                 return self._skip(f"post {post_id} não agendado: {exc}", offer)
-            status = "awaiting_approval" if settings.require_approval else "pending"
+            approval = settings.require_approval if require_approval is None else require_approval
+            status = "awaiting_approval" if approval else "pending"
             await self._finish_post(
                 post_id, offer, niche, status=status, sub_ids=sub_ids, caption=caption,
                 affiliate_link=link, now=now,
@@ -668,6 +702,17 @@ class MarketingAgent:
                 logger.error(f"Erro na pista relâmpago: {exc}")
             await asyncio.sleep(settings.flash_poll_minutes * 60)
 
+    # --- Cupons do canal oficial do ML ---
+    async def notify_admin(self, text: str) -> None:
+        """Mensagem ao chat do admin (sem ADMIN_CHAT_ID: só log)."""
+        if not settings.admin_chat_id:
+            logger.warning(f"Sem ADMIN_CHAT_ID para avisar: {text[:120]}")
+            return
+        await self.telegram.send_message(settings.admin_chat_id, text)
+
+    def coupon_ingest_job(self) -> CouponIngestJob:
+        return CouponIngestJob(notify=self.notify_admin, after_run=CouponJob(self).run)
+
     # --- Loop do agente ---
     async def start(self, dry_run: bool = False):
         """Aplica migrações e roda o ciclo + scheduler em background."""
@@ -693,6 +738,7 @@ class MarketingAgent:
         flash_task = asyncio.create_task(self.flash_loop())
         watchlist_task = asyncio.create_task(WatchlistJob(self).run_loop())
         admin_task = asyncio.create_task(self.admin_bot.run_loop()) if self.admin_bot else None
+        coupon_task = asyncio.create_task(self.coupon_ingest_job().run_loop()) if settings.coupons_enabled else None
         try:
             while True:
                 try:
@@ -714,6 +760,8 @@ class MarketingAgent:
             watchlist_task.cancel()
             if admin_task:
                 admin_task.cancel()
+            if coupon_task:
+                coupon_task.cancel()
             await self.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
 
