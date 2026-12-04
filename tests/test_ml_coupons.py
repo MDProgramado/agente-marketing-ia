@@ -178,13 +178,15 @@ def test_codigo_repetido_na_mesma_mensagem_conta_uma_vez():
         ("R$1", Decimal("1")),
         ("R$1.234.567", Decimal("1234567")),
         ("R$99,9", Decimal("99.9")),
+        ("R$19.90", Decimal("19.90")),
+        ("R$1.299", Decimal("1299")),
     ],
 )
 def test_parse_brl(text, expected):
     assert parse_brl(text) == expected
 
 
-@pytest.mark.parametrize("text", ["", "R$", "R$ abc", "-10"])
+@pytest.mark.parametrize("text", ["", "R$", "R$ abc", "-10", "R$1.2.3", "R$1,000.50", "R$1,2,3", "R$12.3456"])
 def test_parse_brl_invalido(text):
     with pytest.raises(ValueError):
         parse_brl(text)
@@ -193,3 +195,46 @@ def test_parse_brl_invalido(text):
 def test_posted_at_sem_fuso_e_recusado():
     with pytest.raises(ValueError):
         parse_coupons(POST_TECH, datetime(2025, 12, 20, 10, 0))
+
+
+def test_data_passada_longe_do_post_nasce_vencida_e_nao_vira_ano_que_vem():
+    # Postado em 04/12 com "até 01.12": é data passada, não 01/12 do ano seguinte.
+    text = "🎟️ ANTIGO 👉 R$30 OFF\nCompra mínima: R$150\nVálido até 01.12"
+    [c] = parse_coupons(text, datetime(2026, 12, 4, 15, 0, tzinfo=UTC))
+    assert c.valid_until == end_of_day(date(2026, 12, 1))
+
+
+def test_data_impossivel_descarta_so_o_bloco():
+    text = (
+        "🎟️ RUIM 👉 R$30 OFF\nCompra mínima: R$150\nVálido até 31.02\n\n"
+        "🎟️ ANORUIM 👉 R$30 OFF\nCompra mínima: R$150\nVálido até 30/02/2027\n\n"
+        "🎟️ BOM 👉 R$30 OFF\nCompra mínima: R$150\nVálido somente hoje"
+    )
+    assert [c.code for c in parse_coupons(text, POSTED)] == ["BOM"]
+
+
+def test_valor_malformado_no_cabecalho_descarta_so_o_bloco():
+    text = "🎟️ RUIM 👉 R$1.2.3 OFF\nCompra mínima: R$150\n\n🎟️ BOM 👉 R$30 OFF\nCompra mínima: R$150"
+    assert [c.code for c in parse_coupons(text, POSTED)] == ["BOM"]
+
+
+def test_codigo_repetido_com_primeiro_bloco_invalido_usa_o_segundo():
+    text = "🎟️ DUPLO 👉 R$5 OFF\nCompra mínima: R$10\nVálido até 31.02\n🎟️ DUPLO 👉 R$5 OFF\nCompra mínima: R$10"
+    assert [c.code for c in parse_coupons(text, POSTED)] == ["DUPLO"]
+
+
+@pytest.mark.parametrize(
+    "link",
+    ["javascript:alert(1)", "http://bit.ly/abc", "https://tinyurl.com/abc", "https://bit.ly.evil.com/x",
+     "https://user@bit.ly/x", "https://bit.ly:8443/x", "https://evilmercadolivre.com.br/x"],
+)
+def test_link_fora_do_bitly_e_do_ml_e_ignorado(link):
+    [c] = parse_coupons(f"🎟️ LINKRUIM 👉 R$5 OFF\nCompra mínima: R$10\n🔗 {link}", POSTED)
+    assert c.link is None
+
+
+@pytest.mark.parametrize("link", ["https://bit.ly/4kOsYmy", "https://www.mercadolivre.com.br/ofertas?x=1",
+                                  "https://lista.mercadolivre.com.br/cupom"])
+def test_link_do_bitly_e_do_ml_e_aceito(link):
+    [c] = parse_coupons(f"🎟️ LINKBOM 👉 R$5 OFF\nCompra mínima: R$10\n🔗 {link}", POSTED)
+    assert c.link == link

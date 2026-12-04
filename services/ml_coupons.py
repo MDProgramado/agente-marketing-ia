@@ -17,10 +17,15 @@ Regras:
     "| Desconto máx: R$Y" é opcional;
   * validade: linha "Válido ..." do próprio bloco ou, para código com "*",
     a nota "*Válidos ..." da mensagem. "somente hoje" e sem validade =
-    23:59:59 do dia do post; "até DD.MM" = 23:59:59 da data (ano seguinte se
-    a data já passou em relação ao post);
+    23:59:59 do dia do post; "até DD.MM" = 23:59:59 da data. Data sem ano que
+    já passou só vira o ano seguinte se ficar a até ROLLOVER_MAX_DAYS do post
+    (dezembro -> janeiro); senão é uma data passada e o cupom nasce vencido.
+    Data impossível (31.02) descarta só aquele bloco;
   * 🔗 logo depois de um bloco vale para ele e para os blocos anteriores que
-    ainda não tinham link.
+    ainda não tinham link. Só links https do bit.ly ou do ML (os que o
+    ml_service abre); outro link é ignorado e o cupom fica sem link;
+  * nada aqui levanta exceção por causa do texto: um bloco ruim é descartado
+    sem derrubar os outros da mesma mensagem.
 
 O desconto real só aparece no checkout do ML: qualquer preço com cupom
 calculado a partir daqui é sempre uma ESTIMATIVA.
@@ -31,11 +36,16 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Sao_Paulo")
 KINDS = ("pct", "fixed")
 SCOPES = ("categoria", "elegiveis", "desconhecido")
+# Virada de ano: "até 05.01" postado em 20/12 é janeiro do ano seguinte.
+ROLLOVER_MAX_DAYS = 90
+# Os mesmos hosts que o ml_service aceita em GET /lista (ml_service/urls.py).
+LINK_HOSTS = ("bit.ly", "mercadolivre.com.br", "mercadolivre.com")
 
 # 🎟️ = U+1F39F (+ U+FE0F opcional); 👉 = U+1F449.
 _HEADER_RE = re.compile(
@@ -78,15 +88,27 @@ class _Block:
     extra: list[str] = field(default_factory=list)
 
 
+# Formatos aceitos (pt-BR): 250 | 2.299 | 1.299,90 | 299,9 | 19.90 (ponto decimal).
+_BRL_THOUSANDS = re.compile(r"\d{1,3}(?:\.\d{3})+")
+_BRL_COMMA_DECIMAL = re.compile(r"(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}")
+_BRL_DOT_DECIMAL = re.compile(r"\d+\.\d{1,2}")
+
+
 def parse_brl(text: str) -> Decimal:
-    """'R$2.299' -> 2299; 'R$1.299,90' -> 1299.90; 'R$250' -> 250. ValueError se inválido."""
+    """'R$2.299' -> 2299; 'R$1.299,90' -> 1299.90; 'R$250' -> 250. ValueError se inválido.
+
+    Recusa o que é ambíguo ou malformado ('R$1.2.3', 'R$1,000.50' em formato
+    americano) em vez de adivinhar um valor errado.
+    """
     raw = re.sub(r"(?i)r\$|\s", "", text or "")
-    if not raw or not re.fullmatch(r"\d[\d.,]*", raw):
-        raise ValueError(f"valor em reais inválido: {text!r}")
-    if "," in raw:
-        raw = raw.replace(".", "").replace(",", ".")
-    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", raw):
+    if re.fullmatch(r"\d+", raw):
+        pass
+    elif _BRL_THOUSANDS.fullmatch(raw):
         raw = raw.replace(".", "")
+    elif _BRL_COMMA_DECIMAL.fullmatch(raw):
+        raw = raw.replace(".", "").replace(",", ".")
+    elif not _BRL_DOT_DECIMAL.fullmatch(raw):
+        raise ValueError(f"valor em reais inválido: {text!r}")
     try:
         return Decimal(raw)
     except InvalidOperation:
@@ -97,20 +119,42 @@ def _end_of_day(day: date) -> datetime:
     return datetime.combine(day, time(23, 59, 59), tzinfo=TZ)
 
 
-def _valid_until(text: str | None, posted_day: date) -> datetime:
+def _valid_until(text: str | None, posted_day: date) -> datetime | None:
+    """Fim da validade; None se a data é impossível (o bloco é descartado)."""
     if not text or _TODAY_RE.search(text):
         return _end_of_day(posted_day)
     match = _UNTIL_RE.search(text)
     if not match:
         return _end_of_day(posted_day)
     day, month, year = int(match.group(1)), int(match.group(2)), match.group(3)
-    if year:
-        full_year = int(year) + (2000 if len(year) == 2 else 0)
-        return _end_of_day(date(full_year, month, day))
-    candidate = date(posted_day.year, month, day)
-    if candidate < posted_day:
-        candidate = date(posted_day.year + 1, month, day)
+    try:
+        if year:
+            full_year = int(year) + (2000 if len(year) == 2 else 0)
+            return _end_of_day(date(full_year, month, day))
+        candidate = date(posted_day.year, month, day)
+        if candidate < posted_day:
+            rolled = date(posted_day.year + 1, month, day)
+            # Só é "ano que vem" se ficar perto; senão é data passada (cupom vencido).
+            if (rolled - posted_day).days <= ROLLOVER_MAX_DAYS:
+                candidate = rolled
+    except ValueError:
+        return None
     return _end_of_day(candidate)
+
+
+def valid_link(url: str) -> str | None:
+    """O link se for https do bit.ly ou do ML (sem usuário/porta); senão None."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.username or parts.password or port is not None:
+        return None
+    if not any(host == h or host.endswith("." + h) for h in LINK_HOSTS):
+        return None
+    return url
 
 
 def _scope(text: str | None) -> str:
@@ -132,7 +176,10 @@ def _header(line: str) -> _Block | None:
         value = Decimal(raw_value.replace("%", "").strip().replace(",", "."))
     else:
         kind = "fixed"
-        value = parse_brl(raw_value)
+        try:
+            value = parse_brl(raw_value)
+        except ValueError:
+            return None
     if value <= 0 or (kind == "pct" and value > 100):
         return None
     return _Block(code=code, kind=kind, value=value, starred=bool(star))
@@ -163,10 +210,11 @@ def parse_coupons(text: str, posted_at: datetime) -> list[ParsedCoupon]:
             continue
         link = _LINK_RE.match(line)
         if link:
+            url = valid_link(link.group(1))
             targets = waiting_link + ([current] if current is not None else [])
             for block in targets:
                 if block.link is None:
-                    block.link = link.group(1)
+                    block.link = url
             waiting_link, current = [], None
             continue
         if line.startswith("*"):
@@ -204,8 +252,11 @@ def parse_coupons(text: str, posted_at: datetime) -> list[ParsedCoupon]:
     for block in blocks:
         if block.min_purchase is None or block.code in seen:
             continue  # incompleto (sem compra mínima) ou repetido na mesma mensagem
-        seen.add(block.code)
         validity = block.validity or (footnote if block.starred else None)
+        valid_until = _valid_until(validity, posted_day)
+        if valid_until is None:
+            continue  # data impossível: só este bloco cai
+        seen.add(block.code)
         coupons.append(ParsedCoupon(
             code=block.code,
             kind=block.kind,
@@ -213,7 +264,7 @@ def parse_coupons(text: str, posted_at: datetime) -> list[ParsedCoupon]:
             min_purchase=block.min_purchase,
             max_discount=block.max_discount,
             category=block.category,
-            valid_until=_valid_until(validity, posted_day),
+            valid_until=valid_until,
             scope=_scope(validity),
             link=block.link,
         ))
