@@ -124,8 +124,12 @@ docker compose --profile coupons ps      # coupon_reader deve ficar "healthy"
 docker compose --profile coupons logs -f coupon_reader
 ```
 
-Ao conectar, o leitor lê as últimas 30 mensagens do canal. Depois, ele recebe
-cada nova na hora e grava um heartbeat a cada minuto. Ids já vistos não são
+Ao conectar pela primeira vez, o leitor lê as últimas 30 mensagens do canal;
+numa reconexão, só as posteriores à última gravada. Depois, ele recebe cada
+nova na hora e, a cada minuto, busca no canal as mensagens depois da última
+gravada (recupera o que chegou durante uma queda de rede). O heartbeat só é
+gravado quando essa busca responde, então ele para se o Telegram parar de
+responder, mesmo com o processo de pé. Ids já vistos não são
 gravados de novo: o leitor guarda o maior id já gravado (`reader_last_id` no
 volume), então apagar `failed/` ou limpar `processed/` não traz as mensagens de
 volta. Ele reconecta sozinho se a rede cair.
@@ -149,7 +153,8 @@ Com `COUPONS_ENABLED=true`, o `/api/problems` do dashboard, o `get_stats` e
 `scripts/health_check.py` avisam:
 
 - **heartbeat do leitor com mais de 15 min**: o `coupon_reader` está parado,
-  sem rede ou com a sessão encerrada;
+  sem rede, com a sessão encerrada ou fora do canal (o log diz qual:
+  "a conta não está no canal", "o Telegram pediu Ns de espera"...);
 - **arquivos em `failed/`**: mensagens que o agente não conseguiu ler. Veja o
   log do agente, corrija se for o caso e apague o arquivo
   (`docker compose exec agent ls /app/data/coupons/failed`).
