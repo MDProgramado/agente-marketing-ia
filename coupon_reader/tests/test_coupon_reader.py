@@ -119,11 +119,29 @@ def test_pula_id_que_ja_existe(tmp_path, folder):
     assert (tmp_path / folder / "12.json").read_text(encoding="utf-8") == "{}"
 
 
+def test_id_antigo_nao_volta_depois_de_apagar_failed(tmp_path):
+    store = MessageStore(tmp_path)
+    assert store.save(20, POSTED, "a") and store.save(21, POSTED, "b")
+    (tmp_path / "failed").mkdir()
+    for name in ("20.json", "21.json"):  # o agente moveu para failed/ e o dono apagou
+        (store.inbox / name).replace(tmp_path / "failed" / name)
+        (tmp_path / "failed" / name).unlink()
+    assert store.save(20, POSTED, "a") is False and store.save(21, POSTED, "b") is False
+    assert store.last_id() == 21
+    assert store.save(22, POSTED, "c") is True
+
+
+def test_last_id_corrompido_vale_zero(tmp_path):
+    store = MessageStore(tmp_path)
+    store.last_id_path.write_text("lixo", encoding="utf-8")
+    assert store.save(5, POSTED, "x") is True and store.last_id() == 5
+
+
 def test_heartbeat(tmp_path):
     store = MessageStore(tmp_path)
     store.heartbeat(POSTED)
     assert (tmp_path / "reader_heartbeat").read_text(encoding="utf-8") == POSTED.isoformat()
-    assert files(tmp_path) == ["reader_heartbeat"]
+    assert "reader_heartbeat" in files(tmp_path)
 
 
 # --- reader -----------------------------------------------------------------
@@ -142,6 +160,15 @@ def test_backfill_le_as_ultimas_30(tmp_path):
     assert run(reader.backfill()) == 30
     assert client.calls == [f"iter_messages({CHANNEL},30)"]
     assert len(files(tmp_path / "inbox")) == 30
+    assert reader.store.last_id() == 100
+
+
+def test_backfill_grava_da_mais_antiga_para_a_mais_nova(tmp_path):
+    # O Telegram devolve 12, 11, 10; com o maior id já gravado, a ordem importa.
+    client = FakeClient(history=[msg(12), msg(11), msg(10)])
+    reader = CouponReader(client, CHANNEL, MessageStore(tmp_path), backfill=30)
+    assert run(reader.backfill()) == 3
+    assert files(tmp_path / "inbox") == ["10.json", "11.json", "12.json"]
 
 
 def test_mensagem_de_outro_chat_e_ignorada(tmp_path):

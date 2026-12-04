@@ -30,7 +30,7 @@ argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
 | `TIMEZONE` | fuso das datas (padrão `America/Sao_Paulo`) |
 | `OPERATOR_ACTOR` | nome gravado no `audit_log` (padrão `hermes`) |
 | `HEARTBEAT_PATH` | arquivo de heartbeat do agente, usado no `get_stats`/saúde |
-| `COUPONS_ENABLED`, `COUPONS_DIR` | alertas do `coupon_reader` na saúde (`true` e `/app/data/coupons`, volume montado só para leitura; ver `docs/CUPONS.md`) |
+| `COUPONS_ENABLED`, `COUPONS_DIR` | alertas do `coupon_reader` na saúde. O `docker-compose.yml` já passa os dois ao serviço `hermes` (`COUPONS_ENABLED` vem do `.env`; volume montado só para leitura). Fora do compose, defina `true` e `/app/data/coupons` (ver `docs/CUPONS.md`) |
 
 Ele não vê o token do bot, as chaves da Shopee e da OpenRouter nem a senha do
 dashboard.

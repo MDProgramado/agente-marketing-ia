@@ -46,6 +46,10 @@ def test_leitor_sem_banco_e_agente_sem_variaveis_do_telegram():
 def test_dashboard_e_hermes_veem_o_volume_so_para_leitura():
     assert "coupons:/app/data/coupons:ro" in SERVICES["dashboard"]["volumes"]
     assert "coupons:/app/data/coupons:ro" in SERVICES["hermes"]["volumes"]
+    for name in ("dashboard", "hermes"):
+        env = SERVICES[name]["environment"]
+        assert env["COUPONS_ENABLED"] == "${COUPONS_ENABLED:-false}", name
+        assert env["COUPONS_DIR"] == "/app/data/coupons", name
 
 
 def test_env_coupons_fora_do_git_e_da_imagem():

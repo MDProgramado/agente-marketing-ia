@@ -112,7 +112,7 @@ def coupon_problems(now: datetime) -> list[str]:
     failed = sum(1 for _ in failed_dir.glob("*.json")) if failed_dir.is_dir() else 0
     if failed:
         found.append(f"Cupons do ML: {failed} mensagem(ns) do canal em failed/ (não deu para ler); "
-                     "veja o log do agente e apague os arquivos depois de conferir.")
+                     "veja o log do agente e apague os arquivos depois de conferir (o leitor não os traz de volta).")
     return found
 
 

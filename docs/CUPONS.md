@@ -125,9 +125,10 @@ docker compose --profile coupons logs -f coupon_reader
 ```
 
 Ao conectar, o leitor lê as últimas 30 mensagens do canal. Depois, ele recebe
-cada nova na hora e grava um heartbeat a cada minuto. Ids já vistos
-(`inbox/`, `processed/` ou `failed/`) não são gravados de novo. Ele reconecta
-sozinho se a rede cair.
+cada nova na hora e grava um heartbeat a cada minuto. Ids já vistos não são
+gravados de novo: o leitor guarda o maior id já gravado (`reader_last_id` no
+volume), então apagar `failed/` ou limpar `processed/` não traz as mensagens de
+volta. Ele reconecta sozinho se a rede cair.
 
 ## 7. Aprovar os posts
 
