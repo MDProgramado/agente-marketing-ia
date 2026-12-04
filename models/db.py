@@ -209,3 +209,32 @@ class PriceHistory(SQLModel, table=True):
     price: float = Field(..., description="Menor preço observado no dia.")
     day: str = Field(index=True, description="Dia local (TIMEZONE), AAAA-MM-DD.")
     captured_at: datetime = Field(default_factory=_now)
+
+
+class MlCoupon(SQLModel, table=True):
+    """Cupom do canal oficial de afiliados do ML no Telegram (services/ml_coupons.py).
+
+    Separado de ``coupon`` (cupons do admin): estes trazem tipo/valor/teto e o
+    link da lista de produtos elegíveis; o preço com eles é sempre ESTIMATIVA.
+    Valores em reais/percentual guardados como float (no máximo 2 casas) e
+    lidos de volta como Decimal. ``valid_until`` em UTC.
+    """
+
+    __tablename__ = "ml_coupon"
+    __table_args__ = (UniqueConstraint("code", "valid_until", name="uq_ml_coupon_code_validade"),)
+    id: int | None = Field(default=None, primary_key=True)
+    code: str = Field(index=True)
+    kind: str  # "pct" | "fixed"
+    value: float
+    min_purchase: float
+    max_discount: float | None = None
+    category: str | None = None
+    valid_until: datetime = Field(index=True)
+    scope: str = "desconhecido"  # "categoria" | "elegiveis" | "desconhecido"
+    link: str | None = None
+    source_msg_id: int = Field(index=True)
+    # ativo | vencido (valid_until no passado).
+    status: str = Field(default="ativo", index=True)
+    created_at: datetime = Field(default_factory=_now)
+    # Quando o CouponJob já tentou gerar posts com ele (None = ainda não).
+    posts_checked_at: datetime | None = None

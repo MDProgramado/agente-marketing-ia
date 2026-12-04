@@ -29,6 +29,7 @@ from sqlmodel import select
 from config.niches import NICHES
 from config.settings import engine, settings
 from core.admin_bot import AdminBot
+from core.coupon_ingest import CouponIngestJob
 from core.health import ML_LINK, record_marketplace_result
 from core.metrics import MetricsJob
 from core.scheduler import SchedulerService
@@ -668,6 +669,17 @@ class MarketingAgent:
                 logger.error(f"Erro na pista relâmpago: {exc}")
             await asyncio.sleep(settings.flash_poll_minutes * 60)
 
+    # --- Cupons do canal oficial do ML ---
+    async def notify_admin(self, text: str) -> None:
+        """Mensagem ao chat do admin (sem ADMIN_CHAT_ID: só log)."""
+        if not settings.admin_chat_id:
+            logger.warning(f"Sem ADMIN_CHAT_ID para avisar: {text[:120]}")
+            return
+        await self.telegram.send_message(settings.admin_chat_id, text)
+
+    def coupon_ingest_job(self) -> CouponIngestJob:
+        return CouponIngestJob(notify=self.notify_admin)
+
     # --- Loop do agente ---
     async def start(self, dry_run: bool = False):
         """Aplica migrações e roda o ciclo + scheduler em background."""
@@ -693,6 +705,7 @@ class MarketingAgent:
         flash_task = asyncio.create_task(self.flash_loop())
         watchlist_task = asyncio.create_task(WatchlistJob(self).run_loop())
         admin_task = asyncio.create_task(self.admin_bot.run_loop()) if self.admin_bot else None
+        coupon_task = asyncio.create_task(self.coupon_ingest_job().run_loop()) if settings.coupons_enabled else None
         try:
             while True:
                 try:
@@ -714,6 +727,8 @@ class MarketingAgent:
             watchlist_task.cancel()
             if admin_task:
                 admin_task.cancel()
+            if coupon_task:
+                coupon_task.cancel()
             await self.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
 
