@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import weakref
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -366,7 +367,34 @@ class MarketingAgent:
         logger.info(f"[SKIP] {reason}: {offer.title}")
         return False
 
+    def _offer_lock(self) -> asyncio.Lock:
+        """Lock do processamento de oferta, um por event loop (os testes usam vários)."""
+        locks = getattr(self, "_offer_locks", None)
+        if locks is None:
+            # Chave fraca: loop encerrado sai do dicionário (sem reaproveitar lock velho).
+            locks = self._offer_locks = weakref.WeakKeyDictionary()
+        loop = asyncio.get_running_loop()
+        if loop not in locks:
+            locks[loop] = asyncio.Lock()
+        return locks[loop]
+
     async def _process_offer(
+        self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None,
+        curated: bool = False, require_approval: bool | None = None,
+    ) -> bool:
+        """Processa uma oferta, uma de cada vez (ver ``_process_offer_unlocked``).
+
+        Ciclo, relâmpago, watchlist, /ml e CouponJob rodam em tarefas paralelas e
+        leem ``last_skip_reason``/``last_post_id`` logo depois desta chamada, sem
+        ``await`` no meio. Com o lock, nenhuma outra tarefa sobrescreve esses
+        campos entre o fim do processamento e a leitura.
+        """
+        async with self._offer_lock():
+            return await self._process_offer_unlocked(
+                offer, niche, dry_run=dry_run, now=now, curated=curated, require_approval=require_approval,
+            )
+
+    async def _process_offer_unlocked(
         self, offer: Offer, niche: str, dry_run: bool = False, now: datetime | None = None,
         curated: bool = False, require_approval: bool | None = None,
     ) -> bool:
