@@ -170,6 +170,13 @@ class Settings(BaseSettings):
     ml_error_alert_threshold: int = 3
     # Score mínimo só para ofertas do ML (0-100). Vazio = usa MIN_SCORE.
     ml_min_score: int | None = None
+
+    # Cupons do canal oficial de afiliados do ML (docs/CUPONS.md). O serviço
+    # coupon_reader grava as mensagens em <COUPONS_DIR>/inbox; o agente lê a
+    # cada COUPON_POLL_MINUTES. Desligado por padrão.
+    coupons_enabled: bool = False
+    coupons_dir: str = "data/coupons"
+    coupon_poll_minutes: int = 2
     # Fontes de descoberta do ciclo, em rodízio: "shopee" ou "shopee,mercadolivre".
     discovery_sources: Annotated[list[str], NoDecode] = ["shopee"]
 
@@ -344,6 +351,13 @@ class Settings(BaseSettings):
     def _ml_min_score_faixa(cls, value: int | None) -> int | None:
         if value is not None and not 0 <= value <= 100:
             raise ValueError("ML_MIN_SCORE deve estar entre 0 e 100")
+        return value
+
+    @field_validator("coupon_poll_minutes")
+    @classmethod
+    def _poll_cupons(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("COUPON_POLL_MINUTES deve ser um inteiro maior que zero")
         return value
 
     @field_validator("whatsapp_digest_size")
