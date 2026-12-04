@@ -139,17 +139,23 @@ class SchedulerService:
                 )
                 .values(status="expired")
             )
-            # Post com cupom só sai com o cupom ainda válido.
-            coupons = await session.execute(
-                update(ScheduledPost)
-                .where(
+            # Post com cupom só sai com o cupom ainda válido: o vencido sai da fila
+            # (status expired) antes de qualquer envio, com log.
+            expired_coupon = (await session.execute(
+                select(ScheduledPost.id, ScheduledPost.coupon_code).where(
                     ScheduledPost.status == "pending",
                     ScheduledPost.coupon_code.is_not(None),
                     or_(ScheduledPost.coupon_valid_until.is_(None), ScheduledPost.coupon_valid_until <= now),
                 )
+            )).all()
+            coupons = await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.id.in_([post_id for post_id, _ in expired_coupon]))
                 .values(status="expired")
             )
             await session.commit()
+        for post_id, code in expired_coupon:
+            logger.info(f"🎟️ Post {post_id} cancelado: cupom {code} venceu antes da publicação")
         return (result.rowcount or 0) + (flash.rowcount or 0) + (coupons.rowcount or 0)
 
     # --- Limites por canal (cada pista conta só os próprios posts) ---
