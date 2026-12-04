@@ -160,17 +160,21 @@ def ml_item(item_id, title, price, **changes):
 class MlService:
     """ml_service falso: GET /lista e POST /link."""
 
-    def __init__(self, items, lista_status=200):
+    def __init__(self, items, lista_status=200, lista_erro="sessao_expirada", link_status=200):
         self.items = items
         self.lista_status = lista_status
+        self.lista_erro = lista_erro
+        self.link_status = link_status
         self.calls: list[tuple[str, str]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append((request.url.path, request.url.params.get("url", "")))
         if request.url.path == "/lista":
             if self.lista_status != 200:
-                return httpx.Response(self.lista_status, json={"erro": "sessao_expirada"})
+                return httpx.Response(self.lista_status, json={"erro": self.lista_erro})
             return httpx.Response(200, json={"url_final": "https://lista.mercadolivre.com.br/x", "ofertas": self.items})
+        if request.url.path == "/link" and self.link_status != 200:
+            return httpx.Response(self.link_status, json={"erro": "cdp_indisponivel"})
         if request.url.path == "/link":
             item_id = json.loads(request.content)["url"].rsplit("/", 1)[-1]
             return httpx.Response(200, json={"link": f"https://meli.la/{item_id}"})
@@ -284,6 +288,40 @@ def test_falha_do_servico_deixa_o_cupom_para_depois(fresh_db, coupons_on):
     coupon_id = run(add_coupon())
     assert run(CouponJob(agent).run(now=NOW)) == 0
     assert run(coupon(coupon_id)).posts_checked_at is None
+
+
+def test_falha_transitoria_tenta_de_novo_depois_do_intervalo_sem_cupom_novo(fresh_db, coupons_on):
+    service = MlService(ITEMS, lista_status=503)
+    job = CouponJob(make_agent(service))
+    coupon_id = run(add_coupon())
+
+    assert run(job.run(now=NOW)) == 0
+    assert run(job.run(now=NOW + timedelta(minutes=5))) == 0  # dentro do intervalo: nem chama
+    assert len([c for c in service.calls if c[0] == "/lista"]) == 1
+
+    service.lista_status = 200  # serviço voltou
+    assert run(job.run(now=NOW + timedelta(minutes=11))) == 2
+    assert run(coupon(coupon_id)).posts_checked_at is not None
+
+
+def test_link_recusado_pelo_servico_e_falha_permanente(fresh_db, coupons_on):
+    service = MlService(ITEMS, lista_status=400, lista_erro="url_invalida")
+    job = CouponJob(make_agent(service))
+    coupon_id = run(add_coupon())
+    assert run(job.run(now=NOW)) == 0
+    assert run(coupon(coupon_id)).posts_checked_at is not None  # não insiste até vencer
+
+
+def test_todas_as_ofertas_falharam_no_link_fica_para_depois(fresh_db, coupons_on):
+    service = MlService(ITEMS, link_status=503)
+    job = CouponJob(make_agent(service))
+    coupon_id = run(add_coupon())
+    assert run(job.run(now=NOW)) == 0
+    assert run(coupon(coupon_id)).posts_checked_at is None
+
+    service.link_status = 200
+    assert run(job.run(now=NOW + timedelta(minutes=11))) == 2
+    assert run(coupon(coupon_id)).posts_checked_at is not None
 
 
 def test_cupom_vencido_ou_sem_link_nao_e_processado(fresh_db, coupons_on):

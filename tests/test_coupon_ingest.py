@@ -166,10 +166,11 @@ def test_data_sem_fuso_e_tratada_como_utc(tmp_path):
     assert read_message(path)[1] == POSTED
 
 
-def test_run_loop_chama_on_new_so_com_cupom_novo(fresh_db, tmp_path, monkeypatch):
+def test_run_loop_chama_after_run_em_toda_rodada(fresh_db, tmp_path, monkeypatch):
+    """Toda rodada chama o CouponJob: cupom que falhou é tentado sem precisar de cupom novo."""
     calls = []
 
-    async def on_new(ids):
+    async def after_run(ids):
         calls.append(ids)
 
     async def stop(_):
@@ -177,11 +178,40 @@ def test_run_loop_chama_on_new_so_com_cupom_novo(fresh_db, tmp_path, monkeypatch
 
     monkeypatch.setattr("core.coupon_ingest.asyncio.sleep", stop)
     write(tmp_path, 100, POST_TECH)
-    job = CouponIngestJob(tmp_path, on_new=on_new)
+    job = CouponIngestJob(tmp_path, after_run=after_run)
     with pytest.raises(asyncio.CancelledError):
         run(job.run_loop())
     assert len(calls) == 1 and len(calls[0]) == 1
 
     with pytest.raises(asyncio.CancelledError):
-        run(job.run_loop())  # inbox vazio: nada novo
-    assert len(calls) == 1
+        run(job.run_loop())  # inbox vazio: chama de novo, sem ids novos
+    assert calls[1] == []
+
+
+def test_banco_travado_deixa_o_arquivo_no_inbox(fresh_db, tmp_path, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    async def locked(*_args, **_kwargs):
+        raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+    write(tmp_path, 110, POST_TECH)
+    write(tmp_path, 111, POST_CASA_CONECTA)
+    monkeypatch.setattr("core.coupon_ingest.upsert_coupons", locked)
+    result = run(CouponIngestJob(tmp_path).run_once(NOW))
+
+    assert (result.processed, result.failed, result.deferred) == (0, 0, 1)
+    assert sorted(p.name for p in (tmp_path / "inbox").iterdir()) == ["110.json", "111.json"]
+    assert list((tmp_path / "failed").iterdir()) == []
+
+    monkeypatch.undo()
+    result = run(CouponIngestJob(tmp_path).run_once(NOW))  # banco voltou: tudo entra
+    assert result.processed == 2 and len(run(coupons())) == 3
+
+
+def test_inbox_em_ordem_numerica_a_mensagem_mais_nova_vence(fresh_db, tmp_path):
+    old = POST_TECH.replace("Tecnologia", "Antiga")
+    write(tmp_path, 99, old)
+    write(tmp_path, 100, POST_TECH)  # "100.json" < "99.json" em ordem de texto
+    run(CouponIngestJob(tmp_path).run_once(NOW))
+    [row] = run(coupons())
+    assert row.category == "Tecnologia" and row.source_msg_id == 99

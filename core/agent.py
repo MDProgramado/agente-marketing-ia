@@ -683,7 +683,7 @@ class MarketingAgent:
         await self.telegram.send_message(settings.admin_chat_id, text)
 
     def coupon_ingest_job(self) -> CouponIngestJob:
-        return CouponIngestJob(notify=self.notify_admin, on_new=CouponJob(self).run)
+        return CouponIngestJob(notify=self.notify_admin, after_run=CouponJob(self).run)
 
     # --- Loop do agente ---
     async def start(self, dry_run: bool = False):

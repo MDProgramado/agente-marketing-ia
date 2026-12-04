@@ -14,14 +14,17 @@ novo. Para cada cupom ``ativo``, com link e ainda não processado:
      link de afiliado) e quase duplicados, até COUPON_MAX_POSTS_PER_COUPON
      posts por cupom; com COUPON_REQUIRE_APPROVAL, vão para aprovação.
 
-Se o ml_service falhar, o cupom fica para a próxima rodada.
+Roda a cada rodada da ingestão. Falha transitória (ml_service fora, timeout,
+link de afiliado que não saiu) deixa o cupom pendente, com nova tentativa
+depois de RETRY_MINUTES. Falha permanente (link que o ml_service recusa) dá o
+cupom por resolvido, sem posts.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import replace
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +39,11 @@ from services.marketplaces.mercadolivre import MercadoLivreAdapter
 from services.price_history import record_observations
 
 LIST_LIMIT = 40
+RETRY_MINUTES = 10
+# Erros do ml_service em GET /lista que não melhoram tentando de novo.
+PERMANENT_LIST_ERRORS = frozenset({"url_invalida", "parametros_invalidos"})
+# Motivos de skip do agente que são falha transitória (vale tentar de novo).
+TRANSIENT_SKIPS = ("o marketplace recusou o link de afiliado", "erro ao preparar o post")
 
 # Categoria do cupom (texto do canal, sem acento e minúsculo) -> nicho de
 # config/niches.py. Casa por palavra/trecho contido; o primeiro que casar vale.
@@ -98,9 +106,17 @@ def with_ml_coupon(offer: Offer, coupon: MlCoupon) -> Offer:
     )
 
 
+@dataclass
+class CouponOutcome:
+    created: int = 0
+    transient: int = 0  # ofertas que falharam por motivo transitório
+
+
 class CouponJob:
     def __init__(self, agent) -> None:
         self.agent = agent
+        # Próxima tentativa por cupom (em memória: reinício do agente tenta logo).
+        self._retry_at: dict[int, datetime] = {}
 
     def _adapter(self) -> MercadoLivreAdapter | None:
         adapter = self.agent.adapters.get("mercadolivre")
@@ -117,7 +133,7 @@ class CouponJob:
                     MlCoupon.status == "ativo",
                     MlCoupon.link.is_not(None),
                     MlCoupon.posts_checked_at.is_(None),
-                    MlCoupon.valid_until > now,
+                    MlCoupon.valid_until > now.astimezone(UTC),
                 ).order_by(MlCoupon.id)
             )).scalars().all())
 
@@ -140,16 +156,32 @@ class CouponJob:
             return 0
         total = 0
         for coupon in await self.pending(now):
+            coupon_id = int(coupon.id)
+            if self._retry_at.get(coupon_id, now) > now:
+                continue
             try:
                 offers = await adapter.list_offers(coupon.link or "", limit=LIST_LIMIT)
             except MarketplaceError as exc:
-                logger.error(f"Cupom {coupon.code}: falha ao listar os produtos ({exc}); tento na próxima rodada")
+                if exc.code in PERMANENT_LIST_ERRORS:
+                    logger.error(f"Cupom {coupon.code}: o ml_service recusou o link ({exc}); cupom sem posts")
+                    await self._mark_checked(coupon_id, now)
+                else:
+                    self._retry_later(coupon_id, now, f"falha ao listar os produtos ({exc})", coupon.code)
                 continue
-            total += await self.process_coupon(coupon, offers, now)
-            await self._mark_checked(int(coupon.id), now)
+            outcome = await self.process_coupon(coupon, offers, now)
+            total += outcome.created
+            if outcome.created == 0 and outcome.transient:
+                self._retry_later(coupon_id, now, f"{outcome.transient} oferta(s) falharam", coupon.code)
+                continue
+            self._retry_at.pop(coupon_id, None)
+            await self._mark_checked(coupon_id, now)
         return total
 
-    async def process_coupon(self, coupon: MlCoupon, offers: list[Offer], now: datetime) -> int:
+    def _retry_later(self, coupon_id: int, now: datetime, reason: str, code: str) -> None:
+        self._retry_at[coupon_id] = now + timedelta(minutes=RETRY_MINUTES)
+        logger.error(f"Cupom {code}: {reason}; nova tentativa em {RETRY_MINUTES} min")
+
+    async def process_coupon(self, coupon: MlCoupon, offers: list[Offer], now: datetime) -> CouponOutcome:
         from core.agent import score_offer
 
         niches = {(o.source, o.item_id): self.niche_for(o, coupon) for o in offers}
@@ -159,10 +191,10 @@ class CouponJob:
         eligible.sort(key=score_offer, reverse=True)
         logger.info(f"🎟️ Cupom {coupon.code}: {len(eligible)} de {len(offers)} produto(s) atingem a compra mínima")
 
-        created = 0
+        outcome = CouponOutcome()
         seen: dict[str, list[tuple[str, str, str]]] = {}
         for offer in eligible:
-            if created >= settings.coupon_max_posts_per_coupon:
+            if outcome.created >= settings.coupon_max_posts_per_coupon:
                 break
             niche = niches.get((offer.source, offer.item_id))
             if niche is None:
@@ -182,9 +214,12 @@ class CouponJob:
                 )
             except Exception as exc:  # noqa: BLE001 - uma oferta não derruba o cupom
                 logger.error(f"🎟️ Erro ao processar {offer.title} com o cupom {coupon.code}: {exc}")
+                outcome.transient += 1
                 continue
             if ok:
-                created += 1
+                outcome.created += 1
                 seen[niche].append((offer.source, offer.item_id, offer.title))
-        logger.info(f"🎟️ Cupom {coupon.code}: {created} post(s) criado(s)")
-        return created
+            elif (self.agent.last_skip_reason or "").startswith(TRANSIENT_SKIPS):
+                outcome.transient += 1
+        logger.info(f"🎟️ Cupom {coupon.code}: {outcome.created} post(s) criado(s)")
+        return outcome
