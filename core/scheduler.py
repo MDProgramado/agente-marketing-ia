@@ -148,9 +148,14 @@ class SchedulerService:
                     or_(ScheduledPost.coupon_valid_until.is_(None), ScheduledPost.coupon_valid_until <= now),
                 )
             )).all()
+            # status == "pending" de novo: post aprovado/enviado entre o SELECT e o
+            # UPDATE não é marcado como vencido.
             coupons = await session.execute(
                 update(ScheduledPost)
-                .where(ScheduledPost.id.in_([post_id for post_id, _ in expired_coupon]))
+                .where(
+                    ScheduledPost.id.in_([post_id for post_id, _ in expired_coupon]),
+                    ScheduledPost.status == "pending",
+                )
                 .values(status="expired")
             )
             await session.commit()

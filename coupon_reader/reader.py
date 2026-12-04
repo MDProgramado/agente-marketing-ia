@@ -54,13 +54,15 @@ class CouponReader:
         return saved
 
     async def backfill(self) -> int:
-        """Últimas N mensagens do canal (as que chegaram com o leitor parado)."""
+        """Últimas N mensagens do canal (as que chegaram com o leitor parado).
+
+        O Telegram devolve da mais nova para a mais antiga; grava da mais antiga
+        para a mais nova, por causa do maior id já gravado (``MessageStore``).
+        """
         if self.backfill_limit <= 0:
             return 0
-        saved = 0
-        async for message in self.client.iter_messages(self.channel_id, limit=self.backfill_limit):
-            saved += self.save(message)
-        return saved
+        messages = [m async for m in self.client.iter_messages(self.channel_id, limit=self.backfill_limit)]
+        return sum(self.save(m) for m in sorted(messages, key=lambda m: int(m.id)))
 
     async def on_new_message(self, event: Any) -> None:
         # O filtro do evento já restringe ao canal; conferir de novo não custa.

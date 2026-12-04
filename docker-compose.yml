@@ -173,6 +173,9 @@ services:
     environment:
       HERMES_UID: "1000"
       HERMES_GID: "1000"
+      # Alertas do coupon_reader no health_check (volume coupons só leitura).
+      COUPONS_ENABLED: ${COUPONS_ENABLED:-false}
+      COUPONS_DIR: /app/data/coupons
     volumes:
       - ${HERMES_HOME_DIR:-./hermes-data}:/opt/data
       - data:/app/data
