@@ -2,8 +2,9 @@
 
 ``problems()`` devolve frases curtas, só quando há algo errado ou que pede
 ação do dono (lista vazia = tudo bem): falhas do agente e também canal pausado
-há muito tempo, cupom vencendo, lote do WhatsApp parado e queda de pedidos
-por nicho. É usada pelo get_stats do MCP, por ``/api/problems`` no dashboard e
+há muito tempo, cupom vencendo, lote do WhatsApp parado, queda de pedidos
+por nicho e, com COUPONS_ENABLED, o coupon_reader parado ou mensagens de cupom
+que não deu para ler. É usada pelo get_stats do MCP, por ``/api/problems`` no dashboard e
 por ``scripts/health_check.py`` (cron do Hermes com ``--no-agent``: saída vazia
 = silêncio).
 """
@@ -88,6 +89,33 @@ async def _ml_problems() -> list[str]:
     return found
 
 
+# O coupon_reader grava o heartbeat a cada 60s enquanto conectado.
+COUPON_READER_MAX_AGE_MINUTES = 15
+COUPON_HEARTBEAT_NAME = "reader_heartbeat"
+
+
+def coupon_problems(now: datetime) -> list[str]:
+    """Cupons do ML: heartbeat do coupon_reader (só com COUPONS_ENABLED) e arquivos em failed/."""
+    found: list[str] = []
+    base = Path(settings.coupons_dir)
+    if settings.coupons_enabled:
+        beat = base / COUPON_HEARTBEAT_NAME
+        if not beat.exists():
+            found.append("Cupons do ML: o coupon_reader nunca gravou o heartbeat (ele está rodando? "
+                         "docker compose --profile coupons up -d; docs/CUPONS.md).")
+        else:
+            age = now.timestamp() - beat.stat().st_mtime
+            if age > COUPON_READER_MAX_AGE_MINUTES * 60:
+                found.append(f"Cupons do ML: coupon_reader sem heartbeat há {int(age // 60)} min "
+                             "(parado, sem rede ou sessão do Telegram encerrada? docs/CUPONS.md).")
+    failed_dir = base / "failed"
+    failed = sum(1 for _ in failed_dir.glob("*.json")) if failed_dir.is_dir() else 0
+    if failed:
+        found.append(f"Cupons do ML: {failed} mensagem(ns) do canal em failed/ (não deu para ler); "
+                     "veja o log do agente e apague os arquivos depois de conferir.")
+    return found
+
+
 async def published_since(since: datetime) -> int:
     async with AsyncSession(engine) as session:
         return (await session.execute(
@@ -130,6 +158,7 @@ async def problems(now: datetime | None = None) -> list[str]:
             if age > 1800:
                 found.append(f"Agente sem heartbeat há {int(age // 60)} min (scheduler travado?).")
 
+    found.extend(coupon_problems(now))
     found.extend(await _attention(now))
     return found
 

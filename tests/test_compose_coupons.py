@@ -43,6 +43,11 @@ def test_leitor_sem_banco_e_agente_sem_variaveis_do_telegram():
     assert "coupons" in COMPOSE["volumes"]
 
 
+def test_dashboard_e_hermes_veem_o_volume_so_para_leitura():
+    assert "coupons:/app/data/coupons:ro" in SERVICES["dashboard"]["volumes"]
+    assert "coupons:/app/data/coupons:ro" in SERVICES["hermes"]["volumes"]
+
+
 def test_env_coupons_fora_do_git_e_da_imagem():
     assert ".env.coupons" in (ROOT / ".gitignore").read_text(encoding="utf-8").split()
     assert ".env.coupons" in (ROOT / ".dockerignore").read_text(encoding="utf-8").split()

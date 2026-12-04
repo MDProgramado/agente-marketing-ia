@@ -68,8 +68,12 @@ services:
       HEARTBEAT_PATH: /app/data/agent_heartbeat
       SHOPEE_ERROR_ALERT_THRESHOLD: ${SHOPEE_ERROR_ALERT_THRESHOLD:-3}
       ML_ERROR_ALERT_THRESHOLD: ${ML_ERROR_ALERT_THRESHOLD:-3}
+      # Alertas do coupon_reader em /api/problems (heartbeat e failed/).
+      COUPONS_ENABLED: ${COUPONS_ENABLED:-false}
+      COUPONS_DIR: /app/data/coupons
     volumes:
       - data:/app/data
+      - coupons:/app/data/coupons:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -172,6 +176,8 @@ services:
     volumes:
       - ${HERMES_HOME_DIR:-./hermes-data}:/opt/data
       - data:/app/data
+      # Só leitura: o health_check vê o heartbeat do coupon_reader e failed/.
+      - coupons:/app/data/coupons:ro
     restart: unless-stopped
     logging:
       driver: json-file

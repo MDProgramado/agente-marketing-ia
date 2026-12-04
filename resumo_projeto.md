@@ -10,6 +10,11 @@ Agente Python assíncrono de afiliados que:
   ML não tem API de afiliado, e, opcionalmente, busca ofertas e gera links do
   ML pelo `ml_service` (serviço isolado com Chrome logado via CDP), em rodízio
   com a Shopee (`DISCOVERY_SOURCES`);
+- cria posts com os cupons do canal oficial de afiliados do ML: o
+  `coupon_reader` (container próprio, conta secundária do Telegram) grava as
+  mensagens num volume, o agente lê os cupons e posta os produtos elegíveis
+  com o preço com cupom **estimado** (`~`), por padrão com aprovação
+  (`COUPONS_ENABLED`, ver `docs/CUPONS.md`);
 - decide o que postar com regras determinísticas: score, histórico de preço
   próprio, cooldown e filtro de quase duplicados. O LLM só escreve uma frase
   de copy;
@@ -46,6 +51,10 @@ graph TD
     L --> S["published → sent_product (cooldown)"]
     K --> Q["WhatsAppQueueSink: lotes por nicho nas horas do digest → admin"]
     MJ["MetricsJob (6 h)"] --> MP["conversionReport → product_performance por post"]
+    T0["Canal oficial de cupons do ML"] --> T1["coupon_reader → inbox/msg_id.json"]
+    T1 --> T2["CouponIngestJob: parse → ml_coupon"]
+    T2 --> T3["CouponJob: ml_service GET /lista → compra mínima → cupom na oferta"]
+    T3 --> D
 ```
 
 ## Estrutura
@@ -64,11 +73,14 @@ graph TD
 | `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
 | `services/marketplaces/` | `MarketplaceAdapter`, `ShopeeAdapter`, o adapter manual do ML e o `MercadoLivreAdapter` (cliente HTTP do `ml_service`) |
 | `ml_service/` | Serviço isolado do ML (fora do Docker): FastAPI + Playwright via CDP no Chrome logado; parser, URLs, navegador, units systemd em `deploy/` (ver `docs/ML_SERVICE.md`) |
+| `coupon_reader/` | Leitor do canal de cupons do ML (Telethon, container próprio, perfil `coupons`): só lê o canal e grava `inbox/<msg_id>.json`; sem banco nem token do bot (ver `docs/CUPONS.md`) |
+| `core/coupon_ingest.py`, `core/coupon_job.py` | Inbox → tabela `ml_coupon` (parse em `services/ml_coupons.py`) e posts com cupom pelos produtos da lista do `bit.ly` |
 | `docker-compose.ml.yml` | Override que dá ao agente o `ML_SERVICE_URL` (`COMPOSE_FILE`) |
 | `services/price_history.py` | Histórico de preço e a regra de queda real |
 | `services/dedup.py` | Quase duplicados pelo título (ver `docs/DEDUP.md`) |
 | `services/caption.py`, `services/whatsapp_format.py` | Copy via LLM (sanitizada) e legendas montadas em código |
-| `services/coupons.py` | Cupons do banco (única fonte de código de cupom) |
+| `services/coupons.py` | Cupons cadastrados pelo admin (`/cupons`) |
+| `services/ml_coupons.py` | Parser dos posts do canal oficial de cupons do ML e preço estimado com cupom |
 | `services/sinks/` | Entrega: Telegram, fila assistida do WhatsApp, envio não oficial |
 | `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
 | `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
@@ -77,7 +89,7 @@ graph TD
 | `whatsapp_sender/` | Serviço Node isolado (Baileys) para envio não oficial, desligado por padrão |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
 | `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, início no Render |
-| `docs/` | Deploy (VPS e Render), WhatsApp, Hermes, Mercado Livre (manual e `ml_service`), quase duplicados |
+| `docs/` | Deploy (VPS e Render), WhatsApp, Hermes, Mercado Livre (manual e `ml_service`), cupons do ML, quase duplicados |
 | `tests/` | pytest (APIs mockadas com `httpx.MockTransport`; nenhum teste usa rede) |
 
 ## Regras
@@ -88,7 +100,11 @@ Ver `AGENTS.md`:
   Barra de Afiliados, pelo admin ou pelo `ml_service`, e é sempre validado);
 - nada de URL crua nem parâmetros de rastreio de terceiros;
 - o LLM nunca decide preço, desconto, cupom ou link;
-- "de/por" só com queda real no histórico próprio.
+- "de/por" só com queda real no histórico próprio;
+- preço com cupom é sempre estimativa, com `~`, e só de cupons do canal
+  oficial do ML;
+- o agente nunca guarda a sessão do Telegram; o `coupon_reader` nunca acessa o
+  banco nem o token do bot.
 
 ## Status dos posts
 
@@ -113,4 +129,8 @@ python scripts/simulate_price_history.py   # 10 dias simulados da regra de preç
 pip install --require-hashes -r ml_service/requirements.lock
 pip install -r requirements-dev.txt
 pytest ml_service/tests
+
+# coupon_reader (Python 3.12; testes com cliente do Telegram falso)
+pip install --require-hashes -r coupon_reader/requirements.lock
+pytest coupon_reader/tests
 ```
