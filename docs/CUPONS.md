@@ -8,8 +8,8 @@ elegíveis). Com esta função ligada, o agente:
 2. lê os cupons da mensagem e grava na tabela `ml_coupon`;
 3. abre a lista do `bit.ly` pelo `ml_service` (`GET /lista`), fica com os
    produtos que atingem a compra mínima e cria até
-   `COUPON_MAX_POSTS_PER_COUPON` posts com o cupom (os de maior score);
-4. por padrão, esses posts esperam a sua aprovação.
+   `COUPON_MAX_POSTS_PER_COUPON` posts com o cupom (os de maior desconto efetivo);
+   4. por padrão, esses posts esperam a sua aprovação.
 
 Na legenda, o preço com cupom é **sempre estimativa**, com `~`:
 
@@ -39,11 +39,41 @@ completa. Resumo:
 | Escopo | "da categoria", "das respectivas categorias", "do site" = categoria; "produtos/itens elegíveis" = elegíveis |
 | Link | `🔗` vale para os cupons desde o último `🔗` (mesmo com texto no meio); `🔗` sem cupom pendente é ignorado; só `bit.ly` ou domínio do ML |
 
-A categoria só escolhe o nicho quando é específica: Beleza, Moda, Saúde,
-Acessórios para veículos, Eletrodomésticos (e Pet, Cozinha, Esporte, Fitness,
-Ferramentas). Categorias amplas (Tecnologia, Tech, Eletrônicos e Tecnologia,
-Indústria e comércio, Casa & Decor, Móveis, Brinquedos e Bebês) não escolhem
-nicho: o agente decide pelo título de cada produto.
+## Como o nicho é escolhido nos posts com cupom
+
+O nicho de cada produto do cupom é escolhido primeiro pelas keywords do título
+(mesma classificação do resto do agente, `config/niches.py`). Se o título não
+bater em nenhum nicho com canal, o agente pergunta ao LLM (o mesmo usado para
+a copy) em **UM lote por cupom**: a lista dos nichos que têm canal (de
+`TELEGRAM_CHANNELS`) e uma descrição curta de cada um (de `config/niches.py`),
+os títulos numerados e a categoria do cupom apenas como dica ("o cupom é da
+categoria X, mas a lista pode ter produtos de outros nichos"). O LLM deve
+responder SÓ um JSON, ex. `{"1": "saude", "2": "nenhum"}`, usando somente
+nichos da lista ou "nenhum". Qualquer resposta fora da lista, JSON quebrado
+ou erro/timeout do LLM vira "nenhum" para aquele item, sem derrubar o cupom.
+A categoria do cupom NÃO é mais fallback automático de nicho: entra só como
+dica no prompt. O resultado fica em cache por `item_id` por 30 dias (tabela
+`niche_cache`) para não perguntar de novo ao LLM; no máximo 60 títulos são
+enviados por chamada (o resto é ignorado, com aviso no log).
+
+## Por que os posts com cupom não usam o score normal do ML
+
+A página de campanha do ML (onde o `bit.ly` do cupom costuma cair) não traz
+nota (`reviews_rating`) nem vendas (`sales`) dos produtos. O score normal do
+ML depende desses dados e daria 0-15, barrando tudo. Por isso os posts com
+cupom usam um critério próprio: desconto efetivo
+(`1 − preço estimado com o cupom / preço de referência`, onde a referência é
+o preço anterior quando for maior que o atual, senão o atual) ≥
+`COUPON_MIN_EFFECTIVE_DISCOUNT` e, se houver nota, nota ≥ `COUPON_MIN_RATING`
+(produto sem nota passa por este critério). Os candidatos são ordenados pelo
+desconto efetivo (maior primeiro) e viram até `COUPON_MAX_POSTS_PER_COUPON`
+posts por cupom. Cooldown, quase duplicados e aprovação continuam iguais.
+
+Depois de mudar `COUPON_MIN_EFFECTIVE_DISCOUNT` ou `COUPON_MIN_RATING`, os
+cupons ainda não processados são reavaliados na próxima rodada da ingestão;
+cupons já marcados como verificados (`posts_checked_at`) não são refeitos. Se
+uma mudança no parser deixar de ler mensagens antigas do canal, use
+`scripts/reprocess_coupons.py` para devolvê-las ao inbox (ver a seção 8).
 
 Validação: `tests/test_ml_coupons_canal.py` roda o parser nas 90 mensagens
 reais do canal (`tests/fixtures/ml_canal_cupons.txt`, 24/11 a 04/12/2026):
@@ -132,6 +162,8 @@ No `.env` do agente (não no `.env.coupons`):
 | `COUPON_POLL_MINUTES` | `2` | intervalo de leitura do inbox |
 | `COUPON_MAX_POSTS_PER_COUPON` | `2` | posts criados por cupom novo |
 | `COUPON_REQUIRE_APPROVAL` | `true` | posts com cupom esperam aprovação |
+| `COUPON_MIN_EFFECTIVE_DISCOUNT` | `20` | desconto efetivo mínimo (%), em relação ao preço anterior ou ao atual |
+| `COUPON_MIN_RATING` | `4.0` | nota mínima do produto (sem nota = passa por este critério) |
 | `COUPONS_DIR` | `data/coupons` | pasta do inbox (no Docker o compose já define `/app/data/coupons`) |
 
 E no `.env.coupons` (só o leitor):
