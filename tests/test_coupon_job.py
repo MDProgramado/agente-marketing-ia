@@ -247,10 +247,12 @@ async def coupon(coupon_id):
         return await session.get(MlCoupon, coupon_id)
 
 
+# Preço anterior de R$2.000: com R$250 OFF, desconto efetivo de 52,5% (MLB1003),
+# 37,5% (MLB1001) e 22,5% (MLB1002), todos acima do mínimo de 20%.
 ITEMS = [
-    ml_item("MLB1001", "Fone Bluetooth Pro Max", 1500.0),
-    ml_item("MLB1002", "Smartwatch Esportivo Titanium", 1800.0),
-    ml_item("MLB1003", "Mouse sem fio Gamer RGB", 1200.0),
+    ml_item("MLB1001", "Fone Bluetooth Pro Max", 1500.0, preco_anterior=2000.0),
+    ml_item("MLB1002", "Smartwatch Esportivo Titanium", 1800.0, preco_anterior=2000.0),
+    ml_item("MLB1003", "Mouse sem fio Gamer RGB", 1200.0, preco_anterior=2000.0),
     ml_item("MLB1004", "Carregador portátil 20000mAh", 400.0),  # abaixo da compra mínima
 ]
 
@@ -267,6 +269,7 @@ def test_fluxo_inteiro_cria_posts_com_cupom_para_aprovacao(fresh_db, coupons_on)
     assert {p.status for p in created} == {"awaiting_approval"}
     assert {p.coupon_code for p in created} == {"TECHMELI"}
     assert {p.niche for p in created} == {"tecnologia"}
+    assert [p.item_id for p in created] == ["MLB1003", "MLB1001"]  # maior desconto efetivo primeiro
     assert all("~R$" in p.caption and "(R$ 250 OFF)" in p.caption for p in created)
     assert "MLB1004" not in {p.item_id for p in created}  # compra mínima não atingida
     assert ("/lista", "https://bit.ly/4kOsYmy") in service.calls
@@ -294,7 +297,7 @@ def test_sem_aprovacao_vai_direto_para_a_fila(fresh_db, coupons_on, monkeypatch)
 
 
 def test_nicho_pela_categoria_do_cupom_e_sem_nicho_pula(fresh_db, coupons_on):
-    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]  # sem keyword de nicho no título
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]  # sem keyword de nicho no título
     agent = make_agent(MlService(items))
     run(add_coupon(category="Pet Shop"))
     assert run(CouponJob(agent).run(now=NOW)) == 1
@@ -302,14 +305,14 @@ def test_nicho_pela_categoria_do_cupom_e_sem_nicho_pula(fresh_db, coupons_on):
 
 
 def test_categoria_ampla_sem_keyword_no_titulo_pula(fresh_db, coupons_on):
-    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
     agent = make_agent(MlService(items))
     run(add_coupon(category="Tecnologia"))
     assert run(CouponJob(agent).run(now=NOW)) == 0
 
 
 def test_sem_nicho_nenhum_pula(fresh_db, coupons_on):
-    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
     agent = make_agent(MlService(items))
     coupon_id = run(add_coupon(category=None))
     assert run(CouponJob(agent).run(now=NOW)) == 0
@@ -402,3 +405,108 @@ def test_post_com_cupom_vencido_no_meio_da_fila_nao_e_publicado(fresh_db, coupon
     assert run(SchedulerService(telegram).process_pending_posts(later)) == 0
     assert telegram.sent == []
     assert [p.status for p in run(posts())] == ["expired"]
+
+
+# --- critério próprio dos posts com cupom -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("offer", "expected"),
+    [
+        # Sem preço anterior: referência = preço atual. 1000 - 250 = 750 -> 25%.
+        (dict(price_now=1000.0), "25"),
+        # Preço anterior maior: referência = 2000. 1000 - 250 = 750 -> 62,5%.
+        (dict(price_now=1000.0, price_ref=2000.0, price_ref_type="was"), "62.5"),
+        # "Anterior" menor que o atual não vale como referência.
+        (dict(price_now=1000.0, price_ref=900.0, price_ref_type="was"), "25"),
+        # Referência que não é "antes era" do marketplace (ex.: preço de lista) não vale.
+        (dict(price_now=1000.0, price_ref=2000.0, price_ref_type="list"), "25"),
+    ],
+)
+def test_desconto_efetivo_cupom_fixo(offer, expected):
+    from core.coupon_job import effective_discount
+
+    priced = with_ml_coupon(ml_offer(**offer), coupon_kind="fixed", coupon_value=250.0, coupon_max_discount=None)
+    assert effective_discount(priced) == Decimal(expected)
+
+
+def test_desconto_efetivo_percentual_com_teto():
+    from core.coupon_job import effective_discount
+
+    # 30% de 2000 = 600, teto 500: estimado 1500 contra 2000 -> 25%.
+    priced = with_ml_coupon(ml_offer(price_now=2000.0))
+    assert effective_discount(priced) == Decimal("25")
+    assert effective_discount(ml_offer()) is None  # sem cupom do canal
+
+
+@pytest.mark.parametrize(
+    ("price", "rating", "expected"),
+    [
+        (1100.0, None, "desconto efetivo 12% < 20%"),  # 250 de 1100 = 22,7%? não: fixo 130 abaixo
+        (1000.0, None, None),  # 25%, sem nota: passa
+        (1000.0, 4.5, None),  # nota boa
+        (1000.0, 4.0, None),  # nota no limite
+        (1000.0, 3.9, "nota 3.9 < 4.0"),
+    ],
+)
+def test_motivo_de_skip(price, rating, expected, monkeypatch):
+    from core.coupon_job import coupon_skip_reason, effective_discount
+
+    monkeypatch.setattr(settings, "coupon_min_effective_discount", 20.0)
+    monkeypatch.setattr(settings, "coupon_min_rating", 4.0)
+    value = 130.0 if price == 1100.0 else 250.0  # 130/1100 = 11,8% -> "12%"
+    priced = with_ml_coupon(ml_offer(price_now=price, rating=rating),
+                            coupon_kind="fixed", coupon_value=value, coupon_max_discount=None)
+    assert coupon_skip_reason(priced, effective_discount(priced)) == expected
+
+
+def test_minimo_configuravel(monkeypatch):
+    from core.coupon_job import coupon_skip_reason, effective_discount
+
+    priced = with_ml_coupon(ml_offer(price_now=1000.0), coupon_kind="fixed", coupon_value=250.0,
+                            coupon_max_discount=None)
+    monkeypatch.setattr(settings, "coupon_min_effective_discount", 30.0)
+    assert coupon_skip_reason(priced, effective_discount(priced)) == "desconto efetivo 25% < 30%"
+
+
+def test_produto_de_campanha_sem_nota_nem_vendas_passa_sem_o_score(fresh_db, coupons_on):
+    # Página de campanha: sem nota e sem vendas, o score normal do ML ficaria abaixo de 75.
+    items = [ml_item("MLB3001", "Fone Bluetooth Campanha", 1000.0, nota=None, vendas=None, desconto=None)]
+    agent = make_agent(MlService(items))
+    run(add_coupon(min_purchase=1.0))  # R$250 OFF em 1000 = 25%
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert [p.item_id for p in run(posts())] == ["MLB3001"]
+
+
+def test_desconto_efetivo_baixo_e_nota_baixa_pulam(fresh_db, coupons_on, caplog_loguru):
+    items = [
+        ml_item("MLB3001", "Fone Bluetooth Caro", 2000.0),  # 250 de 2000 = 12,5%
+        ml_item("MLB3002", "Fone Bluetooth Ruim", 1000.0, nota=3.5),  # 25%, nota baixa
+        ml_item("MLB3003", "Fone Bluetooth Bom", 1000.0, nota=None),  # 25%, sem nota
+    ]
+    agent = make_agent(MlService(items))
+    run(add_coupon(min_purchase=1.0))
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert [p.item_id for p in run(posts())] == ["MLB3003"]
+    assert "🎟️ [SKIP] desconto efetivo 12% < 20%: Fone Bluetooth Caro" in caplog_loguru.text
+    assert "🎟️ [SKIP] nota 3.5 < 4.0: Fone Bluetooth Ruim" in caplog_loguru.text
+
+
+def test_ordem_por_desconto_efetivo(fresh_db, coupons_on, monkeypatch):
+    monkeypatch.setattr(settings, "coupon_max_posts_per_coupon", 2)
+    items = [
+        ml_item("MLB4001", "Fone Bluetooth Gamer", 1000.0),  # 25%
+        ml_item("MLB4002", "Caixa de Som Portátil", 1000.0, preco_anterior=1250.0),  # 40%
+        ml_item("MLB4003", "Mouse Sem Fio", 1000.0, preco_anterior=2500.0),  # 70%
+    ]
+    agent = make_agent(MlService(items))
+    run(add_coupon(min_purchase=1.0))
+    assert run(CouponJob(agent).run(now=NOW)) == 2
+    assert [p.item_id for p in run(posts())] == ["MLB4003", "MLB4002"]
+
+
+def test_legenda_sem_nota_omite_a_estrela():
+    sem = build_offer_caption(with_ml_coupon(ml_offer(rating=None)), "", "l", now=NOW)
+    com = build_offer_caption(with_ml_coupon(ml_offer(rating=4.6)), "", "l", now=NOW)
+    assert "⭐" not in sem
+    assert "⭐ 4.6/5" in com

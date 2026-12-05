@@ -177,8 +177,13 @@ class Settings(BaseSettings):
     coupons_enabled: bool = False
     coupons_dir: str = "data/coupons"
     coupon_poll_minutes: int = 2
-    # Posts gerados por cupom novo (os de maior score) e se vão para aprovação.
+    # Posts gerados por cupom novo (os de maior desconto efetivo) e se vão para aprovação.
     coupon_max_posts_per_coupon: int = 2
+    # Critério próprio dos posts com cupom (no lugar do score normal do ML):
+    # desconto efetivo mínimo (%, preço estimado com o cupom contra o preço
+    # anterior ou o atual) e nota mínima (sem nota = passa).
+    coupon_min_effective_discount: float = 20.0
+    coupon_min_rating: float = 4.0
     coupon_require_approval: bool = True
     # Fontes de descoberta do ciclo, em rodízio: "shopee" ou "shopee,mercadolivre".
     discovery_sources: Annotated[list[str], NoDecode] = ["shopee"]
@@ -361,6 +366,20 @@ class Settings(BaseSettings):
     def _poll_cupons(cls, value: int) -> int:
         if value < 1:
             raise ValueError("COUPON_POLL_MINUTES e COUPON_MAX_POSTS_PER_COUPON devem ser inteiros maiores que zero")
+        return value
+
+    @field_validator("coupon_min_effective_discount")
+    @classmethod
+    def _desconto_cupom(cls, value: float) -> float:
+        if not 0 <= value < 100:
+            raise ValueError("COUPON_MIN_EFFECTIVE_DISCOUNT deve estar entre 0 e 100 (exclusive)")
+        return value
+
+    @field_validator("coupon_min_rating")
+    @classmethod
+    def _nota_cupom(cls, value: float) -> float:
+        if not 0 <= value <= 5:
+            raise ValueError("COUPON_MIN_RATING deve estar entre 0 e 5")
         return value
 
     @field_validator("whatsapp_digest_size")
