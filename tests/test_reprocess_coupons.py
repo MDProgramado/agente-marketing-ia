@@ -10,7 +10,7 @@ from sqlmodel import select
 
 from config.settings import engine
 from core.coupon_ingest import CouponIngestJob
-from models.db import MlCoupon
+from models.db import MlCoupon, NicheCache
 from scripts import reprocess_coupons
 
 POSTED = datetime(2026, 11, 24, 13, 1, tzinfo=UTC)
@@ -40,6 +40,17 @@ async def add_row(msg_id):
 async def rows():
     async with AsyncSession(engine) as session:
         return (await session.execute(select(MlCoupon).order_by(MlCoupon.id))).scalars().all()
+
+
+async def add_niche_cache(item_id: str) -> None:
+    async with AsyncSession(engine) as session:
+        session.add(NicheCache(item_id=item_id, niche="pet", expires_at=POSTED + timedelta(days=30)))
+        await session.commit()
+
+
+async def niche_cache_items() -> list[str]:
+    async with AsyncSession(engine) as session:
+        return [r.item_id for r in (await session.execute(select(NicheCache))).scalars().all()]
 
 
 def names(folder):
@@ -103,3 +114,19 @@ def test_main_imprime_a_lista(fresh_db, tmp_path, capsys):
     assert "JSON ilegível (ficam onde estão): 1" in out
     assert "parser atual ainda não lê (ficam): 1" in out
     assert names(tmp_path / "inbox") == ["15.json"]
+
+
+def test_limpar_cache_nicho_com_yes(fresh_db, capsys):
+    run(add_niche_cache("MLB1"))
+    run(add_niche_cache("MLB2"))
+    assert reprocess_coupons.main(["--limpar-cache-nicho", "--yes"]) == 0
+    assert "Cache de nicho apagado: 2 linha(s)." in capsys.readouterr().out
+    assert run(niche_cache_items()) == []
+
+
+def test_limpar_cache_nicho_sem_confirmacao_nao_apaga(fresh_db, capsys, monkeypatch):
+    run(add_niche_cache("MLB1"))
+    monkeypatch.setattr("builtins.input", lambda *_: "n")
+    assert reprocess_coupons.main(["--limpar-cache-nicho"]) == 0
+    assert "Nada apagado." in capsys.readouterr().out
+    assert run(niche_cache_items()) == ["MLB1"]
