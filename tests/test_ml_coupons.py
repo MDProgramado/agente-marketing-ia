@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from services.ml_coupons import TZ, ParsedCoupon, has_coupon_marker, parse_brl, parse_coupons
+from services.ml_coupons import TZ, ParsedCoupon, parse_brl, parse_coupons, parse_message
 
 # Exemplos reais do canal (texto como chega pelo Telegram).
 POST_TECH = """🎟️ TECHMELI 👉 R$250 OFF
@@ -101,10 +101,10 @@ def test_link_proprio_validade_propria_e_nota_com_asterisco():
 @pytest.mark.parametrize("text", POSTS_SEM_CUPOM + [""])
 def test_post_sem_cupom_da_lista_vazia(text):
     assert parse_coupons(text, POSTED) == []
-    assert not has_coupon_marker(text)
+    assert parse_message(text, POSTED).suspicious == []
 
 
-def test_bloco_incompleto_e_ignorado_e_os_outros_ficam():
+def test_bloco_sem_compra_minima_vale_zero():
     text = """🎟️ SEMMINIMO 👉 15% OFF
 Moda
 Válido somente hoje.
@@ -112,10 +112,11 @@ Válido somente hoje.
 🎟️ COMPLETO10 👉 10% OFF
 Compra mínima: R$99
 🔗 https://bit.ly/abc"""
-    coupons = parse_coupons(text, POSTED)
-    assert [c.code for c in coupons] == ["COMPLETO10"]
-    assert coupons[0].category is None
-    assert has_coupon_marker(text)
+    coupons = by_code(parse_coupons(text, POSTED))
+    assert list(coupons) == ["SEMMINIMO", "COMPLETO10"]
+    assert coupons["SEMMINIMO"].min_purchase == Decimal(0)
+    assert coupons["SEMMINIMO"].category == "Moda"
+    assert coupons["COMPLETO10"].category is None
 
 
 @pytest.mark.parametrize(
@@ -197,11 +198,11 @@ def test_posted_at_sem_fuso_e_recusado():
         parse_coupons(POST_TECH, datetime(2025, 12, 20, 10, 0))
 
 
-def test_data_passada_longe_do_post_nasce_vencida_e_nao_vira_ano_que_vem():
-    # Postado em 04/12 com "até 01.12": é data passada, não 01/12 do ano seguinte.
+def test_data_sem_ano_antes_do_post_vai_para_o_ano_seguinte():
+    # Regra do formato real do canal: DD.MM antes do post = ano seguinte, sempre.
     text = "🎟️ ANTIGO 👉 R$30 OFF\nCompra mínima: R$150\nVálido até 01.12"
     [c] = parse_coupons(text, datetime(2026, 12, 4, 15, 0, tzinfo=UTC))
-    assert c.valid_until == end_of_day(date(2026, 12, 1))
+    assert c.valid_until == end_of_day(date(2027, 12, 1))
 
 
 def test_data_impossivel_descarta_so_o_bloco():

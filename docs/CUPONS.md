@@ -21,6 +21,34 @@ Na legenda, o preço com cupom é **sempre estimativa**, com `~`:
 Só entram cupons do canal oficial (o id em `COUPON_CHANNEL_ID`). Post na fila
 cujo cupom vence antes de sair é descartado (status `expired`).
 
+## Formato dos posts que o agente entende
+
+O parser fica em `services/ml_coupons.py`; a docstring dele é a referência
+completa. Resumo:
+
+| Parte | Formas aceitas |
+|---|---|
+| Cabeçalho | qualquer emoji (🎟️, 🧴, 💇...) + CÓDIGO (3 a 30 letras maiúsculas/dígitos) + 👉 ou 🚨 + `R$250`, `R$ 300` ou `30%` + `OFF`/`off`, com `*` opcional no fim. O resto da linha pode trazer a compra mínima (`R$ 300 off em compras a partir de R$ 2999`) |
+| Compra mínima | `Compra mínima:`, `Compra minima:`, `Compra mín.:`, `Compra mín:`, `Compra min.:`, `Em compras a partir de R$X`, `Compras acima de R$X`; `Sem compra mínima` = 0 |
+| Desconto máximo | `Desconto máx:`, `Desconto máx.:`, `Desconto max:`, `Desconto máximo:` |
+| Valores | formato brasileiro, com ou sem espaço após `R$` e com ou sem ponto de milhar (`R$2.299`, `R$ 2999`, `R$299,90`) |
+| Categoria | texto antes do `\|` numa linha de compra mínima (`Tech \| Compra mínima: R$2.699`) ou a linha curta logo depois do cabeçalho; `Variados` = sem categoria; frases soltas ("Compartilhe!") nunca viram categoria |
+| Padrão do post | "compra mínima de R$1 e desconto máximo de R$500" em qualquer linha vale para os cupons sem os próprios valores; sem mínimo nenhum = 0 |
+| Validade | `somente hoje`, `até hoje`, `somente em DD.MM`, `somente até DD.MM`, `até DD.MM`, `até DD.MM.AA`, `até DD.MM.AAAA`. DD.MM antes do post = ano seguinte. Sem validade = fim do dia do post |
+| Notas de validade | o cupom vai do cabeçalho até a linha em branco ou o `🔗`; linha de validade dentro dele vale só para ele. Nota fora do cupom (depois de linha em branco ou de `🔗`, ou com `*`, `>` ou espaços na frente): com `*`, vale para os cupons marcados com `*`; sem `*`, para os cupons anteriores a ela desde a nota anterior |
+| Escopo | "da categoria", "das respectivas categorias", "do site" = categoria; "produtos/itens elegíveis" = elegíveis |
+| Link | `🔗` vale para os cupons desde o último `🔗` (mesmo com texto no meio); `🔗` sem cupom pendente é ignorado; só `bit.ly` ou domínio do ML |
+
+A categoria só escolhe o nicho quando é específica: Beleza, Moda, Saúde,
+Acessórios para veículos, Eletrodomésticos (e Pet, Cozinha, Esporte, Fitness,
+Ferramentas). Categorias amplas (Tecnologia, Tech, Eletrônicos e Tecnologia,
+Indústria e comércio, Casa & Decor, Móveis, Brinquedos e Bebês) não escolhem
+nicho: o agente decide pelo título de cada produto.
+
+Validação: `tests/test_ml_coupons_canal.py` roda o parser nas 90 mensagens
+reais do canal (`tests/fixtures/ml_canal_cupons.txt`, 24/11 a 04/12/2026):
+154 cupons em 62 mensagens, nenhum aviso.
+
 ## Arquitetura e isolamento
 
 ```
@@ -159,8 +187,29 @@ Com `COUPONS_ENABLED=true`, o `/api/problems` do dashboard, o `get_stats` e
   log do agente, corrija se for o caso e apague o arquivo
   (`docker compose exec agent ls /app/data/coupons/failed`).
 
-O agente também manda uma mensagem ao admin quando um post com 🎟️ não rende
-nenhum cupom (o formato do canal pode ter mudado).
+O agente também manda uma mensagem ao admin quando um post tem uma linha com
+cara de cabeçalho de cupom (emoji + CÓDIGO + 👉 ou 🚨) que não virou cupom: o
+formato do canal pode ter mudado. A mensagem mostra só essas linhas. 🎟️ solto
+no texto (avisos de live, desenhos) não gera aviso.
+
+### Reprocessar mensagens antigas
+
+Depois de uma correção no parser, as mensagens que ele não entendia continuam
+em `processed/` (lidas, sem cupom) ou `failed/`. Para lê-las de novo:
+
+```bash
+docker compose exec agent python scripts/reprocess_coupons.py --dry-run   # só lista
+docker compose exec agent python scripts/reprocess_coupons.py             # devolve ao inbox
+```
+
+Voltam para `inbox/` as mensagens que têm linha com cara de cabeçalho de cupom
+e não geraram nenhum registro em `ml_coupon` (comparando o `source_msg_id`),
+desde que o parser atual tire delas pelo menos um cupom que ainda não está no
+banco. A ingestão lê essas mensagens na rodada seguinte (até
+`COUPON_POLL_MINUTES`). Cupom já vencido entra como `vencido` e não gera post;
+o que ainda vale segue o fluxo normal, com aprovação. O script também lista,
+sem mover, as mensagens que o parser atual ainda não entende e os arquivos de
+`failed/` que nem são JSON legível.
 
 ## 9. Se a sessão cair
 

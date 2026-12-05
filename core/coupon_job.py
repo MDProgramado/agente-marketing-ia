@@ -46,34 +46,27 @@ PERMANENT_LIST_ERRORS = frozenset({"url_invalida", "parametros_invalidos"})
 TRANSIENT_SKIPS = ("o marketplace recusou o link de afiliado", "erro ao preparar o post")
 
 # Categoria do cupom (texto do canal, sem acento e minúsculo) -> nicho de
-# config/niches.py. Casa por palavra/trecho contido; o primeiro que casar vale.
+# config/niches.py. Casa por trecho contido; o primeiro que casar vale.
+#
+# Categorias amplas do canal (Tecnologia, Tech, Eletrônicos e Tecnologia,
+# Indústria e comércio, Casa & Decor, Móveis, Brinquedos e Bebês) ficam FORA de
+# propósito: a lista mistura produtos de vários nichos e o agente decide pelo
+# título de cada produto (``MarketingAgent.niche_for``).
 CATEGORY_NICHES: tuple[tuple[str, str], ...] = (
     ("eletrodomestico", "eletrodomesticos"),
-    ("tecnologia", "tecnologia"),
-    ("informatica", "tecnologia"),
-    ("celular", "tecnologia"),
-    ("eletronico", "tecnologia"),
-    ("games", "tecnologia"),
-    ("cozinha", "cozinha"),
-    ("casa", "casa"),
-    ("moveis", "casa"),
-    ("decoracao", "casa"),
+    ("beleza", "beleza"),
+    ("cuidado pessoal", "beleza"),
     ("moda", "moda"),
     ("calcado", "moda"),
     ("roupa", "moda"),
-    ("beleza", "beleza"),
-    ("cuidado pessoal", "beleza"),
+    ("saude", "saude"),
+    ("acessorios para veiculos", "automotivo"),
+    ("automotivo", "automotivo"),
     ("pet", "pet"),
+    ("cozinha", "cozinha"),
     ("fitness", "fitness"),
     ("esporte", "esporte"),
     ("ferramenta", "ferramentas"),
-    ("construcao", "ferramentas"),
-    ("automotivo", "automotivo"),
-    ("veiculo", "automotivo"),
-    ("bebe", "infantil"),
-    ("brinquedo", "infantil"),
-    ("infantil", "infantil"),
-    ("saude", "saude"),
 )
 
 

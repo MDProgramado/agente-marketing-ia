@@ -114,9 +114,9 @@ def test_arquivo_invalido_vai_para_failed_e_nao_trava_os_outros(fresh_db, tmp_pa
     assert [c.code for c in run(coupons())] == ["TECHMELI"]
 
 
-def test_texto_com_cupom_que_nao_parseia_avisa_o_admin_uma_vez(fresh_db, tmp_path):
+def test_cabecalho_que_nao_vira_cupom_avisa_o_admin_uma_vez(fresh_db, tmp_path):
     admin = Admin()
-    write(tmp_path, 50, "🎟️ Cupom novo chegando! Fiquem de olho <b>amanhã</b>")
+    write(tmp_path, 50, "🎟️ CUPOMNOVO 👉 <b>surpresa</b> amanhã\n🎟️ TECHMELI 👉 R$250 OFF")
     job = CouponIngestJob(tmp_path, notify=admin)
 
     run(job.run_once(NOW))
@@ -124,8 +124,25 @@ def test_texto_com_cupom_que_nao_parseia_avisa_o_admin_uma_vez(fresh_db, tmp_pat
 
     assert len(admin.messages) == 1
     assert "Mensagem 50" in admin.messages[0]
+    assert "CUPOMNOVO" in admin.messages[0] and "TECHMELI" not in admin.messages[0]
     assert "&lt;b&gt;" in admin.messages[0]  # texto do canal escapado (o bot usa HTML)
+    assert [c.code for c in run(coupons())] == ["TECHMELI"]  # o cupom bom do post entra
     assert [p.name for p in (tmp_path / "processed").iterdir()] == ["50.json"]
+
+
+def test_cupom_solto_no_texto_nao_avisa(fresh_db, tmp_path):
+    admin = Admin()
+    write(tmp_path, 55, "Ho-ho-ho 🎁🎟️ hoje tem live com CUPOM! 🎟️")
+    result = run(CouponIngestJob(tmp_path, notify=admin).run_once(NOW))
+    assert result.processed == 1 and admin.messages == [] and run(coupons()) == []
+
+
+def test_post_mais_novo_atualiza_o_mesmo_codigo_e_validade(fresh_db, tmp_path):
+    write(tmp_path, 56, "🎟️ VIPTECH 👉 12% OFF\nCompra mínima: R$1.499")
+    write(tmp_path, 57, "🎟️ VIPTECH 👉 12% OFF\nCompra mínima: R$599")
+    run(CouponIngestJob(tmp_path).run_once(NOW))
+    [row] = run(coupons())
+    assert (row.code, row.min_purchase) == ("VIPTECH", 599.0)
 
 
 def test_post_sem_cupom_nao_avisa(fresh_db, tmp_path):
@@ -136,7 +153,7 @@ def test_post_sem_cupom_nao_avisa(fresh_db, tmp_path):
 
 
 def test_aviso_que_falha_nao_trava_a_ingestao(fresh_db, tmp_path):
-    write(tmp_path, 70, "🎟️ formato estranho")
+    write(tmp_path, 70, "🎟️ CUPOMNOVO 👉 formato estranho")
     result = run(CouponIngestJob(tmp_path, notify=Admin(fail=True)).run_once(NOW))
     assert result.processed == 1
 
