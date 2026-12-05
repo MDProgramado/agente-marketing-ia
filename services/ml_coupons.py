@@ -17,7 +17,8 @@ Cabeçalho: qualquer emoji (🎟️, 🧴, 💇...), CÓDIGO ``[A-Z0-9]{3,30}``,
 opcional no fim. O resto da linha pode trazer a compra mínima
 (``R$ 300 off em compras a partir de R$ 2999``).
 
-Linhas do bloco (qualquer ordem, até o próximo cabeçalho):
+Linhas do bloco (qualquer ordem, até o próximo cabeçalho, a próxima linha em
+branco ou o 🔗 — o que vem depois deles é texto ou nota do post):
   * compra mínima: ``Compra mínima:``, ``Compra minima:``, ``Compra mín.:``,
     ``Compra mín:``, ``Compra min.:``, ``Em compras a partir de R$X``,
     ``Compras acima de R$X``; ``Sem compra mínima`` = 0;
@@ -41,8 +42,8 @@ Validade: ``somente hoje``, ``até hoje``, ``somente em DD.MM``,
 DD.MM sem ano antes do post = ano seguinte; ``AA`` = 20AA. Fim do dia
 23:59:59 em America/Sao_Paulo. Sem validade = fim do dia do post.
   * linha de validade DENTRO do bloco vale só para ele;
-  * nota FORA de bloco (depois de linha em branco, ou com prefixo ``*``,
-    ``>`` ou espaços): com ``*``, vale para os blocos com ``*`` ainda sem
+  * nota FORA de bloco (depois de linha em branco ou de 🔗, ou com prefixo
+    ``*``, ``>`` ou espaços): com ``*``, vale para os blocos com ``*`` ainda sem
     validade; sem ``*``, para os blocos anteriores a ela (desde a nota
     anterior) ainda sem validade. Se o post também tem nota com ``*``, a nota
     sem ``*`` não pega os blocos com ``*``.
@@ -329,12 +330,11 @@ def parse_message(text: str, posted_at: datetime) -> ParseResult:
     since_note: list[_Block] = []
     pending_link: list[_Block] = []
     star_notes: list[str] = []
-    after_blank = False
 
     for raw in raw_lines:
         stripped = raw.strip()
         if not stripped:
-            after_blank = True
+            current = None  # linha em branco fecha o bloco
             continue
         indented = raw[:1].isspace()
         content, quoted, star = stripped, False, False
@@ -342,7 +342,6 @@ def parse_message(text: str, posted_at: datetime) -> ParseResult:
             content, quoted = content.lstrip(">").strip(), True
         if content.startswith("*"):
             content, star = content.lstrip("*").strip(), True
-        blank_before, after_blank = after_blank, False
 
         header = _header(stripped)
         if header is not None:
@@ -364,9 +363,10 @@ def parse_message(text: str, posted_at: datetime) -> ParseResult:
                     if block.link is None:
                         block.link = url
                 pending_link = []
+            current = None  # 🔗 fecha o bloco: o que vem depois é nota do post
             continue
 
-        is_note = _is_validity(content) and (current is None or blank_before or star or quoted or indented)
+        is_note = _is_validity(content) and (current is None or star or quoted or indented)
         if is_note:
             if star:
                 star_notes.append(content)

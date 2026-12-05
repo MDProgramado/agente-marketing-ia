@@ -35,7 +35,7 @@ completa. Resumo:
 | Categoria | texto antes do `\|` numa linha de compra mínima (`Tech \| Compra mínima: R$2.699`) ou a linha curta logo depois do cabeçalho; `Variados` = sem categoria; frases soltas ("Compartilhe!") nunca viram categoria |
 | Padrão do post | "compra mínima de R$1 e desconto máximo de R$500" em qualquer linha vale para os cupons sem os próprios valores; sem mínimo nenhum = 0 |
 | Validade | `somente hoje`, `até hoje`, `somente em DD.MM`, `somente até DD.MM`, `até DD.MM`, `até DD.MM.AA`, `até DD.MM.AAAA`. DD.MM antes do post = ano seguinte. Sem validade = fim do dia do post |
-| Notas de validade | linha dentro do cupom vale só para ele. Nota fora do cupom (depois de linha em branco, ou com `*`, `>` ou espaços na frente): com `*`, vale para os cupons marcados com `*`; sem `*`, para os cupons anteriores a ela desde a nota anterior |
+| Notas de validade | o cupom vai do cabeçalho até a linha em branco ou o `🔗`; linha de validade dentro dele vale só para ele. Nota fora do cupom (depois de linha em branco ou de `🔗`, ou com `*`, `>` ou espaços na frente): com `*`, vale para os cupons marcados com `*`; sem `*`, para os cupons anteriores a ela desde a nota anterior |
 | Escopo | "da categoria", "das respectivas categorias", "do site" = categoria; "produtos/itens elegíveis" = elegíveis |
 | Link | `🔗` vale para os cupons desde o último `🔗` (mesmo com texto no meio); `🔗` sem cupom pendente é ignorado; só `bit.ly` ou domínio do ML |
 
@@ -44,6 +44,10 @@ Acessórios para veículos, Eletrodomésticos (e Pet, Cozinha, Esporte, Fitness,
 Ferramentas). Categorias amplas (Tecnologia, Tech, Eletrônicos e Tecnologia,
 Indústria e comércio, Casa & Decor, Móveis, Brinquedos e Bebês) não escolhem
 nicho: o agente decide pelo título de cada produto.
+
+Validação: `tests/test_ml_coupons_canal.py` roda o parser nas 90 mensagens
+reais do canal (`tests/fixtures/ml_canal_cupons.txt`, 24/11 a 04/12/2026):
+154 cupons em 62 mensagens, nenhum aviso.
 
 ## Arquitetura e isolamento
 

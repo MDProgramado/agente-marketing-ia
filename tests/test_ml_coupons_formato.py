@@ -2,7 +2,7 @@
 
 Exemplos curtos com as formas descritas na especificação do formato; a
 validação contra as mensagens reais exportadas do canal fica em
-tests/test_ml_coupons_canal.py (quando a fixture existir).
+tests/test_ml_coupons_canal.py.
 """
 from __future__ import annotations
 
@@ -273,6 +273,31 @@ def test_link_antes_da_validade_do_bloco():
     )
     c = one(text)
     assert (c.link, c.min_purchase, c.valid_until) == ("https://bit.ly/corre", Decimal("0"), eod(date(2026, 12, 31)))
+
+
+def test_validade_colada_no_link_e_nota_dos_blocos_anteriores():
+    # 26/11 18:31: o 🔗 fecha o bloco; a validade logo depois vale para os dois.
+    text = (
+        "🎟️ MOVEIS150 👉 R$150 OFF\nMóveis | Compra mínima: R$1.000\n🔗 https://bit.ly/moveis\n\n"
+        "🎟️ CASA50 👉 R$50 OFF\nCasa & Decor | Compra mínima: R$350\n🔗 https://bit.ly/casa\n"
+        "Válidos até 30.11, ou enquanto durarem os estoques, em produtos elegíveis."
+    )
+    cs = by_code(text)
+    assert {(c.valid_until, c.scope) for c in cs.values()} == {(eod(date(2026, 11, 30)), "elegiveis")}
+    assert (cs["MOVEIS150"].link, cs["CASA50"].link) == ("https://bit.ly/moveis", "https://bit.ly/casa")
+
+
+def test_linha_em_branco_fecha_o_bloco():
+    # 26/11 18:19: a frase solta depois da linha em branco não é texto do bloco.
+    text = (
+        "🎟️ ACHADINHO 👉 R$150 OFF\nCompra mín.: R$599\n\n"
+        "🎟️ MELHOROFERTA 👉 10% OFF\nCompra mín.: R$199 | Desconto máx: R$200\n\n"
+        "São válidos pra até 90% do site, hein:\n🔗 https://bit.ly/grupo\n"
+        "Válidos somente hoje, enquanto durarem os estoques, em produtos elegíveis."
+    )
+    cs = by_code(text)
+    assert cs["ACHADINHO"].scope == cs["MELHOROFERTA"].scope == "elegiveis"
+    assert cs["ACHADINHO"].valid_until == cs["MELHOROFERTA"].valid_until == eod(TODAY)
 
 
 def test_link_com_outro_emoji_ou_fora_do_ml_nao_conta():
