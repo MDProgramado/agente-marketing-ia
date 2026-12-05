@@ -13,8 +13,9 @@ Este job, no agente, a cada ``COUPON_POLL_MINUTES``:
   * move o arquivo para ``processed/`` ou, se não der para ler, ``failed/``.
     Erro transitório (banco travado, disco) deixa o arquivo no inbox e
     encerra a rodada: ele é lido de novo na próxima;
-  * avisa o admin quando uma mensagem com 🎟️ não rendeu nenhum cupom
-    (formato mudou?), uma vez por mensagem;
+  * avisa o admin quando a mensagem tem linha com cara de cabeçalho de cupom
+    (emoji + CÓDIGO + 👉/🚨) que não virou cupom (formato mudou?), uma vez
+    por mensagem. 🎟️ solto no texto não gera aviso;
   * marca como ``vencido`` todo cupom com validade no passado;
   * chama ``after_run`` em TODA rodada (``CouponJob.run``): assim um cupom
     que falhou no ml_service é tentado de novo mesmo sem cupom novo no canal.
@@ -40,11 +41,12 @@ from sqlmodel import select
 
 from config.settings import engine, settings
 from models.db import MlCoupon
-from services.ml_coupons import ParsedCoupon, has_coupon_marker, parse_coupons
+from services.ml_coupons import ParsedCoupon, parse_message
 
 Notify = Callable[[str], Awaitable[None]]
 AfterRun = Callable[[list[int]], Awaitable[object]]
 PREVIEW_CHARS = 200
+PREVIEW_LINES = 5
 
 
 class InvalidMessageFile(ValueError):
@@ -154,13 +156,13 @@ class CouponIngestJob:
     def _move(path: Path, folder: Path) -> None:
         os.replace(path, folder / path.name)
 
-    async def _warn_admin(self, msg_id: int, text: str) -> None:
+    async def _warn_admin(self, msg_id: int, lines: list[str]) -> None:
         if self.notify is None:
             return
-        preview = html.escape(text[:PREVIEW_CHARS], quote=False)
+        shown = "\n".join(html.escape(line[:PREVIEW_CHARS], quote=False) for line in lines[:PREVIEW_LINES])
         await self.notify(
-            f"⚠️ Mensagem {msg_id} do canal de cupons tem 🎟️ mas nenhum cupom foi lido "
-            f"(o formato mudou?). Início do texto:\n{preview}"
+            f"⚠️ Mensagem {msg_id} do canal de cupons: {len(lines)} linha(s) com cara de cupom "
+            f"não viraram cupom (o formato mudou?):\n{shown}"
         )
 
     async def run_once(self, now: datetime | None = None) -> IngestResult:
@@ -170,7 +172,8 @@ class CouponIngestJob:
         for path in sorted(self.inbox.glob("*.json"), key=_inbox_order):
             try:
                 msg_id, posted_at, text = read_message(path)
-                coupons = parse_coupons(text, posted_at)
+                parsed = parse_message(text, posted_at)
+                coupons = parsed.coupons
                 new_ids = await upsert_coupons(coupons, msg_id, now)
             except InvalidMessageFile as exc:
                 logger.error(f"Cupons: {path.name} ilegível ({exc}); movido para failed/")
@@ -189,10 +192,10 @@ class CouponIngestJob:
                 self._move(path, self.failed)
                 result.failed += 1
                 continue
-            if not coupons and has_coupon_marker(text):
+            if parsed.suspicious:
                 # O arquivo sai do inbox logo abaixo: o aviso não se repete.
                 try:
-                    await self._warn_admin(msg_id, text)
+                    await self._warn_admin(msg_id, parsed.suspicious)
                 except Exception as exc:  # noqa: BLE001 - aviso não pode travar a ingestão
                     logger.warning(f"Cupons: aviso ao admin falhou: {exc}")
             self._move(path, self.processed)

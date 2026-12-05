@@ -134,14 +134,40 @@ def test_legendas_antigas_nao_mudam():
 # --- categoria -> nicho -----------------------------------------------------
 
 
+ALL_CHANNELS = {niche: f"-100{niche}" for niche in (
+    "tecnologia", "pet", "beleza", "moda", "saude", "automotivo", "eletrodomesticos", "casa", "infantil")}
+
+
 @pytest.mark.parametrize(
     ("category", "expected"),
-    [("Tecnologia", "tecnologia"), ("Celulares e Telefones", "tecnologia"), ("Pet Shop", "pet"),
-     ("Eletrodomésticos", None),  # nicho sem canal no ambiente de teste
-     ("Livros", None), (None, None)],
+    [
+        # Categorias que aparecem no canal com nicho próprio.
+        ("Beleza", "beleza"),
+        ("Moda", "moda"),
+        ("Saúde", "saude"),
+        ("Acessórios para veículos", "automotivo"),
+        ("Eletrodoméstico", "eletrodomesticos"),
+        ("Eletrodomésticos", "eletrodomesticos"),
+        ("Pet Shop", "pet"),
+        # Amplas demais: o agente decide pelo título do produto.
+        ("Tecnologia", None),
+        ("Tech", None),
+        ("Eletrônicos e Tecnologia", None),
+        ("Indústria e comércio", None),
+        ("Casa & Decor", None),
+        ("Móveis", None),
+        ("Brinquedos e Bebês", None),
+        ("Livros", None),
+        (None, None),
+    ],
 )
-def test_niche_from_category(category, expected):
+def test_niche_from_category(category, expected, monkeypatch):
+    monkeypatch.setattr(settings, "telegram_channels", ALL_CHANNELS)
     assert niche_from_category(category) == expected
+
+
+def test_categoria_com_nicho_sem_canal_nao_vale():
+    assert niche_from_category("Beleza") is None  # o ambiente de teste só tem tecnologia e pet
 
 
 # --- CouponJob --------------------------------------------------------------
@@ -270,9 +296,16 @@ def test_sem_aprovacao_vai_direto_para_a_fila(fresh_db, coupons_on, monkeypatch)
 def test_nicho_pela_categoria_do_cupom_e_sem_nicho_pula(fresh_db, coupons_on):
     items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]  # sem keyword de nicho no título
     agent = make_agent(MlService(items))
-    run(add_coupon(category="Tecnologia"))
+    run(add_coupon(category="Pet Shop"))
     assert run(CouponJob(agent).run(now=NOW)) == 1
-    assert run(posts())[0].niche == "tecnologia"
+    assert run(posts())[0].niche == "pet"
+
+
+def test_categoria_ampla_sem_keyword_no_titulo_pula(fresh_db, coupons_on):
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0)]
+    agent = make_agent(MlService(items))
+    run(add_coupon(category="Tecnologia"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
 
 
 def test_sem_nicho_nenhum_pula(fresh_db, coupons_on):
