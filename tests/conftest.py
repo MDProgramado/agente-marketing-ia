@@ -7,6 +7,7 @@ apontamos DATABASE_URL para um SQLite temporário antes de importar o app.
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import tempfile
 from pathlib import Path
@@ -23,12 +24,10 @@ os.environ.setdefault("SHOPEE_API_APP_ID", "test-app")
 os.environ.setdefault("SHOPEE_API_SECRET", "test-secret")
 os.environ["REQUIRE_APPROVAL"] = "false"
 
-import io
 import pytest  # noqa: E402
+from loguru import logger  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlmodel import SQLModel  # noqa: E402
-
-from loguru import logger  # noqa: E402
 
 
 class _CapLogLoguru:

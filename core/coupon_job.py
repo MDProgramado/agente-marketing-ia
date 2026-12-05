@@ -25,6 +25,7 @@ cupom por resolvido, sem posts.
 """
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, replace
@@ -35,8 +36,9 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from config.niches import NICHES
 from config.settings import engine, settings
-from models.db import MlCoupon
+from models.db import MlCoupon, NicheCache
 from models.offer import Offer
 from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceError
@@ -50,6 +52,14 @@ RETRY_MINUTES = 10
 PERMANENT_LIST_ERRORS = frozenset({"url_invalida", "parametros_invalidos"})
 # Motivos de skip do agente que são falha transitória (vale tentar de novo).
 TRANSIENT_SKIPS = ("o marketplace recusou o link de afiliado", "erro ao preparar o post")
+
+# Resultado do cache de nicho ainda não classificado para o item_id.
+_SEM_CACHE = object()
+
+# Número máximo de títulos enviados ao LLM numa única chamada (um lote por cupom).
+LOTE_LLM_MAX = 60
+# Quanto tempo a classificação de nicho fica em cache (não pergunta de novo).
+NICHE_CACHE_DIAS = 30
 
 # Categoria do cupom (texto do canal, sem acento e minúsculo) -> nicho de
 # config/niches.py. Casa por trecho contido; o primeiro que casar vale.
@@ -133,6 +143,30 @@ def coupon_skip_reason(offer: Offer, discount: Decimal | None) -> str | None:
     return None
 
 
+async def _cache_ler(session: AsyncSession, item_id: str, now: datetime) -> str | None | object:
+    """Lê o cache de nicho: o valor, None ('nenhum') ou _SEM_CACHE (sem cache/vencido)."""
+    row = await session.get(NicheCache, item_id)
+    if row is None:
+        return _SEM_CACHE
+    expira = row.expires_at
+    if expira.tzinfo is None:
+        expira = expira.replace(tzinfo=UTC)
+    if expira <= now:
+        return _SEM_CACHE
+    return row.niche
+
+
+async def _cache_escrever(
+    session: AsyncSession, item_id: str, niche: str | None, expira: datetime
+) -> None:
+    row = await session.get(NicheCache, item_id)
+    if row is None:
+        session.add(NicheCache(item_id=item_id, niche=niche, expires_at=expira))
+    else:
+        row.niche = niche
+        row.expires_at = expira
+
+
 @dataclass
 class CouponOutcome:
     created: int = 0
@@ -149,8 +183,135 @@ class CouponJob:
         adapter = self.agent.adapters.get("mercadolivre")
         return adapter if isinstance(adapter, MercadoLivreAdapter) else None
 
-    def niche_for(self, offer: Offer, coupon: MlCoupon) -> str | None:
-        return self.agent.niche_for(offer) or niche_from_category(coupon.category)
+    def niche_for(self, offer: Offer) -> str | None:
+        """Nicho (com canal) pelas keywords do título.
+
+        A categoria do cupom NÃO é fallback automático: entra apenas como dica
+        no prompt do LLM, quando o título sozinho não classifica nenhum nicho.
+        """
+        return self.agent.niche_for(offer)
+
+    # --- Cache de nicho por item_id (30 dias) --------------------------------
+
+    async def _niche_cache_ler(self, item_id: str, now: datetime) -> str | None | object:
+        async with AsyncSession(engine) as session:
+            return await _cache_ler(session, item_id, now)
+
+    async def _niche_cache_escrever(self, item_id: str, niche: str | None, expira: datetime) -> None:
+        async with AsyncSession(engine) as session:
+            await _cache_escrever(session, item_id, niche, expira)
+            await session.commit()
+
+    # --- Classificação de nicho pelo LLM (um lote por cupom) -----------------
+
+    def _cliente_llm(self):
+        """O mesmo cliente/configuração do copy (OpenRouter via ``settings``)."""
+        caption = getattr(self.agent, "caption", None)
+        cliente = getattr(caption, "client", None) if caption is not None else None
+        if cliente is None:
+            from openai import AsyncOpenAI
+
+            cliente = AsyncOpenAI(
+                api_key=settings.openrouter_api_key, base_url="https://openrouter.ai/api/v1"
+            )
+        modelo = getattr(caption, "model", None) or settings.llm_model
+        return cliente, modelo
+
+    def _descricao_nichos(self) -> str:
+        linhas = []
+        for niche in sorted(settings.telegram_channels):
+            exemplos = "; ".join(NICHES.get(niche, [])[:6])
+            linhas.append(f"- {niche}: {exemplos}")
+        return "\n".join(linhas)
+
+    def _prompt_nicho(self, ofertas: list[Offer], categoria: str | None) -> str:
+        linhas = [
+            "Escolha o nicho de cada produto do Mercado Livre para os canais do Telegram do agente.",
+            "",
+            "Nicho disponível (responda só com um destes, ou 'nenhum'):",
+            self._descricao_nichos(),
+            "",
+            f"Dica: o cupom é da categoria '{categoria or 'não informada'}'.",
+            "Ela vale para uns produtos e não para outros:",
+            "classifique cada título pelo próprio nicho, não pela categoria do cupom.",
+            "",
+            "Títulos:",
+        ]
+        for posicao, oferta in enumerate(ofertas, 1):
+            linhas.append(f"{posicao}. {oferta.title}")
+        linhas += [
+            "",
+            'Responda SOMENTE um JSON: {"1": "tecnologia", "2": "nenhum", ...}.',
+            "Use um nicho da lista acima como valor, ou 'nenhum' quando não couber em nenhum.",
+        ]
+        return "\n".join(linhas)
+
+    async def _nicho_por_llm(
+        self, ofertas: list[Offer], categoria: str | None, now: datetime, codigo: str
+    ) -> dict[str, str | None]:
+        """Classifica o nicho de cada oferta em UM lote ao LLM: {item_id: niche|None}.
+
+        Itens já em cache (válido por NICHE_CACHE_DIAS dias) não são reenviados.
+        No máximo LOTE_LLM_MAX títulos por chamada; o resto fica sem nicho (log).
+        JSON inválido, valor fora da lista ou erro/timeout do LLM = "nenhum" para
+        o item, sem derrubar o cupom.
+        """
+        resultado: dict[str, str | None] = {o.item_id: None for o in ofertas}
+        pendentes: list[Offer] = []
+        for o in ofertas:
+            cached = await self._niche_cache_ler(o.item_id, now)
+            if cached is _SEM_CACHE:
+                pendentes.append(o)
+            else:
+                resultado[o.item_id] = cached
+        if not pendentes:
+            return resultado
+        lote = pendentes[:LOTE_LLM_MAX]
+        sobrando = len(pendentes) - LOTE_LLM_MAX
+        if sobrando > 0:
+            logger.warning(
+                f"🎟️ Cupom {codigo}: {sobrando} produto(s) sem classificação de nicho "
+                f"(limite de {LOTE_LLM_MAX} títulos por chamada ao LLM)"
+            )
+        try:
+            cliente, modelo = self._cliente_llm()
+            resposta = await cliente.chat.completions.create(
+                model=modelo,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "Classifique o nicho em canais do Telegram. Responda só JSON.",
+                    },
+                    {"role": "user", "content": self._prompt_nicho(lote, categoria)},
+                ],
+                temperature=0.2,
+                max_tokens=400,
+            )
+            texto = (resposta.choices[0].message.content or "").strip()
+            dados = json.loads(texto)
+        except Exception as exc:  # noqa: BLE001 - erro/timeout do LLM não derruba o cupom
+            logger.warning(
+                f"🎟️ Cupom {codigo}: falha ao classificar nichos pelo LLM ({type(exc).__name__}); "
+                "sem nicho para estes produtos"
+            )
+            dados = {}
+        validos = set(settings.telegram_channels)
+        expira = now + timedelta(days=NICHE_CACHE_DIAS)
+        async with AsyncSession(engine) as session:
+            for posicao, oferta in enumerate(lote):
+                valor = dados.get(str(posicao + 1)) if isinstance(dados, dict) else None
+                valido = isinstance(valor, str) and (valor in validos or valor == "nenhum")
+                if not valido:
+                    logger.warning(
+                        f"🎟️ Cupom {codigo}: classificação inválida do LLM para '{oferta.title}' "
+                        f"({valor!r}); sem nicho"
+                    )
+                resultado[oferta.item_id] = (
+                    None if valor == "nenhum" else valor
+                ) if valido else None
+                await _cache_escrever(session, oferta.item_id, resultado[oferta.item_id], expira)
+            await session.commit()
+        return resultado
 
     @staticmethod
     async def pending(now: datetime) -> list[MlCoupon]:
@@ -209,7 +370,18 @@ class CouponJob:
         logger.error(f"Cupom {code}: {reason}; nova tentativa em {RETRY_MINUTES} min")
 
     async def process_coupon(self, coupon: MlCoupon, offers: list[Offer], now: datetime) -> CouponOutcome:
-        niches = {(o.source, o.item_id): self.niche_for(o, coupon) for o in offers}
+        niches: dict[tuple[str, str], str | None] = {}
+        sem_nicho: list[Offer] = []
+        for o in offers:
+            n = self.niche_for(o)
+            if n is not None:
+                niches[(o.source, o.item_id)] = n
+            else:
+                sem_nicho.append(o)
+        if sem_nicho:
+            llm_nicho = await self._nicho_por_llm(sem_nicho, coupon.category, now, coupon.code)
+            for o in sem_nicho:
+                niches[(o.source, o.item_id)] = llm_nicho.get(o.item_id)
         await record_observations(offers, now=now, niches=niches)
 
         eligible = [o for o in offers if o.price_now is not None and o.price_now >= coupon.min_purchase]
