@@ -7,6 +7,10 @@ novo. Para cada cupom ``ativo``, com link e ainda não processado:
      produtos da lista do bit.ly são os elegíveis ao cupom;
   2. fica só com ``price_now >= min_purchase`` e anexa o cupom à oferta (a
      legenda mostra o preço ESTIMADO com "~", ver ``services.caption``);
+     critério próprio no lugar do score normal do ML (a página de campanha
+     não traz nota nem vendas, e o score daria 0-15): desconto efetivo
+     (``effective_discount``) >= COUPON_MIN_EFFECTIVE_DISCOUNT e, se houver
+     nota, nota >= COUPON_MIN_RATING; ordem: maior desconto efetivo primeiro;
   3. nicho: a classificação do projeto (``MarketingAgent.niche_for``, keywords
      do nicho no título); senão a categoria do cupom (``CATEGORY_NICHES``);
      sem nicho com canal, pula;
@@ -25,6 +29,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +41,7 @@ from models.offer import Offer
 from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceError
 from services.marketplaces.mercadolivre import MercadoLivreAdapter
+from services.ml_coupons import estimated_price
 from services.price_history import record_observations
 
 LIST_LIMIT = 40
@@ -97,6 +103,34 @@ def with_ml_coupon(offer: Offer, coupon: MlCoupon) -> Offer:
         coupon_value=coupon.value,
         coupon_max_discount=coupon.max_discount,
     )
+
+
+def effective_discount(offer: Offer) -> Decimal | None:
+    """Desconto efetivo em %: ``1 - preço_estimado_com_cupom / referência``.
+
+    Referência: o preço anterior do marketplace (``price_ref`` do tipo
+    ``was``) quando for maior que o atual; senão, o preço atual. None se a
+    oferta não tem preço ou cupom do canal.
+    """
+    if not offer.price_now or offer.coupon_kind is None or offer.coupon_value is None:
+        return None
+    now = Decimal(str(offer.price_now))
+    ref = now
+    if offer.price_ref_type == "was" and offer.price_ref is not None and offer.price_ref > offer.price_now:
+        ref = Decimal(str(offer.price_ref))
+    estimate = estimated_price(now, offer.coupon_kind, offer.coupon_value, offer.coupon_max_discount)
+    return (1 - estimate / ref) * 100
+
+
+def coupon_skip_reason(offer: Offer, discount: Decimal | None) -> str | None:
+    """Por que a oferta (já com o cupom) não vira post; None se passa."""
+    minimum = settings.coupon_min_effective_discount
+    if discount is None or discount < Decimal(str(minimum)):
+        shown = "?" if discount is None else f"{discount:.0f}"
+        return f"desconto efetivo {shown}% < {minimum:g}%"
+    if offer.rating is not None and offer.rating < settings.coupon_min_rating:
+        return f"nota {offer.rating:.1f} < {settings.coupon_min_rating:.1f}"
+    return None
 
 
 @dataclass
@@ -175,18 +209,25 @@ class CouponJob:
         logger.error(f"Cupom {code}: {reason}; nova tentativa em {RETRY_MINUTES} min")
 
     async def process_coupon(self, coupon: MlCoupon, offers: list[Offer], now: datetime) -> CouponOutcome:
-        from core.agent import score_offer
-
         niches = {(o.source, o.item_id): self.niche_for(o, coupon) for o in offers}
         await record_observations(offers, now=now, niches=niches)
 
         eligible = [o for o in offers if o.price_now is not None and o.price_now >= coupon.min_purchase]
-        eligible.sort(key=score_offer, reverse=True)
         logger.info(f"🎟️ Cupom {coupon.code}: {len(eligible)} de {len(offers)} produto(s) atingem a compra mínima")
+        candidates: list[tuple[Decimal, Offer]] = []
+        for offer in eligible:
+            with_coupon = with_ml_coupon(offer, coupon)
+            discount = effective_discount(with_coupon)
+            reason = coupon_skip_reason(with_coupon, discount)
+            if reason:
+                logger.info(f"🎟️ [SKIP] {reason}: {offer.title}")
+                continue
+            candidates.append((discount, with_coupon))
+        candidates.sort(key=lambda pair: pair[0], reverse=True)  # estável: empate mantém a ordem da lista
 
         outcome = CouponOutcome()
         seen: dict[str, list[tuple[str, str, str]]] = {}
-        for offer in eligible:
+        for _, offer in candidates:
             if outcome.created >= settings.coupon_max_posts_per_coupon:
                 break
             niche = niches.get((offer.source, offer.item_id))
@@ -201,8 +242,9 @@ class CouponJob:
                 logger.info(f"🎟️ [SKIP] Quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
                 continue
             try:
+                # curated: o score normal do ML não vale aqui (critério próprio acima).
                 ok = await self.agent._process_offer(
-                    with_ml_coupon(offer, coupon), niche, now=now,
+                    offer, niche, now=now, curated=True,
                     require_approval=settings.coupon_require_approval,
                 )
             except Exception as exc:  # noqa: BLE001 - uma oferta não derruba o cupom
