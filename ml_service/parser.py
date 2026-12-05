@@ -10,6 +10,10 @@ RE_BLOCOS_JSON = re.compile(r'_n\.ctx\.s\["nr"\]\.q\("((?:[^"\\]|\\.)*)"\)')
 RE_TOKENS_JS = re.compile(r'("(?:[^"\\]|\\.)*")|(?<=[:\[,])(?:u|NaN|\$\w+|@\d+)(?=[,}\]])')
 RE_PORCENTAGEM = re.compile(r"(\d+)\s*%")
 RE_ITEM_ID = re.compile(r"MLB-?\d+", re.IGNORECASE)
+# Página de campanha (/natal, /ofertas...): array de cards direto em "polycards".
+RE_POLYCARDS = re.compile(r'"polycards"\s*:\s*\[')
+# Id da foto numa URL do mlstatic ("...D_Q_NP_2X_942415-MLB107106197260_022026-AB.webp").
+RE_FOTO_ID = re.compile(r"(\d+-ML[AB]\d+_\d+)")
 
 CAMPOS = (
     "item_id",
@@ -101,7 +105,19 @@ def _imagem_card(card: dict[str, Any]) -> str | None:
     foto_id = fotos[0].get("id")
     if not isinstance(foto_id, str) or not foto_id.strip():
         return None
-    return f"https://http2.mlstatic.com/D_NQ_NP_{foto_id.strip()}-F.jpg"
+    return _url_foto(foto_id.strip())
+
+
+def _url_foto(foto_id: str) -> str:
+    return f"https://http2.mlstatic.com/D_NQ_NP_{foto_id}-F.jpg"
+
+
+def _imagem_jpg(url: str | None) -> str | None:
+    """Imagem .webp do HTML vira o .jpg da mesma foto (o Telegram pode recusar webp)."""
+    if not url or not url.split("?", 1)[0].lower().endswith(".webp"):
+        return url
+    encontrado = RE_FOTO_ID.search(url)
+    return _url_foto(encontrado.group(1)) if encontrado else url
 
 
 def _montar(
@@ -149,6 +165,34 @@ def _dedup(produtos: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unicos
 
 
+def _produto_card(card: Any) -> dict[str, Any] | None:
+    """Um polycard (busca ou campanha) no formato de ``CAMPOS``; None se faltar algo."""
+    if not isinstance(card, dict):
+        return None
+    metadata = card.get("metadata") if isinstance(card.get("metadata"), dict) else {}
+    componentes = {
+        componente.get("type"): componente
+        for componente in card.get("components") or []
+        if isinstance(componente, dict)
+    }
+    titulo = ((componentes.get("title") or {}).get("title") or {}).get("text")
+    preco = ((componentes.get("price") or {}).get("price") or {})
+    atual, anterior, desconto = _preco_json(preco)
+    sinal = metadata.get("signal") if isinstance(metadata.get("signal"), dict) else {}
+    return _montar(
+        metadata.get("id"),
+        titulo,
+        _url_card(metadata),
+        atual,
+        anterior,
+        desconto,
+        sinal.get("reviews_rating"),
+        sinal.get("sales"),
+        _imagem_card(card),
+        metadata.get("is_pad"),
+    )
+
+
 def extrair_produtos_json(html: str) -> list[dict[str, Any]]:
     """Extrai os polycards serializados em ``_n.ctx.s['nr'].q(...)``."""
     produtos: list[dict[str, Any]] = []
@@ -169,39 +213,42 @@ def extrair_produtos_json(html: str) -> list[dict[str, Any]]:
                 card = json.loads(trecho)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(card, dict):
-                continue
+            produto = _produto_card(card)
+            if produto:
+                produtos.append(produto)
+    return _dedup(produtos)
 
-            metadata = card.get("metadata") if isinstance(card.get("metadata"), dict) else {}
-            componentes = {
-                componente.get("type"): componente
-                for componente in card.get("components") or []
-                if isinstance(componente, dict)
-            }
-            titulo = ((componentes.get("title") or {}).get("title") or {}).get("text")
-            preco = ((componentes.get("price") or {}).get("price") or {})
-            atual, anterior, desconto = _preco_json(preco)
-            sinal = metadata.get("signal") if isinstance(metadata.get("signal"), dict) else {}
-            produto = _montar(
-                metadata.get("id"),
-                titulo,
-                _url_card(metadata),
-                atual,
-                anterior,
-                desconto,
-                sinal.get("reviews_rating"),
-                sinal.get("sales"),
-                _imagem_card(card),
-                metadata.get("is_pad"),
-            )
+
+def extrair_produtos_campanha(html: str) -> list[dict[str, Any]]:
+    """Cards de página de campanha: cada ``"polycards":[...]`` do HTML, lido como JSON.
+
+    Os cards ficam direto no array (sem a chave ``polycard`` em volta) e não
+    trazem nota nem vendas (ficam None).
+    """
+    produtos: list[dict[str, Any]] = []
+    decoder = json.JSONDecoder()
+    texto = html or ""
+    for encontrado in RE_POLYCARDS.finditer(texto):
+        try:
+            cards, _ = decoder.raw_decode(texto, encontrado.end() - 1)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(cards, list):
+            continue
+        for card in cards:
+            produto = _produto_card(card)
             if produto:
                 produtos.append(produto)
     return _dedup(produtos)
 
 
 def extrair_produtos(html: str) -> list[dict[str, Any]]:
-    """JSON primeiro; o HTML só é usado quando o JSON não trouxer cards."""
-    return extrair_produtos_json(html) or extrair_produtos_html(html)
+    """Busca (``_n.ctx``), depois página de campanha (``"polycards":[``), sem repetir item.
+
+    O HTML (``div.poly-card``) só é usado quando nenhum dos dois trouxer cards.
+    """
+    produtos = _dedup(extrair_produtos_json(html) + extrair_produtos_campanha(html))
+    return produtos or extrair_produtos_html(html)
 
 
 def _valor_money_amount(tag: Any) -> float | None:
@@ -246,7 +293,7 @@ def extrair_produtos_html(html: str) -> list[dict[str, Any]]:
         imagem_tag = card.select_one("img[src*='mlstatic.com'], img[data-src*='mlstatic.com']")
         imagem = None
         if imagem_tag:
-            imagem = imagem_tag.get("src") or imagem_tag.get("data-src")
+            imagem = _imagem_jpg(imagem_tag.get("src") or imagem_tag.get("data-src"))
         atual = _valor_money_amount(atual_tag)
         anterior = _valor_money_amount(anterior_tag)
         desconto = int(percentual.group(1)) if percentual else None
