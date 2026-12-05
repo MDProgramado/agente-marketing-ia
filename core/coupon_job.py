@@ -91,6 +91,37 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", plain.lower()).strip()
 
 
+def _extrair_json(texto: str) -> dict | None:
+    """JSON da resposta do LLM: tira cerca markdown e, se preciso, pega o 1º objeto ``{...}``."""
+    texto = (texto or "").strip()
+    if texto.startswith("```"):
+        texto = texto[3:].lstrip()
+        if texto[:4].lower() == "json":
+            texto = texto[4:].lstrip()
+        if texto.endswith("```"):
+            texto = texto[:-3]
+        texto = texto.strip()
+    try:
+        dados = json.loads(texto)
+    except (ValueError, TypeError):
+        dados = None
+    if isinstance(dados, dict):
+        return dados
+    pos = 0
+    while True:
+        inicio = texto.find("{", pos)
+        if inicio == -1:
+            return None
+        try:
+            dados, _ = json.JSONDecoder().raw_decode(texto[inicio:])
+        except (ValueError, TypeError):
+            pos = inicio + 1
+            continue
+        if isinstance(dados, dict):
+            return dados
+        pos = inicio + 1
+
+
 def niche_from_category(category: str | None) -> str | None:
     """Nicho (com canal configurado) da categoria do cupom, ou None."""
     if not category:
@@ -253,8 +284,10 @@ class CouponJob:
 
         Itens já em cache (válido por NICHE_CACHE_DIAS dias) não são reenviados.
         No máximo LOTE_LLM_MAX títulos por chamada; o resto fica sem nicho (log).
-        JSON inválido, valor fora da lista ou erro/timeout do LLM = "nenhum" para
-        o item, sem derrubar o cupom.
+        Só vai para o cache o que o LLM respondeu de forma VÁLIDA para o item
+        (nicho da lista ou "nenhum"). Erro/timeout, JSON inválido, item ausente
+        do JSON ou valor fora da lista ficam sem nicho neste ciclo e FORA do
+        cache, para serem perguntados de novo na próxima rodada.
         """
         resultado: dict[str, str | None] = {o.item_id: None for o in ofertas}
         pendentes: list[Offer] = []
@@ -273,6 +306,7 @@ class CouponJob:
                 f"🎟️ Cupom {codigo}: {sobrando} produto(s) sem classificação de nicho "
                 f"(limite de {LOTE_LLM_MAX} títulos por chamada ao LLM)"
             )
+        dados: dict | None = None
         try:
             cliente, modelo = self._cliente_llm()
             resposta = await cliente.chat.completions.create(
@@ -285,32 +319,40 @@ class CouponJob:
                     {"role": "user", "content": self._prompt_nicho(lote, categoria)},
                 ],
                 temperature=0.2,
-                max_tokens=400,
+                max_tokens=16 * len(lote) + 64,
             )
             texto = (resposta.choices[0].message.content or "").strip()
-            dados = json.loads(texto)
+            dados = _extrair_json(texto)
+            if dados is None:
+                logger.warning(
+                    f"🎟️ Cupom {codigo}: resposta do LLM não é JSON válido; "
+                    "sem nicho para estes produtos"
+                )
         except Exception as exc:  # noqa: BLE001 - erro/timeout do LLM não derruba o cupom
             logger.warning(
                 f"🎟️ Cupom {codigo}: falha ao classificar nichos pelo LLM ({type(exc).__name__}); "
                 "sem nicho para estes produtos"
             )
-            dados = {}
         validos = set(settings.telegram_channels)
         expira = now + timedelta(days=NICHE_CACHE_DIAS)
-        async with AsyncSession(engine) as session:
-            for posicao, oferta in enumerate(lote):
-                valor = dados.get(str(posicao + 1)) if isinstance(dados, dict) else None
-                valido = isinstance(valor, str) and (valor in validos or valor == "nenhum")
-                if not valido:
-                    logger.warning(
-                        f"🎟️ Cupom {codigo}: classificação inválida do LLM para '{oferta.title}' "
-                        f"({valor!r}); sem nicho"
-                    )
-                resultado[oferta.item_id] = (
-                    None if valor == "nenhum" else valor
-                ) if valido else None
-                await _cache_escrever(session, oferta.item_id, resultado[oferta.item_id], expira)
-            await session.commit()
+        a_gravar: list[tuple[str, str | None]] = []
+        for posicao, oferta in enumerate(lote):
+            bruto = dados.get(str(posicao + 1)) if isinstance(dados, dict) else None
+            valor = bruto.strip().lower() if isinstance(bruto, str) else None
+            if valor is not None and (valor == "nenhum" or valor in validos):
+                nicho = None if valor == "nenhum" else valor
+                resultado[oferta.item_id] = nicho
+                a_gravar.append((oferta.item_id, nicho))
+            else:
+                logger.warning(
+                    f"🎟️ Cupom {codigo}: classificação inválida do LLM para '{oferta.title}' "
+                    f"({bruto!r}); sem nicho (sem cache)"
+                )
+        if a_gravar:
+            async with AsyncSession(engine) as session:
+                for item_id, nicho in a_gravar:
+                    await _cache_escrever(session, item_id, nicho, expira)
+                await session.commit()
         return resultado
 
     @staticmethod
@@ -378,10 +420,16 @@ class CouponJob:
                 niches[(o.source, o.item_id)] = n
             else:
                 sem_nicho.append(o)
+        llm_pendentes = 0
         if sem_nicho:
             llm_nicho = await self._nicho_por_llm(sem_nicho, coupon.category, now, coupon.code)
             for o in sem_nicho:
-                niches[(o.source, o.item_id)] = llm_nicho.get(o.item_id)
+                nicho = llm_nicho.get(o.item_id)
+                niches[(o.source, o.item_id)] = nicho
+                if nicho is None:
+                    cached = await self._niche_cache_ler(o.item_id, now)
+                    if cached is _SEM_CACHE:
+                        llm_pendentes += 1
         await record_observations(offers, now=now, niches=niches)
 
         eligible = [o for o in offers if o.price_now is not None and o.price_now >= coupon.min_purchase]
@@ -398,6 +446,13 @@ class CouponJob:
         candidates.sort(key=lambda pair: pair[0], reverse=True)  # estável: empate mantém a ordem da lista
 
         outcome = CouponOutcome()
+        if llm_pendentes and not candidates:
+            outcome.transient = llm_pendentes
+            logger.info(
+                f"🎟️ Cupom {coupon.code}: {llm_pendentes} produto(s) sem nicho confirmado; "
+                "tentará de novo"
+            )
+            return outcome
         seen: dict[str, list[tuple[str, str, str]]] = {}
         for _, offer in candidates:
             if outcome.created >= settings.coupon_max_posts_per_coupon:
@@ -405,6 +460,8 @@ class CouponJob:
             niche = niches.get((offer.source, offer.item_id))
             if niche is None:
                 logger.info(f"🎟️ [SKIP] Sem nicho com canal: {offer.title}")
+                if llm_pendentes:
+                    outcome.transient += 1
                 continue
             if niche not in seen:
                 seen[niche] = await self.agent._recent_titles(niche, now)

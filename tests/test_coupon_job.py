@@ -15,7 +15,7 @@ from sqlmodel import select
 from config.settings import engine, settings
 from core.coupon_job import CouponJob, niche_from_category
 from core.scheduler import SchedulerService
-from models.db import MlCoupon, ScheduledPost
+from models.db import MlCoupon, NicheCache, ScheduledPost
 from models.offer import Offer
 from services.caption import build_offer_caption
 from services.marketplaces.mercadolivre import MercadoLivreAdapter
@@ -55,6 +55,30 @@ def _instalar_llm_fake(agent, fake: _LlmFake, monkeypatch) -> None:
         "Cliente", (), {"chat": type("Chat", (), {"completions": fake})()}
     )()
     monkeypatch.setattr(agent.caption, "client", cliente_falso, raising=False)
+
+
+class _LlmSequencia:
+    """Responde uma coisa por chamada (exceção ou conteúdo), para testar retomada."""
+
+    def __init__(self, respostas: list) -> None:
+        self.respostas = respostas
+        self.chamadas = 0
+        self.ultimo_prompt = ""
+
+    async def create(self, **kwargs) -> object:
+        resposta = self.respostas[min(self.chamadas, len(self.respostas) - 1)]
+        self.chamadas += 1
+        mensagens = kwargs.get("messages") or []
+        self.ultimo_prompt = mensagens[-1].get("content", "") if mensagens else ""
+        if isinstance(resposta, Exception):
+            raise resposta
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=resposta))])
+
+
+async def niche_cache_items() -> set[str]:
+    async with AsyncSession(engine) as session:
+        rows = (await session.execute(select(NicheCache))).scalars().all()
+        return {r.item_id for r in rows}
 
 
 # --- cálculo ----------------------------------------------------------------
@@ -374,6 +398,78 @@ def test_llm_timeout_nao_derruba_cupom(fresh_db, coupons_on, monkeypatch):
     assert fake.chamadas == 1
 
 
+def test_timeout_na_primeira_rodada_pergunta_de_novo_e_cria_post(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmSequencia([TimeoutError("o LLM demorou"), '{"1": "pet"}'])
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    job = CouponJob(agent)
+    run(add_coupon(category="Pet Shop"))
+
+    assert run(job.run(now=NOW)) == 0
+    assert fake.chamadas == 1
+    assert run(niche_cache_items()) == set()  # falha de LLM não foi para o cache
+
+    # Nada em cache e cupom ainda pendente: a segunda rodada chama o LLM de novo e cria o post.
+    assert run(job.run(now=NOW + timedelta(minutes=11))) == 1
+    assert fake.chamadas == 2
+    assert [p.niche for p in run(posts())] == ["pet"]
+
+
+def test_llm_com_cerca_markdown_e_aceito(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content='```json\n{"1": "pet"}\n```')
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert [p.niche for p in run(posts())] == ["pet"]
+
+
+def test_llm_nicho_com_maiuscula_normaliza(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content='{"1": "Pet"}')
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert [p.niche for p in run(posts())] == ["pet"]
+
+
+def test_llm_json_parcial_so_cacheia_os_validos(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content='{"1": "pet", "2": "beleza"}')  # "beleza" não tem canal; o 3 falta
+    items = [
+        ml_item("MLB8001", "Kit Organizador Um", 1500.0, preco_anterior=2000.0),
+        ml_item("MLB8002", "Kit Organizador Dois", 1500.0, preco_anterior=2000.0),
+        ml_item("MLB8003", "Kit Organizador Três", 1500.0, preco_anterior=2000.0),
+    ]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 1
+    assert run(niche_cache_items()) == {"MLB8001"}  # só o válido entrou no cache
+
+
+def test_llm_falho_nao_grava_nada_no_cache(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(exc=TimeoutError("o LLM demorou"))
+    items = [ml_item("MLB9001", "Kit Organizador Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert run(niche_cache_items()) == set()
+
+
+def test_llm_json_quebrado_nao_grava_nada_no_cache(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content="não é JSON, de jeito nenhum")
+    items = [ml_item("MLB9002", "Kit Organizador Beta", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert run(niche_cache_items()) == set()
+
+
 def test_cache_evita_segunda_chamada_do_llm(fresh_db, coupons_on, monkeypatch):
     fake = _LlmFake(content='{"1": "pet"}')
     items = [ml_item("MLB6001", "Kit Organizador Alfa", 1500.0, preco_anterior=2000.0)]
@@ -411,8 +507,11 @@ def test_sem_nicho_nenhum_pula(fresh_db, coupons_on):
     items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
     agent = make_agent(MlService(items))
     coupon_id = run(add_coupon(category=None))
+    # Sem categoria e sem LLM válido: não cria post e fica pendente para tentar de novo
+    # (não marca como verificado nem grava "nenhum" no cache).
     assert run(CouponJob(agent).run(now=NOW)) == 0
-    assert run(coupon(coupon_id)).posts_checked_at is not None
+    assert run(coupon(coupon_id)).posts_checked_at is None
+    assert run(niche_cache_items()) == set()
 
 
 def test_falha_do_servico_deixa_o_cupom_para_depois(fresh_db, coupons_on):
