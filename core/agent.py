@@ -400,8 +400,9 @@ class MarketingAgent:
     ) -> bool:
         """Processa uma oferta. Retorna True se ela foi (ou seria) agendada.
 
-        ``curated=True`` (oferta escolhida pelo admin, ex.: /ml) dispensa só o
-        score, que depende de vendas/nota/comissão que a entrada manual não tem.
+        ``curated=True`` dispensa só o score, que depende de vendas/nota/comissão:
+        oferta escolhida pelo admin (/ml) ou já filtrada pelo critério próprio
+        dos posts com cupom (CouponJob: desconto efetivo e nota).
         Histórico de preço, cooldown, canal, cupom e aprovação valem igual.
         ``require_approval`` sobrepõe REQUIRE_APPROVAL (ex.: COUPON_REQUIRE_APPROVAL).
         Oferta que já chega com cupom (CouponJob) mantém o cupom dela.

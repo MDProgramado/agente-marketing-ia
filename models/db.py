@@ -238,3 +238,16 @@ class MlCoupon(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now)
     # Quando o CouponJob já tentou gerar posts com ele (None = ainda não).
     posts_checked_at: datetime | None = None
+
+
+class NicheCache(SQLModel, table=True):
+    """Nicho já classificado para um item_id (LLM do cupom), com expiração.
+
+    Evita perguntar ao LLM de novo pelo mesmo produto por 30 dias.
+    ``niche`` é None quando a classificação foi "nenhum".
+    """
+
+    __tablename__ = "niche_cache"
+    item_id: str = Field(primary_key=True, index=True)
+    niche: str | None = None
+    expires_at: datetime = Field(index=True)

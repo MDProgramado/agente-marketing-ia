@@ -7,6 +7,7 @@ apontamos DATABASE_URL para um SQLite temporário antes de importar o app.
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import tempfile
 from pathlib import Path
@@ -24,8 +25,31 @@ os.environ.setdefault("SHOPEE_API_SECRET", "test-secret")
 os.environ["REQUIRE_APPROVAL"] = "false"
 
 import pytest  # noqa: E402
+from loguru import logger  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlmodel import SQLModel  # noqa: E402
+
+
+class _CapLogLoguru:
+    """Captura as mensagens do loguru (o caplog do pytest não as enxerga)."""
+
+    def __init__(self) -> None:
+        self.stream = io.StringIO()
+        self._handler_id = logger.add(self.stream, format="{message}", level="INFO")
+
+    @property
+    def text(self) -> str:
+        return self.stream.getvalue()
+
+    def close(self) -> None:
+        logger.remove(self._handler_id)
+
+
+@pytest.fixture
+def caplog_loguru():
+    captura = _CapLogLoguru()
+    yield captura
+    captura.close()
 
 from config.settings import engine  # noqa: E402
 from models.migrations import run_migrations  # noqa: E402
