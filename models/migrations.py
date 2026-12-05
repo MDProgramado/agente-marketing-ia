@@ -350,6 +350,8 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (11, "um lote do WhatsApp por nicho e horário", _m011_lote_unico_por_horario),
     # 12: ml_coupon é tabela nova (create_all); nada a migrar.
     (12, "cupons do canal oficial de afiliados do ML", lambda conn: None),
+    # 13: cache de nicho por item_id é tabela nova (create_all); nada a migrar.
+    (13, "cache de classificacao de nicho por item_id", lambda conn: None),
 ]
 
 

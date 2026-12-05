@@ -5,6 +5,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -29,6 +30,31 @@ TOKEN = "x" * 40  # baixa entropia de propósito (gitleaks)
 
 def run(coro):
     return asyncio.run(coro)
+
+
+class _LlmFake:
+    """Finge o ``client.chat.completions.create`` do agente (mesmo LLM do copy)."""
+
+    def __init__(self, content: str | None = None, exc: Exception | None = None) -> None:
+        self.content = content
+        self.exc = exc
+        self.chamadas = 0
+        self.ultimo_prompt = ""
+
+    async def create(self, **kwargs) -> object:
+        self.chamadas += 1
+        mensagens = kwargs.get("messages") or []
+        self.ultimo_prompt = mensagens[-1].get("content", "") if mensagens else ""
+        if self.exc is not None:
+            raise self.exc
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.content))])
+
+
+def _instalar_llm_fake(agent, fake: _LlmFake, monkeypatch) -> None:
+    cliente_falso = type(
+        "Cliente", (), {"chat": type("Chat", (), {"completions": fake})()}
+    )()
+    monkeypatch.setattr(agent.caption, "client", cliente_falso, raising=False)
 
 
 # --- cálculo ----------------------------------------------------------------
@@ -296,17 +322,87 @@ def test_sem_aprovacao_vai_direto_para_a_fila(fresh_db, coupons_on, monkeypatch)
     assert [p.status for p in run(posts())] == ["pending"]
 
 
-def test_nicho_pela_categoria_do_cupom_e_sem_nicho_pula(fresh_db, coupons_on):
-    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]  # sem keyword de nicho no título
+def test_categoria_do_cupom_so_é_dica_nao_classifica(fresh_db, coupons_on, monkeypatch):
+    # Sem keyword de nicho no título: a categoria "Pet Shop" não classifica por si só.
+    fake = _LlmFake(content='{"1": "nenhum"}')
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
     agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert fake.chamadas == 1
+
+
+def test_llm_classifica_nicho_quando_titulo_nao_atinge(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content='{"1": "pet"}')
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
     run(add_coupon(category="Pet Shop"))
     assert run(CouponJob(agent).run(now=NOW)) == 1
     assert run(posts())[0].niche == "pet"
+    assert "Pet Shop" in fake.ultimo_prompt  # categoria viaja só como dica
+    assert "Kit Organizador Multiuso Alfa" in fake.ultimo_prompt
 
 
-def test_categoria_ampla_sem_keyword_no_titulo_pula(fresh_db, coupons_on):
+def test_llm_nicho_fora_da_lista_vira_nenhum(fresh_db, coupons_on, monkeypatch):
+    # "beleza" não tem canal configurado no ambiente de teste.
+    fake = _LlmFake(content='{"1": "beleza"}')
     items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
     agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+
+
+def test_llm_json_quebrado_nao_derruba_cupom(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content="não é JSON, de jeito nenhum")
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+
+
+def test_llm_timeout_nao_derruba_cupom(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(exc=TimeoutError("o LLM demorou"))
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert fake.chamadas == 1
+
+
+def test_cache_evita_segunda_chamada_do_llm(fresh_db, coupons_on, monkeypatch):
+    fake = _LlmFake(content='{"1": "pet"}')
+    items = [ml_item("MLB6001", "Kit Organizador Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    job = CouponJob(agent)
+    coupon_id = run(add_coupon(category="Pet Shop"))
+    assert run(job.run(now=NOW)) == 1
+    assert fake.chamadas == 1
+
+    async def liberar_cupom():
+        async with AsyncSession(engine) as session:
+            row = await session.get(MlCoupon, coupon_id)
+            row.posts_checked_at = None
+            await session.commit()
+    run(liberar_cupom())
+
+    # Mesmo item: já há post na fila (memória/cooldown), então 0 posts novos,
+    # e o LLM não é chamado de novo (veio do cache de nicho).
+    assert run(job.run(now=NOW + timedelta(minutes=1))) == 0
+    assert fake.chamadas == 1
+
+
+def test_categoria_ampla_nao_é_fallback(fresh_db, coupons_on, monkeypatch):
+    # "Tecnologia" é ampla: não vira nicho sem o LLM classificar.
+    fake = _LlmFake(content='{"1": "nenhum"}')
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
     run(add_coupon(category="Tecnologia"))
     assert run(CouponJob(agent).run(now=NOW)) == 0
 
