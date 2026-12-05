@@ -54,7 +54,13 @@ ou erro/timeout do LLM vira "nenhum" para aquele item, sem derrubar o cupom.
 A categoria do cupom NÃO é mais fallback automático de nicho: entra só como
 dica no prompt. O resultado fica em cache por `item_id` por 30 dias (tabela
 `niche_cache`) para não perguntar de novo ao LLM; no máximo 60 títulos são
-enviados por chamada (o resto é ignorado, com aviso no log).
+enviados por chamada (o resto é ignorado, com aviso no log). Só vai para o
+cache o que o LLM respondeu de forma **válida** para o item (um nicho da lista
+ou `"nenhum"`): erro/timeout, JSON inválido, item ausente da resposta ou valor
+fora da lista ficam sem nicho no ciclo atual e **fora** do cache, para serem
+perguntados de novo na próxima rodada. Para limpar o cache depois de ajustar a
+classificação, use `scripts/reprocess_coupons.py --limpar-cache-nicho` (ver a
+seção 8).
 
 ## Por que os posts com cupom não usam o score normal do ML
 
@@ -242,6 +248,19 @@ banco. A ingestão lê essas mensagens na rodada seguinte (até
 o que ainda vale segue o fluxo normal, com aprovação. O script também lista,
 sem mover, as mensagens que o parser atual ainda não entende e os arquivos de
 `failed/` que nem são JSON legível.
+
+### Limpar o cache de nicho
+
+A classificação de nicho feita pelo LLM fica 30 dias em `niche_cache`. Se você
+ajustou a lista de nichos, o prompt ou a validação, apague o cache para os
+produtos serem perguntados de novo:
+
+```bash
+docker compose exec agent python scripts/reprocess_coupons.py --limpar-cache-nicho --yes
+```
+
+Sem `--yes`, o script pede confirmação antes de apagar. Ele apaga **todas** as
+linhas de `niche_cache` e mostra quantas foram removidas.
 
 ## 9. Se a sessão cair
 
