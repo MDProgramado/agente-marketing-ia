@@ -17,10 +17,16 @@ gravado como ``vencido`` e não gera post.
 
 Arquivo de ``failed/`` que nem é JSON legível fica onde está (é listado).
 
+Também apaga o cache de classificação de nicho (``niche_cache``), para os
+produtos serem perguntados de novo ao LLM depois de um ajuste na
+classificação (``--limpar-cache-nicho``; confirmação por ``--yes``).
+
 Uso (na pasta do projeto, com acesso ao banco):
     python scripts/reprocess_coupons.py [--dry-run] [--dir data/coupons]
+    python scripts/reprocess_coupons.py --limpar-cache-nicho --yes
 No Docker:
     docker compose exec agent python scripts/reprocess_coupons.py --dry-run
+    docker compose exec agent python scripts/reprocess_coupons.py --limpar-cache-nicho --yes
 """
 from __future__ import annotations
 
@@ -37,12 +43,13 @@ if str(ROOT) not in sys.path:
 
 from datetime import UTC, datetime  # noqa: E402
 
+from sqlalchemy import delete, func  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 from sqlmodel import select  # noqa: E402
 
 from config.settings import engine, settings  # noqa: E402
 from core.coupon_ingest import InvalidMessageFile, read_message  # noqa: E402
-from models.db import MlCoupon  # noqa: E402
+from models.db import MlCoupon, NicheCache  # noqa: E402
 from services.ml_coupons import has_coupon_header, parse_coupons  # noqa: E402
 
 SOURCES = ("processed", "failed")
@@ -108,11 +115,32 @@ async def reprocess(base: Path, dry_run: bool = False) -> Plan:
     return result
 
 
+async def limpar_cache_nicho() -> int:
+    """Apaga todas as linhas de ``niche_cache``. Devolve quantas foram removidas."""
+    async with AsyncSession(engine) as session:
+        total = (await session.execute(select(func.count()).select_from(NicheCache))).scalar() or 0
+        await session.execute(delete(NicheCache))
+        await session.commit()
+    return int(total)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dry-run", action="store_true", help="só lista, não move nada")
     parser.add_argument("--dir", default=settings.coupons_dir, help="pasta dos cupons (padrão: COUPONS_DIR)")
+    parser.add_argument("--limpar-cache-nicho", action="store_true",
+                        help="apaga o cache de nicho (niche_cache) e sai")
+    parser.add_argument("--yes", action="store_true", help="não pede confirmação")
     args = parser.parse_args(argv)
+    if args.limpar_cache_nicho:
+        if not args.yes:
+            resposta = input("Apagar TODAS as linhas de niche_cache? [s/N] ").strip().lower()
+            if resposta not in ("s", "sim", "y", "yes"):
+                print("Nada apagado.")
+                return 0
+        removidas = asyncio.run(limpar_cache_nicho())
+        print(f"Cache de nicho apagado: {removidas} linha(s).")
+        return 0
     base = Path(args.dir)
     result = asyncio.run(reprocess(base, dry_run=args.dry_run))
     verb = "Voltariam" if args.dry_run else "Voltaram"
