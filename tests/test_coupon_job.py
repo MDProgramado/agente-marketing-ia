@@ -416,6 +416,49 @@ def test_timeout_na_primeira_rodada_pergunta_de_novo_e_cria_post(fresh_db, coupo
     assert [p.niche for p in run(posts())] == ["pet"]
 
 
+def test_llm_lento_estoura_o_tempo_e_fica_fora_do_cache(fresh_db, coupons_on, monkeypatch, caplog_loguru):
+    import core.coupon_job as coupon_job
+
+    assert coupon_job.LLM_TIMEOUT_S == 45
+    monkeypatch.setattr(coupon_job, "LLM_TIMEOUT_S", 0.05)
+
+    class _LlmLento(_LlmFake):
+        cancelado = False
+
+        async def create(self, **kwargs) -> object:
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                self.cancelado = True
+                raise
+            return await super().create(**kwargs)
+
+    fake = _LlmLento(content='{"1": "pet"}')  # resposta válida, mas tarde demais
+    items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]
+    agent = make_agent(MlService(items))
+    _instalar_llm_fake(agent, fake, monkeypatch)
+    run(add_coupon(category="Pet Shop"))
+    assert run(CouponJob(agent).run(now=NOW)) == 0
+    assert fake.cancelado
+    assert run(niche_cache_items()) == set()
+    assert "falha ao classificar nichos pelo LLM (TimeoutError)" in caplog_loguru.text
+
+
+@pytest.mark.parametrize(
+    ("canais", "esperado"),
+    [
+        (["pet", "casa", "automotivo"], {"1": "automotivo", "2": "casa", "3": "nenhum"}),
+        (["pet"], {"1": "pet", "2": "nenhum"}),
+    ],
+)
+def test_exemplo_do_prompt_so_cita_nichos_validos(monkeypatch, canais, esperado):
+    monkeypatch.setattr(settings, "telegram_channels", {c: "-100" for c in canais})
+    prompt = CouponJob(SimpleNamespace())._prompt_nicho([ml_offer()], "Pet Shop")
+    exemplo = json.loads(prompt[prompt.index("{"):prompt.index("}") + 1])
+    assert exemplo == esperado
+    assert set(exemplo.values()) <= {*settings.telegram_channels, "nenhum"}
+
+
 def test_llm_com_cerca_markdown_e_aceito(fresh_db, coupons_on, monkeypatch):
     fake = _LlmFake(content='```json\n{"1": "pet"}\n```')
     items = [ml_item("MLB2001", "Kit Organizador Multiuso Alfa", 1500.0, preco_anterior=2000.0)]

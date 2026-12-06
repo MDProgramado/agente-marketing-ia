@@ -25,6 +25,7 @@ cupom por resolvido, sem posts.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import unicodedata
@@ -58,6 +59,8 @@ _SEM_CACHE = object()
 
 # Número máximo de títulos enviados ao LLM numa única chamada (um lote por cupom).
 LOTE_LLM_MAX = 60
+# Tempo máximo (segundos) da chamada ao LLM que classifica os nichos.
+LLM_TIMEOUT_S = 45
 # Quanto tempo a classificação de nicho fica em cache (não pergunta de novo).
 NICHE_CACHE_DIAS = 30
 
@@ -256,6 +259,8 @@ class CouponJob:
         return "\n".join(linhas)
 
     def _prompt_nicho(self, ofertas: list[Offer], categoria: str | None) -> str:
+        valores = [*sorted(settings.telegram_channels)[:2], "nenhum"]
+        exemplo = json.dumps({str(i): v for i, v in enumerate(valores, 1)}, ensure_ascii=False)
         linhas = [
             "Escolha o nicho de cada produto do Mercado Livre para os canais do Telegram do agente.",
             "",
@@ -272,7 +277,7 @@ class CouponJob:
             linhas.append(f"{posicao}. {oferta.title}")
         linhas += [
             "",
-            'Responda SOMENTE um JSON: {"1": "tecnologia", "2": "nenhum", ...}.',
+            f"Responda SOMENTE um JSON, com uma chave por título. Exemplo de formato: {exemplo}.",
             "Use um nicho da lista acima como valor, ou 'nenhum' quando não couber em nenhum.",
         ]
         return "\n".join(linhas)
@@ -309,17 +314,20 @@ class CouponJob:
         dados: dict | None = None
         try:
             cliente, modelo = self._cliente_llm()
-            resposta = await cliente.chat.completions.create(
-                model=modelo,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "Classifique o nicho em canais do Telegram. Responda só JSON.",
-                    },
-                    {"role": "user", "content": self._prompt_nicho(lote, categoria)},
-                ],
-                temperature=0.2,
-                max_tokens=16 * len(lote) + 64,
+            resposta = await asyncio.wait_for(
+                cliente.chat.completions.create(
+                    model=modelo,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "Classifique o nicho em canais do Telegram. Responda só JSON.",
+                        },
+                        {"role": "user", "content": self._prompt_nicho(lote, categoria)},
+                    ],
+                    temperature=0.2,
+                    max_tokens=16 * len(lote) + 64,
+                ),
+                timeout=LLM_TIMEOUT_S,
             )
             texto = (resposta.choices[0].message.content or "").strip()
             dados = _extrair_json(texto)
