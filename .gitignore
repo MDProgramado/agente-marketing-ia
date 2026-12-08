@@ -9,6 +9,7 @@ venv/
 # Ambiente
 .env
 .env.coupons
+.env.waha
 
 # Banco de dados (inclui arquivos do modo WAL)
 *.db

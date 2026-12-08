@@ -23,6 +23,9 @@ os.environ["HEARTBEAT_PATH"] = ""
 os.environ.setdefault("SHOPEE_API_APP_ID", "test-app")
 os.environ.setdefault("SHOPEE_API_SECRET", "test-secret")
 os.environ["REQUIRE_APPROVAL"] = "false"
+# O .env da máquina pode estar no modo waha; os testes ligam o modo quando precisam.
+os.environ["WHATSAPP_MODE"] = "fila"
+os.environ["WHATSAPP_GROUPS"] = ""
 
 import pytest  # noqa: E402
 from loguru import logger  # noqa: E402
