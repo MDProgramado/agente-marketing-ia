@@ -89,7 +89,8 @@ continua valendo: confira.
 - Post esperando `/aprovar`: a mensagem do grupo espera junto. Rejeitou ou
   expirou, as duas são canceladas.
 - Cupom vencido antes do envio: a mensagem é cancelada.
-- Sem imagem por URL (ex.: foto mandada no `/ml`): sai só o texto.
+- Foto mandada no `/ml`: o agente baixa do Telegram (até 5 MB) e entrega ao WAHA.
+  Se não der, a mensagem sai só com o texto.
 - **Nunca reenvia.** Se não der para saber se saiu (queda no meio, timeout), o
   post vira `unknown` e o bot te avisa.
 

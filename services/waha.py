@@ -12,6 +12,7 @@ Endpoints e formatos conferidos na documentação e no código da versão 2026.1
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -52,8 +53,22 @@ class WahaError(RuntimeError):
 
 
 def image_mimetype(url: str) -> str:
+    """Tipo da imagem pela extensão da URL."""
     path = urlsplit(url).path.lower()
     return next((mime for ext, mime in _IMAGE_TYPES.items() if path.endswith(ext)), "image/jpeg")
+
+
+def sniff_mimetype(data: bytes) -> str | None:
+    """Tipo da imagem pelo conteúdo (None se não for JPEG nem PNG)."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return None
+
+
+def _filename(mimetype: str) -> str:
+    return "oferta." + ("jpg" if mimetype == "image/jpeg" else mimetype.split("/")[1])
 
 
 def _message_id(data: dict[str, Any]) -> str:
@@ -145,8 +160,14 @@ class WahaClient:
     async def send_image(self, chat_id: str, image_url: str, caption: str) -> str:
         """Envia a imagem (o próprio WAHA baixa a URL) com legenda. Retorna o id da mensagem."""
         mimetype = image_mimetype(image_url)
-        extension = "jpg" if mimetype == "image/jpeg" else mimetype.split("/")[1]
-        file = {"url": image_url, "mimetype": mimetype, "filename": f"oferta.{extension}"}
+        file = {"url": image_url, "mimetype": mimetype, "filename": _filename(mimetype)}
+        return _message_id(await self._post("/api/sendImage", chat_id, file=file, caption=caption))
+
+    async def send_image_data(self, chat_id: str, data: bytes, mimetype: str, caption: str) -> str:
+        """Envia os bytes da imagem (base64 no pedido), para imagem sem URL pública."""
+        file = {
+            "data": base64.b64encode(data).decode("ascii"), "mimetype": mimetype, "filename": _filename(mimetype),
+        }
         return _message_id(await self._post("/api/sendImage", chat_id, file=file, caption=caption))
 
     async def send_text(self, chat_id: str, text: str) -> str:

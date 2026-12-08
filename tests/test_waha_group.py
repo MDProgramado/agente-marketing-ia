@@ -141,9 +141,8 @@ def test_envia_foto_com_legenda_depois_de_digitar(waha):
     assert post.posted_at is not None and post.sending_at is not None
 
 
-@pytest.mark.parametrize("image", ["", "AgACAgEAAxkBAAI-file-id-do-telegram"])
-def test_oferta_sem_imagem_usa_send_text(waha, image):
-    add(image_url=image)
+def test_oferta_sem_imagem_usa_send_text(waha):
+    add(image_url="")
     client = FakeWaha()
     assert run(make_sink(client).process(NOW)) == 1
     assert client.texts == [(PET, "*legenda*")] and client.images == []
