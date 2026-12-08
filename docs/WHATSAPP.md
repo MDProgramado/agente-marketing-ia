@@ -1,15 +1,22 @@
 # WhatsApp
 
-Há dois modos. Comece pelo **assistido**; o automático é opcional e só depois
-de o resto estar provado.
+Dois modos, escolhidos por `WHATSAPP_MODE` no `.env`:
 
-## 1. Fila assistida (recomendado, sem risco de ban)
+| | `fila` (padrão) | `waha` |
+|---|---|---|
+| O que faz | monta lotes e manda para **você** no Telegram; você cola no Canal | manda cada oferta, com foto, ao **grupo do nicho** |
+| Quem posta | você | o agente, pelo WAHA |
+| Risco de ban | nenhum | **existe** (não oficial) |
+| Liga com | `WHATSAPP_ENABLED=true` | `WHATSAPP_MODE=waha` (dispensa `WHATSAPP_ENABLED`) |
 
-O agente monta lotes de ofertas no formato do WhatsApp e manda para **você**
-no Telegram. Você copia e cola no Canal do WhatsApp (ou usa "Compartilhar" no
-celular). Nada é enviado ao WhatsApp automaticamente.
+Nos dois modos cada oferta ganha **link curto próprio** (sub_ids
+`wa-<nicho>-p<id>`): o relatório da Shopee separa as vendas do WhatsApp das do
+Telegram (no dashboard, `wa:<nicho>`).
 
-`.env`:
+Ao trocar de modo, o que já estava na fila não migra: posts de grupo não
+enviados expiram em `WHATSAPP_ITEM_TTL_HOURS`.
+
+## 1. Modo `fila` (assistido)
 
 ```
 ADMIN_CHAT_ID=123456789        # seu chat privado com o bot (scripts/debug_telegram.py)
@@ -18,75 +25,202 @@ WHATSAPP_DIGEST_SIZE=4         # ofertas por lote (1 a 6)
 WHATSAPP_DIGEST_HOURS=9,13,19  # horas locais em que os lotes fecham
 ```
 
-Fluxo:
-
-1. Cada oferta agendada para o Telegram ganha também um item na fila do
-   WhatsApp, com **link curto próprio** (sub_ids `wa-<nicho>-p<id>`). Assim o
-   relatório da Shopee separa as vendas do WhatsApp (canal `wa:<nicho>` no
-   dashboard) das do Telegram.
+1. Cada oferta agendada para o Telegram entra também na fila do WhatsApp.
 2. Nos horários de `WHATSAPP_DIGEST_HOURS`, fecha no máximo um lote por nicho,
    com título e rodapé fixos.
 3. O bot te manda o lote num bloco copiável (toque para copiar) e as imagens
    logo abaixo.
-4. Depois de postar, responda ao bot: `/feito <número do lote>`.
-   O dashboard mostra o que ainda falta postar. `/lotes` lista os pendentes.
+4. Depois de postar, responda ao bot: `/feito <número do lote>`. O dashboard
+   mostra o que falta postar; `/lotes` lista os pendentes.
 
-Só mensagens vindas do `ADMIN_CHAT_ID` são aceitas pelo bot.
+## 2. Modo `waha` (grupos por nicho)
 
-## 2. Envio automático NÃO OFICIAL (opcional, desligado)
+```
+agent ──HTTP + X-Api-Key──▶ waha (container, motor GOWS) ──▶ grupos
+```
 
-> ⚠️ Automação não oficial (Baileys) **viola os termos do WhatsApp** e pode
-> **banir o número**. Use um **número dedicado**, nunca o seu pessoal. Comece
-> com limites baixos.
+A sessão do WhatsApp fica **só** no container do WAHA
+([waha.devlike.pro](https://waha.devlike.pro)); o agente só tem a chave da API.
+O WAHA não abre porta para a internet: o painel fica em `127.0.0.1:3000` na
+VPS, acessado por túnel SSH.
 
-Roda no serviço separado `whatsapp` do docker-compose (profile próprio), para
-que uma queda ou ban não afete o agente. Ele:
+### Riscos
 
-- não recebe o `.env` inteiro (nenhum token do Telegram, Shopee ou OpenRouter)
-  e não acessa o banco; troca arquivos com o agente pelo volume `wa_exchange`;
-- só envia lotes já fechados pelo digest e entregues a você;
-- respeita `WHATSAPP_MAX_MESSAGES_PER_DAY`, `WHATSAPP_MIN_SECONDS_BETWEEN` e a
-  janela `POSTING_HOURS_START`/`END`;
-- **nunca reenvia** um lote (se o processo cair no meio, o lote fica
-  "desconhecido" e você é avisado);
-- em logout, ban, restrição, sessão substituída ou reconexões seguidas
-  falhando: **desliga sozinho** (cria o kill switch) e te avisa no Telegram;
-- tem versão do Baileys fixada (6.7.24) e o hash conferido no build
-  (`scripts/verify-lock.mjs` + `npm ci`).
+> ⚠️ Automação não oficial **viola os termos do WhatsApp** e pode **banir o
+> número**, sem aviso e sem volta.
+
+- Use um **número dedicado**, nunca o seu pessoal.
+- Poste só em **grupos seus**, com membros que **entraram por vontade própria**
+  (link de convite). Nunca adicione pessoas.
+- Número novo: use o celular normalmente por alguns dias antes e ligue o
+  **aquecimento**.
+- Deixe na descrição do grupo que os links são de afiliado: a mensagem avulsa
+  não leva o rodapé dos lotes.
+
+### Limites e aquecimento
+
+| Variável | Padrão | O que limita |
+|---|---|---|
+| `WHATSAPP_MAX_PER_GROUP_PER_DAY` | 6 | mensagens por grupo por dia |
+| `WHATSAPP_MAX_PER_DAY` | 30 | mensagens por dia, somando os grupos |
+| `WHATSAPP_MIN_MINUTES_PER_GROUP` | 30 | intervalo no mesmo grupo |
+| `WHATSAPP_MIN_SECONDS_BETWEEN` | 180 | intervalo entre quaisquer dois envios, com variação de ±30% |
+| `WHATSAPP_ITEM_TTL_HOURS` | 24 | post parado há mais tempo expira |
+| `WHATSAPP_WARMUP_START` | vazio | data (AAAA-MM-DD) em que o número começou a enviar |
+
+Também valem `POSTING_HOURS_START`/`END`. Com `WHATSAPP_WARMUP_START`, vale
+sempre o **menor** entre o configurado e:
+
+| Dias desde o início | Por grupo por dia | Total por dia |
+|---|---|---|
+| até 7 | 2 | 8 |
+| 8 a 14 | 4 | 16 |
+| depois | o configurado | o configurado |
+
+Sai no máximo **uma** mensagem por rodada do scheduler
+(`SCHEDULER_INTERVAL_SECONDS`, 600 s). Com esse valor, os 180 s só fazem
+diferença se você diminuir a rodada. Se o seu `.env` já tinha
+`WHATSAPP_MIN_SECONDS_BETWEEN` (do antigo envio com Baileys), o valor antigo
+continua valendo: confira.
+
+### Como um post sai
+
+- Nicho sem grupo em `WHATSAPP_GROUPS`: a oferta vai só para o Telegram.
+- Post esperando `/aprovar`: a mensagem do grupo espera junto. Rejeitou ou
+  expirou, as duas são canceladas.
+- Cupom vencido antes do envio: a mensagem é cancelada.
+- Sem imagem por URL (ex.: foto mandada no `/ml`): sai só o texto.
+- **Nunca reenvia.** Se não der para saber se saiu (queda no meio, timeout), o
+  post vira `unknown` e o bot te avisa.
 
 ### Ligar
 
-1. `.env`:
-   ```
-   WHATSAPP_ENABLED=true
-   WHATSAPP_AUTO=true
-   WHATSAPP_MAX_MESSAGES_PER_DAY=6
-   WHATSAPP_MIN_SECONDS_BETWEEN=1800
-   ```
-2. Parear o número dedicado e descobrir o id do Canal (o número precisa ser
-   admin do Canal):
+**1. Chaves.** Na VPS, na pasta do projeto:
+
+```bash
+cp .env.waha.example .env.waha && chmod 600 .env.waha
+CHAVE=$(openssl rand -hex 32)
+HASH=$(printf %s "$CHAVE" | sha512sum | cut -d' ' -f1)
+sed -i "s/^WAHA_API_KEY=.*/WAHA_API_KEY=sha512:$HASH/" .env.waha
+sed -i "s/^WAHA_DASHBOARD_USERNAME=.*/WAHA_DASHBOARD_USERNAME=admin/; s/^WHATSAPP_SWAGGER_USERNAME=.*/WHATSAPP_SWAGGER_USERNAME=admin/" .env.waha
+sed -i "s/^WAHA_DASHBOARD_PASSWORD=.*/WAHA_DASHBOARD_PASSWORD=$(openssl rand -hex 16)/; s/^WHATSAPP_SWAGGER_PASSWORD=.*/WHATSAPP_SWAGGER_PASSWORD=$(openssl rand -hex 16)/" .env.waha
+echo "WAHA_API_KEY=$CHAVE" >> .env   # o agente usa a chave em texto; o WAHA, só o hash
+```
+
+Preencha todas as variáveis do `.env.waha`: o que faltar, o WAHA sorteia e
+imprime no log.
+
+**2. Suba o WAHA** (VPS ARM: troque a imagem no `docker-compose.yml` por
+`devlikeapro/waha:gows-arm-2026.11.1`):
+
+```bash
+docker compose --profile waha up -d waha
+docker compose ps waha          # "healthy" em ~1 min
+```
+
+**3. Login por QR.** No **seu computador**, abra o túnel e deixe-o aberto:
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 usuario@IP_DA_VPS
+```
+
+Abra <http://localhost:3000/dashboard> e entre com o usuário e a senha do painel
+(`.env.waha`). Se o painel pedir a chave da API, é a `WAHA_API_KEY` do `.env` do
+agente (em texto, não o hash). Inicie a sessão **`default`** e leia o QR no
+celular do número dedicado: WhatsApp → Aparelhos conectados. O status tem que
+chegar a `WORKING`.
+
+**4. Grupos.** Crie um grupo por nicho com o número dedicado (ou coloque-o como
+admin, se só admins postam). Recrie o agente para ler a chave e liste os ids:
+
+```bash
+docker compose up -d --build agent
+docker compose exec agent python scripts/waha_groups.py
+```
+
+**5. `.env` do agente:**
+
+```
+ADMIN_CHAT_ID=123456789
+WHATSAPP_MODE=waha
+WHATSAPP_GROUPS={"pet":"120363000000000001@g.us","tecnologia":"120363000000000002@g.us"}
+WHATSAPP_WARMUP_START=2026-12-08
+```
+
+```bash
+docker compose up -d
+```
+
+Se usa o Hermes, ponha também `WHATSAPP_MODE: "waha"` no `env:` do `config.yaml`
+dele, para o `get_stats` trazer os alertas.
+
+### Comandos do bot
+
+| Comando | O que faz |
+|---|---|
+| `/wa_status` | sessão, enviados hoje por grupo, limites de hoje (com o aquecimento) e fila |
+| `/wa_off [motivo]` | liga o kill switch: nada mais é enviado |
+| `/wa_on` | remove o kill switch e zera os erros |
+
+`pause_channel` (Hermes) pausa só o Telegram; para o WhatsApp, use `/wa_off`.
+
+### Kill switch
+
+Liga sozinho, te avisa uma vez e **só sai com `/wa_on`** (sobrevive a reinícios):
+
+- na hora, se a sessão não estiver `WORKING` quando houver algo a enviar, ou se
+  a chave da API estiver errada;
+- depois de **3 erros seguidos**. WAHA fora do ar e sessão `STARTING` contam
+  aqui, para um reinício da VPS não desligar tudo.
+
+O health check (dashboard e Hermes) alerta com o kill switch ligado, a sessão
+caída ou mais de 24 h sem envio com posts na fila.
+
+### Sessão caiu
+
+1. `/wa_status` no bot: veja o motivo e o status da sessão.
+2. Abra o WhatsApp **no celular**. Aviso de conta banida ou restrita? Não insista
+   nem pareie de novo: deixe em `/wa_off` (ou volte a `WHATSAPP_MODE=fila`).
+3. Senão, abra o túnel e o painel:
+
+   | Status | O que fazer |
+   |---|---|
+   | `SCAN_QR_CODE` | leia o QR de novo |
+   | `PASSKEY_REQUIRED`, `PASSKEY_CONFIRMATION_REQUIRED` | confirme no celular |
+   | `STOPPED` | Start |
+   | `FAILED` | Restart; se voltar a falhar, Logout e Start (novo QR) |
+   | `erro (sem_conexao)` | o container caiu: `docker compose --profile waha up -d waha` e `docker compose logs --tail 50 waha` |
+   | `erro (401)` | a chave do `.env` não bate com o hash do `.env.waha` |
+   | `erro (404)` | não existe sessão com o nome de `WAHA_SESSION` (`default`) |
+
+   Container reiniciando sozinho? Confira se faltou memória:
+   `docker inspect -f '{{.State.OOMKilled}}' $(docker compose ps -aq waha)`. Se
+   der `true`, aumente o `mem_limit` (300m) no `docker-compose.yml`.
+4. Com a sessão em `WORKING`, mande `/wa_on`.
+
+Para desparear de vez: Logout no painel, depois
+`docker compose --profile waha rm -sf waha` e apague o volume `waha_sessions`.
+
+## Saindo do antigo envio com Baileys
+
+O serviço `whatsapp` (Baileys) foi removido. Com `WHATSAPP_AUTO=true` ainda no
+`.env`, o agente sobe e só avisa no log. Para limpar:
+
+1. No celular: WhatsApp → Aparelhos conectados → desconecte o aparelho antigo.
+2. Na VPS, depois de atualizar o código e recriar o agente
+   (`docker compose up -d --build`):
    ```bash
-   docker compose --profile whatsapp build whatsapp
-   docker compose --profile whatsapp run --rm whatsapp node src/find-jid.js https://whatsapp.com/channel/SEU_CODIGO
+   docker ps -aq --filter label=com.docker.compose.service=whatsapp | xargs -r docker rm -f
+   docker volume ls -q | grep -E '_wa_(auth|exchange)$'          # confira a lista
+   docker volume ls -q | grep -E '_wa_(auth|exchange)$' | xargs -r docker volume rm
    ```
-   Escaneie o QR em WhatsApp → Aparelhos conectados. Copie a linha
-   `WHATSAPP_TARGET_JID=...@newsletter` para o `.env`.
-3. Subir:
-   ```bash
-   docker compose --profile whatsapp up -d
-   docker compose logs -f whatsapp
-   ```
+3. Apague do `.env`: `WHATSAPP_AUTO`, `WHATSAPP_TARGET_JID`,
+   `WHATSAPP_MAX_MESSAGES_PER_DAY`, `WHATSAPP_TICK_SECONDS`,
+   `WHATSAPP_MAX_RECONNECTS`, `LOG_LEVEL` e `WA_DIR`.
 
-### Desligar / religar
+## O que não foi testado
 
-- No Telegram: `/wa_off [motivo]`, `/wa_on`, `/wa_status`.
-- Ou: `WHATSAPP_AUTO=false` no `.env` e `docker compose --profile whatsapp up -d`.
-- Desparear: `docker compose --profile whatsapp down` e apagar o volume `wa_auth`.
-
-### O que não foi testado
-
-Nenhum envio real ao WhatsApp foi feito durante o desenvolvimento. Estão
-testados: as regras de limite, janela e classificação de desconexão
-(`npm test` em `whatsapp_sender/`) e a ponte de arquivos do lado do agente.
-A conexão, o pareamento, o `find-jid.js` e o envio para `@newsletter` dependem
-do Baileys e do WhatsApp e só podem ser verificados com o número real.
+Nenhum envio real foi feito no desenvolvimento. Estão testados, com mocks, o
+cliente, os limites, o aquecimento, a aprovação e o kill switch. Só dá para
+verificar com o número real: o login, o formato da lista de grupos no GOWS, o
+envio da foto e se 300 MB de memória bastam.

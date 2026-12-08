@@ -18,8 +18,10 @@ Agente Python assíncrono de afiliados que:
 - decide o que postar com regras determinísticas: score, histórico de preço
   próprio, cooldown e filtro de quase duplicados. O LLM só escreve uma frase
   de copy;
-- publica foto + legenda nos canais do Telegram por nicho e monta lotes para o
-  Canal do WhatsApp (fila assistida e, opcionalmente, envio não oficial);
+- publica foto + legenda nos canais do Telegram por nicho e leva as ofertas ao
+  WhatsApp: fila assistida (lotes para o admin colar no Canal) ou, com
+  `WHATSAPP_MODE=waha`, mensagens nos grupos por nicho pelo WAHA (não oficial,
+  ver `docs/WHATSAPP.md`);
 - mede pedidos e comissão por post (`conversionReport`) e mostra tudo num
   dashboard;
 - pode ser operado pelo Hermes Agent via MCP (6 ferramentas auditadas).
@@ -45,11 +47,12 @@ graph TD
     G --> H["legenda montada em código"]
     H --> I{"REQUIRE_APPROVAL?"}
     I -->|sim| J["awaiting_approval (+ item do WhatsApp em wa_held)"]
-    I -->|não| K["pending (+ item do WhatsApp em wa_queued)"]
+    I -->|não| K["pending (+ item do WhatsApp: wa_queued na fila, pending no grupo)"]
     J -->|approve_post| K
     K --> L["SchedulerService: cota, intervalo, janela, pausa → Telegram"]
     L --> S["published → sent_product (cooldown)"]
-    K --> Q["WhatsAppQueueSink: lotes por nicho nas horas do digest → admin"]
+    K -->|"WHATSAPP_MODE=fila"| Q["WhatsAppQueueSink: lotes por nicho nas horas do digest → admin"]
+    K -->|"WHATSAPP_MODE=waha"| Q2["WahaGroupSink: 1 por rodada, limites e aquecimento → WAHA → grupo do nicho"]
     MJ["MetricsJob (6 h)"] --> MP["conversionReport → product_performance por post"]
     T0["Canal oficial de cupons do ML"] --> T1["coupon_reader → inbox/msg_id.json"]
     T1 --> T2["CouponIngestJob: parse → ml_coupon"]
@@ -68,6 +71,7 @@ graph TD
 | `core/watchlist.py` | Consulta diária de preços por id, em rodízio |
 | `core/metrics.py` | Atribui pedidos/comissão a cada post pelo sub_id `p<id>` |
 | `core/admin_bot.py` | Comandos do admin no Telegram (`/ml`, `/feito`, `/lotes`, `/cupons`, `/wa_off`...) |
+| `core/wa_state.py` | Kill switch, erros, status da sessão e limites do envio aos grupos do WhatsApp (no banco) |
 | `core/operator.py`, `mcp_server/` | As 6 operações do operador e o servidor MCP (stdio) |
 | `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
 | `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
@@ -81,14 +85,14 @@ graph TD
 | `services/caption.py`, `services/whatsapp_format.py` | Copy via LLM (sanitizada) e legendas montadas em código |
 | `services/coupons.py` | Cupons cadastrados pelo admin (`/cupons`) |
 | `services/ml_coupons.py` | Parser dos posts do canal oficial de cupons do ML e preço estimado com cupom |
-| `services/sinks/` | Entrega: Telegram, fila assistida do WhatsApp, envio não oficial |
+| `services/sinks/` | Entrega: Telegram, fila assistida do WhatsApp, grupos do WhatsApp (`waha_group.py`) |
+| `services/waha.py` | Cliente HTTP do WAHA (container `waha` do compose, motor GOWS, perfil `waha`); nunca repete um envio |
 | `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
 | `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
 | `config/` | Configuração via `.env` (validada ao iniciar) e nichos |
 | `dashboard/app.py` | Dashboard FastAPI com HTTP Basic |
-| `whatsapp_sender/` | Serviço Node isolado (Baileys) para envio não oficial, desligado por padrão |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
-| `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, início no Render |
+| `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, grupos do WhatsApp, início no Render |
 | `docs/` | Deploy (VPS e Render), WhatsApp, Hermes, Mercado Livre (manual e `ml_service`), cupons do ML, quase duplicados |
 | `tests/` | pytest (APIs mockadas com `httpx.MockTransport`; nenhum teste usa rede) |
 
@@ -103,6 +107,7 @@ Ver `AGENTS.md`:
 - "de/por" só com queda real no histórico próprio;
 - preço com cupom é sempre estimativa, com `~`, e só de cupons do canal
   oficial do ML;
+- a sessão do WhatsApp fica só no container do WAHA; um post nunca é reenviado;
 - o agente nunca guarda a sessão do Telegram; o `coupon_reader` nunca acessa o
   banco nem o token do bot.
 
@@ -112,8 +117,10 @@ Ver `AGENTS.md`:
   `published` | `failed` (não saiu) | `unknown` (pode ter saído; nunca
   reenviado automaticamente). Também `link_refused`, `expired`, `rejected`,
   `cancelled`.
-- WhatsApp: `draft` → (`wa_held` →) `wa_queued` → `wa_batched`; também
-  `expired` e `rejected`.
+- WhatsApp, fila assistida: `draft` → (`wa_held` →) `wa_queued` → `wa_batched`;
+  também `expired` e `rejected`.
+- WhatsApp, grupos: `draft` → (`wa_held` →) `pending` → `sending` → `published`
+  | `failed` | `unknown`, como no Telegram.
 
 ## Desenvolvimento
 

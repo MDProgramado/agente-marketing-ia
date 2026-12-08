@@ -93,7 +93,7 @@ class WhatsAppBatch(SQLModel, table=True):
     delivered_at: datetime | None = None
     posted_at: datetime | None = None
     admin_message_ids: str | None = None  # JSON
-    # Envio automático não oficial (serviço whatsapp_sender), se ligado.
+    # Legado: envio automático com Baileys (removido). Ninguém mais grava aqui.
     auto_status: str | None = None
     auto_sent_at: datetime | None = None
 

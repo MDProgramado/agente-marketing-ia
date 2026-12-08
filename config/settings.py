@@ -92,11 +92,8 @@ class Settings(BaseSettings):
     whatsapp_digest_hours: Annotated[list[int], NoDecode] = [9, 13, 19]
     whatsapp_item_ttl_hours: int = 24
     whatsapp_digest_title: str = "🔥 *Ofertas de {nicho}* — {data}"
-    # Envio automático NÃO OFICIAL (serviço isolado whatsapp_sender, Baileys).
-    # Desligado por padrão; exige WHATSAPP_ENABLED e um número dedicado.
-    whatsapp_auto: bool = False
-    # Diretório trocado com o serviço (no compose: volume /app/data/wa).
-    wa_dir: str = "data/wa"
+    # Descontinuada (envio com Baileys, substituído por WHATSAPP_MODE=waha); lida só para avisar.
+    whatsapp_auto: str = ""
     whatsapp_digest_footer: str = (
         "_Links de afiliado: posso receber comissão pelas compras, sem custo extra para você. "
         "Preços e estoque podem mudar a qualquer momento._"

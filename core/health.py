@@ -3,8 +3,9 @@
 ``problems()`` devolve frases curtas, só quando há algo errado ou que pede
 ação do dono (lista vazia = tudo bem): falhas do agente e também canal pausado
 há muito tempo, cupom vencendo, lote do WhatsApp parado, queda de pedidos
-por nicho e, com COUPONS_ENABLED, o coupon_reader parado ou mensagens de cupom
-que não deu para ler. É usada pelo get_stats do MCP, por ``/api/problems`` no dashboard e
+por nicho; com WHATSAPP_MODE=waha, o envio aos grupos parado; e, com
+COUPONS_ENABLED, o coupon_reader parado ou mensagens de cupom que não deu para
+ler. É usada pelo get_stats do MCP, por ``/api/problems`` no dashboard e
 por ``scripts/health_check.py`` (cron do Hermes com ``--no-agent``: saída vazia
 = silêncio).
 """
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from config.settings import engine, settings
+from core import wa_state
 from models.db import AppState, ChannelPause, Coupon, ProductPerformance, ScheduledPost, WhatsAppBatch
 
 
@@ -116,6 +118,32 @@ def coupon_problems(now: datetime) -> list[str]:
     return found
 
 
+WHATSAPP_IDLE_HOURS = 24
+
+
+async def whatsapp_problems(now: datetime) -> list[str]:
+    """Grupos do WhatsApp (só com WHATSAPP_MODE=waha): kill switch, sessão caída ou fila parada.
+
+    O status da sessão é o último visto pelo agente (só ele tem a chave do WAHA).
+    """
+    if settings.whatsapp_mode != "waha":
+        return []
+    found: list[str] = []
+    kill = await wa_state.get_kill()
+    if kill is not None:
+        found.append(f"WhatsApp: envio aos grupos desligado ({kill.reason}). Resolva e mande /wa_on no bot.")
+    status = await wa_state.last_session_status()
+    if status not in (None, wa_state.WORKING):
+        found.append(f"WhatsApp: sessão do WAHA em {status} (docs/WHATSAPP.md, \"Sessão caiu\").")
+    if kill is None:
+        pending = await wa_state.pending_count()
+        since = await wa_state.idle_since() if pending else None
+        if since is not None and now - since > timedelta(hours=WHATSAPP_IDLE_HOURS):
+            found.append(f"WhatsApp: nenhum envio aos grupos há mais de {WHATSAPP_IDLE_HOURS}h, "
+                         f"com {pending} post(s) na fila.")
+    return found
+
+
 async def published_since(since: datetime) -> int:
     async with AsyncSession(engine) as session:
         return (await session.execute(
@@ -159,6 +187,7 @@ async def problems(now: datetime | None = None) -> list[str]:
                 found.append(f"Agente sem heartbeat há {int(age // 60)} min (scheduler travado?).")
 
     found.extend(coupon_problems(now))
+    found.extend(await whatsapp_problems(now))
     found.extend(await _attention(now))
     return found
 
@@ -207,7 +236,6 @@ async def _attention(now: datetime) -> list[str]:
         stuck = (await session.execute(
             select(WhatsAppBatch).where(
                 WhatsAppBatch.status == "delivered_admin",
-                WhatsAppBatch.auto_status.is_(None),
                 WhatsAppBatch.delivered_at <= now - timedelta(hours=settings.health_batch_alert_hours),
             ).order_by(WhatsAppBatch.id)
         )).scalars().all()

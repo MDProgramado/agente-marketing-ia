@@ -127,6 +127,7 @@ ignorados):
 | `/aprovar <id>` | aprova o post (vai para a fila) e libera o item do WhatsApp ligado a ele |
 | `/rejeitar <id> [motivo]` | rejeita o post e o item do WhatsApp ainda não postado (motivo até 200 caracteres) |
 | `/aprovar_todos` | aprova só os posts aguardando aprovação vistos no último `/pendentes` (válido por 30 min; a lista é consumida) |
+| `/wa_status`, `/wa_off [motivo]`, `/wa_on` | envio aos grupos do WhatsApp, com `WHATSAPP_MODE=waha` (ver [WHATSAPP.md](WHATSAPP.md)) |
 | `/ajuda` | lista todos os comandos |
 
 Os comandos usam as mesmas funções das ferramentas MCP do Hermes (mesma

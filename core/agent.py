@@ -55,7 +55,6 @@ from services.scoring import (
 from services.shopee import ShopeeService
 from services.sinks.waha_group import WahaGroupSink
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
-from services.sinks.whatsapp_unofficial import WhatsAppUnofficialSink
 from services.telegram import TelegramService
 from services.waha import WahaClient
 from services.whatsapp_format import format_offer_whatsapp
@@ -145,25 +144,22 @@ class MarketingAgent:
             if not settings.admin_chat_id:
                 raise ConfigError("WHATSAPP_ENABLED=true exige ADMIN_CHAT_ID (chat que recebe os lotes)")
             self.whatsapp = WhatsAppQueueSink(self.telegram)
-        self.whatsapp_auto: WhatsAppUnofficialSink | None = None
-        if settings.whatsapp_auto and self.waha is None:
-            if self.whatsapp is None:
-                raise ConfigError("WHATSAPP_AUTO=true exige WHATSAPP_ENABLED=true (só envia lotes do digest)")
-            self.whatsapp_auto = WhatsAppUnofficialSink(self.telegram)
-        self.scheduler = SchedulerService(
-            self.telegram, whatsapp=self.whatsapp, whatsapp_auto=self.whatsapp_auto, waha=self.waha,
-        )
+        if settings.whatsapp_auto.strip().lower() in {"true", "1", "yes", "on"}:
+            logger.warning(
+                "WHATSAPP_AUTO foi descontinuada e está sendo ignorada: o envio com Baileys foi removido. "
+                "Apague-a do .env; para enviar aos grupos, use WHATSAPP_MODE=waha (docs/WHATSAPP.md)."
+            )
+        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, waha=self.waha)
         self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
         # Mercado Livre: automático pelo ml_service quando configurado (que também
         # aceita as ofertas do /ml); senão só o /ml manual do admin.
         self.extra_adapters: dict[str, MarketplaceAdapter] = {SOURCE_ML: self._ml_adapter()}
         if self.admin_bot:
             self.admin_bot.register("ml", self._cmd_ml)
-        wa_commands = self.waha or self.whatsapp_auto
-        if self.admin_bot and wa_commands:
-            self.admin_bot.register("wa_off", wa_commands.cmd_off)
-            self.admin_bot.register("wa_on", wa_commands.cmd_on)
-            self.admin_bot.register("wa_status", wa_commands.cmd_status)
+        if self.admin_bot and self.waha:
+            self.admin_bot.register("wa_off", self.waha.cmd_off)
+            self.admin_bot.register("wa_on", self.waha.cmd_on)
+            self.admin_bot.register("wa_status", self.waha.cmd_status)
         self.metrics = MetricsJob(self.shopee)
 
     @staticmethod
