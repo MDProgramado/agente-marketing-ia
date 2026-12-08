@@ -52,7 +52,7 @@ graph TD
     K --> L["SchedulerService: cota, intervalo, janela, pausa → Telegram"]
     L --> S["published → sent_product (cooldown)"]
     K -->|"WHATSAPP_MODE=fila"| Q["WhatsAppQueueSink: lotes por nicho nas horas do digest → admin"]
-    K -->|"WHATSAPP_MODE=waha"| Q2["WahaGroupSink: 1 por rodada, limites e aquecimento → WAHA → grupo do nicho"]
+    K -->|"WHATSAPP_MODE=waha"| Q2["WahaGroupSink (laço próprio): 1 por rodada, limites e aquecimento → WAHA → grupo do nicho"]
     MJ["MetricsJob (6 h)"] --> MP["conversionReport → product_performance por post"]
     T0["Canal oficial de cupons do ML"] --> T1["coupon_reader → inbox/msg_id.json"]
     T1 --> T2["CouponIngestJob: parse → ml_coupon"]
