@@ -8,6 +8,7 @@ data/
 videos/
 .env
 .env.coupons
+.env.waha
 __pycache__/
 *.bak
 .git
