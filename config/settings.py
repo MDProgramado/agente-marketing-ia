@@ -70,6 +70,12 @@ class Settings(BaseSettings):
         "Preços e estoque podem mudar a qualquer momento._"
     )
 
+    # WAHA (API HTTP do WhatsApp, container próprio; docs/WHATSAPP.md). O agente
+    # só tem a chave da API: a sessão do WhatsApp fica no container do WAHA.
+    waha_url: str = "http://waha:3000"
+    waha_api_key: str = ""
+    waha_session: str = "default"
+
     # Dashboard (HTTP Basic). Sem senha o dashboard não sobe.
     dashboard_user: str = "admin"
     dashboard_password: str = ""
