@@ -6,12 +6,13 @@ Política de retry pensada para nunca duplicar um post:
   * timeout de leitura NÃO é re-tentado: o Telegram pode ter recebido e
     publicado a mensagem, e reenviar duplicaria o post.
 
-O token do bot fica na URL da API, então mensagens de erro nunca incluem a
-URL nem a exceção crua do httpx (que a contém).
+O token do bot fica na URL da API e na de download de arquivos, então mensagens
+de erro nunca incluem a URL nem a exceção crua do httpx (que a contém).
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import httpx
@@ -21,6 +22,10 @@ from config.settings import settings
 
 MAX_ATTEMPTS = 3
 MAX_RETRY_AFTER_SECONDS = 60
+DOWNLOAD_TIMEOUT_SECONDS = 30
+
+# Em INFO, o httpx loga a URL de cada requisição (e a daqui tem o token).
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class TelegramError(RuntimeError):
@@ -110,6 +115,31 @@ class TelegramService:
         if response.status_code >= 400 or not body.get("ok"):
             raise TelegramError(f"{method}: {body.get('description') or response.status_code}")
         return body.get("result")
+
+    async def download_file(self, file_id: str, max_bytes: int) -> bytes:
+        """Baixa um arquivo enviado ao bot (getFile + download). TelegramError se falhar ou passar do limite."""
+        info = await self._call_with_timeout("getFile", {"file_id": file_id}, DOWNLOAD_TIMEOUT_SECONDS)
+        path = info.get("file_path") if isinstance(info, dict) else None
+        if not isinstance(path, str) or not path:
+            raise TelegramError("getFile: resposta sem file_path")
+        too_big = TelegramError(f"download: arquivo maior que {max_bytes} bytes")
+        if int(info.get("file_size") or 0) > max_bytes:
+            raise too_big
+        url = f"https://api.telegram.org/file/bot{self._token}/{path}"
+        data = bytearray()
+        try:
+            async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
+                async with self.http_client.stream("GET", url, follow_redirects=False) as response:
+                    if response.status_code != 200:
+                        raise TelegramError(f"download: HTTP {response.status_code}")
+                    # O file_size é opcional: confere também o que chega.
+                    async for chunk in response.aiter_bytes():
+                        data += chunk
+                        if len(data) > max_bytes:
+                            raise too_big
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as exc:
+            raise TelegramError(f"download: {type(exc).__name__}") from None
+        return bytes(data)
 
     async def send_message(self, chat_id: str, text: str) -> int:
         """Publica mensagem de texto HTML. Retorna o message_id."""

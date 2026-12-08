@@ -40,6 +40,8 @@ services:
       - data:/app/data
       - coupons:/app/data/coupons
     command: ["python", "main.py"]
+    # O envio ao WhatsApp em andamento termina antes de o container parar.
+    stop_grace_period: 60s
     healthcheck:
       # O scheduler grava o heartbeat a cada SCHEDULER_INTERVAL_SECONDS (600s);
       # sem atualização há 30 min, o agente está travado.
