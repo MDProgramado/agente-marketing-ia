@@ -11,7 +11,6 @@ from sqlmodel import select
 
 import core.agent as agent_mod
 import core.operator as op
-import core.scheduler as sched_mod
 from config.settings import Settings, engine, settings
 from core import wa_state
 from core.admin_bot import AdminBot
@@ -488,7 +487,7 @@ def test_tres_erros_seguidos_ligam_o_kill_switch(waha):
     client.fail = WahaError(422, "WAHA HTTP 422")
     sink = make_sink(client, tg)
     for i in range(4):
-        run(sink.process(NOW + timedelta(minutes=i)))
+        run(sink.process(NOW + timedelta(minutes=10 * i)))
     assert [status_of(i) for i in ids] == ["failed", "failed", "failed", "pending"]
     assert "3 erros seguidos" in run(wa_state.get_kill()).reason
     assert len(tg.messages) == 1
@@ -556,35 +555,6 @@ def test_sending_interrompido_vira_unknown_com_aviso(waha):
     assert len(tg.messages) == 1 and f"#{pid}" in tg.messages[0][1]
     assert run(sink.recover_interrupted()) == 0 and len(tg.messages) == 1
     assert run(sink.process(NOW + timedelta(hours=2))) == 0
-
-
-# --- scheduler ---
-
-class _StopLoop(Exception):
-    pass
-
-
-def test_scheduler_chama_o_sink_e_sobrevive_a_erro_dele(waha, monkeypatch):
-    calls = []
-
-    class Broken:
-        async def recover_interrupted(self):
-            calls.append("recover")
-            raise RuntimeError("x")
-
-        async def process(self):
-            calls.append("process")
-            raise RuntimeError("x")
-
-    async def stop(_):
-        raise _StopLoop
-
-    monkeypatch.setattr(sched_mod.asyncio, "sleep", stop)
-    svc = SchedulerService(FakeTelegram(), waha=Broken())
-    svc.write_heartbeat = lambda: calls.append("heartbeat")
-    with pytest.raises(_StopLoop):
-        run(svc.run_loop())
-    assert calls == ["recover", "process", "heartbeat"]
 
 
 # --- comandos do admin ---
@@ -681,7 +651,6 @@ def test_agente_no_modo_waha_registra_os_comandos_e_dispensa_a_fila(waha, monkey
     monkeypatch.setattr(settings, "whatsapp_enabled", True)
     agent = agent_mod.MarketingAgent()
     assert isinstance(agent.waha, WahaGroupSink) and agent.whatsapp is None
-    assert agent.scheduler.waha is agent.waha
     assert {"wa_off", "wa_on", "wa_status"} <= set(agent.admin_bot.handlers)
     run(agent.aclose())
 

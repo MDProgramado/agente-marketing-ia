@@ -2,7 +2,8 @@
 
 Só com WHATSAPP_MODE=waha. Envio NÃO OFICIAL: pode banir o número (docs/WHATSAPP.md).
 
-A cada tick do scheduler, no máximo UMA mensagem: o post ``pending`` mais antigo
+Laço próprio (WHATSAPP_TICK_SECONDS), independente do scheduler do Telegram. A
+cada rodada, no máximo UMA mensagem: o post ``pending`` mais antigo
 de um grupo dentro de todos os limites (janela de horário, total do dia, por
 grupo por dia, intervalo por grupo e intervalo entre quaisquer dois envios).
 
@@ -12,13 +13,19 @@ Um post nunca é reenviado (como no Telegram, core/scheduler.py):
 
 Kill switch (core/wa_state.py): liga sozinho com a sessão do WhatsApp caída ou
 com 3 erros seguidos, avisa o admin uma vez e só sai com /wa_on. WAHA fora do
-ar ou sessão ainda iniciando (STARTING: reinício da VPS) contam como erro, sem
-desligar na primeira vez.
+ar ou sessão ainda iniciando (STARTING: reinício da VPS) contam como erro, no
+máximo um a cada 5 min: só desligam depois de uns 10 min parados.
+
+Desligamento (``request_stop``): a mensagem que já está saindo termina; a que
+ainda não saiu volta para a fila.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import html
 import random
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from loguru import logger
@@ -36,6 +43,8 @@ from services.waha import WahaClient, WahaError, sniff_mimetype
 
 MAX_ERRORS = 3
 STATUS_CACHE = timedelta(seconds=60)
+# WAHA fora do ar conta no máximo um erro por intervalo (a rodada é curta).
+OUTAGE_INTERVAL = timedelta(minutes=5)
 TYPING_SECONDS = (2.0, 4.0)
 JITTER = 0.30
 STARTING = "STARTING"
@@ -67,6 +76,8 @@ class WahaGroupSink(Sink):
         self.rng = rng or random.Random()
         self._status: tuple[datetime, str] | None = None
         self._jitter = self._draw_jitter()
+        self._outage_at: datetime | None = None
+        self._stop = asyncio.Event()
 
     def _draw_jitter(self) -> float:
         return self.rng.uniform(1 - JITTER, 1 + JITTER)
@@ -103,6 +114,13 @@ class WahaGroupSink(Sink):
         if errors >= MAX_ERRORS:
             await self._kill(f"{errors} erros seguidos (último: {reason})", now)
 
+    async def _count_outage(self, reason: str, now: datetime) -> None:
+        """Erro por o WAHA estar fora do ar ou iniciando."""
+        if self._outage_at is not None and now - self._outage_at < OUTAGE_INTERVAL:
+            return
+        self._outage_at = now
+        await self._count_error(reason, now)
+
     # --- sessão ---
     async def _session_status(self, now: datetime) -> str:
         """Status da sessão, com cache de 60 s. O que foi visto fica no banco (saúde/dashboard)."""
@@ -125,10 +143,12 @@ class WahaGroupSink(Sink):
         sent = await wa_state.count_by_group(start_of_local_day(now, settings.timezone))
         if sum(sent.values()) >= limits.per_day:
             return None
-        last = await wa_state.last_by_group()
+        # Tentativa que falhou também espera: 3 falhas não saem em sequência.
+        attempt = await wa_state.last_attempt()
         gap = timedelta(seconds=settings.whatsapp_min_seconds_between * self._jitter)
-        if last and now - max(last.values()) < gap:
+        if attempt is not None and now - attempt < gap:
             return None
+        last = await wa_state.last_by_group()
         group_gap = timedelta(minutes=settings.whatsapp_min_minutes_per_group)
         free = [
             jid for jid in set(settings.whatsapp_groups.values())
@@ -222,23 +242,25 @@ class WahaGroupSink(Sink):
 
         if status_error is not None:
             if status_error.transient:
-                await self._count_error(str(status_error), now)
+                await self._count_outage(str(status_error), now)
             else:
                 await self._kill(f"o WAHA recusou a consulta da sessão: {status_error}", now)
             return 0
         if status == STARTING:
-            await self._count_error("sessão do WhatsApp ainda iniciando (STARTING)", now)
+            await self._count_outage("sessão do WhatsApp ainda iniciando (STARTING)", now)
             return 0
         if status != wa_state.WORKING:
             await self._kill(f"sessão do WhatsApp em {status} (esperado: {wa_state.WORKING})", now)
             return 0
 
         photo = await self._telegram_photo(post)
+        if self._stop.is_set():
+            return 0
         if not await self._move(post.id, "pending", status="sending", sending_at=now):
             return 0  # rejeitado ou expirado neste instante
         await self._type(post)
-        if await wa_state.get_kill() is not None:
-            # /wa_off durante a digitação: nada saiu ainda, o post volta para a fila.
+        if self._stop.is_set() or await wa_state.get_kill() is not None:
+            # Desligamento ou /wa_off durante a digitação: nada saiu ainda, o post volta para a fila.
             await self._move(post.id, "sending", status="pending", sending_at=None)
             return 0
         return await self._deliver(post, photo, now)
@@ -285,6 +307,26 @@ class WahaGroupSink(Sink):
         )
         return len(ids)
 
+    # --- laço ---
+    @staticmethod
+    async def _guard(step: Callable[[], Awaitable[int]]) -> None:
+        """Um erro inesperado não derruba o laço."""
+        try:
+            await step()
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"Erro no envio ao WhatsApp: {type(exc).__name__}: {exc}")
+
+    async def run_loop(self) -> None:
+        """Roda até ``request_stop``."""
+        await self._guard(self.recover_interrupted)
+        while not self._stop.is_set():
+            await self._guard(self.process)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), settings.whatsapp_tick_seconds)
+
+    def request_stop(self) -> None:
+        self._stop.set()
+
     # --- comandos do admin ---
     async def cmd_off(self, arg: str) -> str:
         await wa_state.set_kill(arg.strip() or "desligado pelo admin", by="admin", notified=True)
@@ -299,6 +341,7 @@ class WahaGroupSink(Sink):
 
     async def cmd_on(self, _: str) -> str:
         await wa_state.clear_kill()
+        self._outage_at = None
         status = await self._fresh_status()
         if status != wa_state.WORKING:
             return (f"⚠️ Kill switch removido, mas a sessão está: {status}. "

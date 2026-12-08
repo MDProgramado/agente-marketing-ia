@@ -77,11 +77,11 @@ sempre o **menor** entre o configurado e:
 | 8 a 14 | 4 | 16 |
 | depois | o configurado | o configurado |
 
-Sai no máximo **uma** mensagem por rodada do scheduler
-(`SCHEDULER_INTERVAL_SECONDS`, 600 s). Com esse valor, os 180 s só fazem
-diferença se você diminuir a rodada. Se o seu `.env` já tinha
-`WHATSAPP_MIN_SECONDS_BETWEEN` (do antigo envio com Baileys), o valor antigo
-continua valendo: confira.
+O envio tem laço próprio, independente do Telegram: a cada
+`WHATSAPP_TICK_SECONDS` (30 s) sai no máximo **uma** mensagem, se os limites
+deixarem. Se o seu `.env` já tinha `WHATSAPP_MIN_SECONDS_BETWEEN` ou
+`WHATSAPP_TICK_SECONDS` (do antigo envio com Baileys), os valores antigos
+continuam valendo: confira.
 
 ### Como um post sai
 
@@ -91,6 +91,8 @@ continua valendo: confira.
 - Cupom vencido antes do envio: a mensagem é cancelada.
 - Foto mandada no `/ml`: o agente baixa do Telegram (até 5 MB) e entrega ao WAHA.
   Se não der, a mensagem sai só com o texto.
+- Ao parar o agente (`docker compose stop`, atualização), a mensagem que está
+  saindo termina e as outras ficam na fila.
 - **Nunca reenvia.** Se não der para saber se saiu (queda no meio, timeout), o
   post vira `unknown` e o bot te avisa.
 
@@ -172,7 +174,8 @@ Liga sozinho, te avisa uma vez e **só sai com `/wa_on`** (sobrevive a reinício
 - na hora, se a sessão não estiver `WORKING` quando houver algo a enviar, ou se
   a chave da API estiver errada;
 - depois de **3 erros seguidos**. WAHA fora do ar e sessão `STARTING` contam
-  aqui, para um reinício da VPS não desligar tudo.
+  aqui, no máximo um erro a cada 5 min: só desligam depois de uns 10 min, para
+  um reinício da VPS não desligar tudo.
 
 O health check (dashboard e Hermes) alerta com o kill switch ligado, a sessão
 caída ou mais de 24 h sem envio com posts na fila.
@@ -216,8 +219,8 @@ O serviço `whatsapp` (Baileys) foi removido. Com `WHATSAPP_AUTO=true` ainda no
    docker volume ls -q | grep -E '_wa_(auth|exchange)$' | xargs -r docker volume rm
    ```
 3. Apague do `.env`: `WHATSAPP_AUTO`, `WHATSAPP_TARGET_JID`,
-   `WHATSAPP_MAX_MESSAGES_PER_DAY`, `WHATSAPP_TICK_SECONDS`,
-   `WHATSAPP_MAX_RECONNECTS`, `LOG_LEVEL` e `WA_DIR`.
+   `WHATSAPP_MAX_MESSAGES_PER_DAY`, `WHATSAPP_MAX_RECONNECTS`, `LOG_LEVEL` e
+   `WA_DIR`.
 
 ## O que não foi testado
 

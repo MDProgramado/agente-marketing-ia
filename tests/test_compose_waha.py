@@ -64,6 +64,12 @@ def test_chave_da_api_so_no_agente():
         assert "WAHA_API_KEY" not in (service.get("environment") or {}), name
 
 
+def test_agente_tem_tempo_de_terminar_o_envio_ao_parar():
+    from core.agent import WAHA_STOP_SECONDS
+
+    assert int(SERVICES["agent"]["stop_grace_period"].removesuffix("s")) > WAHA_STOP_SECONDS
+
+
 def test_exemplo_do_waha_sem_valores():
     names = _names(".env.waha.example")
     assert set(names) == PANEL_VARS | {"WAHA_API_KEY"}
