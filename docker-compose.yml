@@ -16,6 +16,13 @@
 # .env.coupons, que o agente NÃO carrega: o agente nunca vê a sessão e o
 # leitor nunca vê o banco nem o token do bot. Trocam arquivos pelo volume
 # coupons.
+#
+# waha (opcional, NÃO OFICIAL): só sobe com
+#   docker compose --profile waha up -d
+# API HTTP do WhatsApp (https://waha.devlike.pro, motor GOWS) usada pelo agente
+# com WHATSAPP_MODE=waha (docs/WHATSAPP.md). A sessão do WhatsApp fica SÓ no
+# volume dele; o agente só tem a chave da API (WAHA_API_KEY, no .env). O painel
+# escuta em 127.0.0.1:3000: acesse por túnel SSH, nunca exponha na internet.
 
 x-app: &app
   build: .
@@ -156,6 +163,39 @@ services:
       retries: 3
       start_period: 90s
 
+  waha:
+    profiles: ["waha"]
+    # Versão fixa, motor GOWS (sem navegador), amd64. VPS ARM: gows-arm-2026.11.1.
+    image: devlikeapro/waha:gows-2026.11.1
+    # Só o .env.waha (chave da API e senhas do painel e do swagger); nada do .env do agente.
+    env_file:
+      - path: .env.waha
+        required: false
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: GOWS
+      # Sessão volta sozinha depois de reiniciar o container ou a VPS.
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      # Só enviamos: não baixa a mídia recebida (memória e disco).
+      WAHA_EVENTS_DOWNLOAD_MEDIA: "False"
+    volumes:
+      - waha_sessions:/app/.sessions
+    ports:
+      - "127.0.0.1:3000:3000"
+    mem_limit: 300m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      # /ping não pede a chave da API.
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/ping"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
   hermes:
     # Operador opcional (docs/HERMES.md): docker compose --profile hermes up -d
     profiles: ["hermes"]
@@ -194,5 +234,7 @@ volumes:
   wa_exchange:
   # Sessão do WhatsApp (pareamento). Apague para desparear.
   wa_auth:
+  # Sessão do WhatsApp no WAHA (login por QR). SEGREDO; apague para desparear.
+  waha_sessions:
   # Inbox de mensagens do canal de cupons (coupon_reader -> agent), sem o banco.
   coupons:
