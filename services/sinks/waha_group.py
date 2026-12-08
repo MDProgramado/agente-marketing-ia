@@ -32,13 +32,14 @@ from core.scheduler import FLASH, in_posting_window, start_of_local_day
 from models.db import ScheduledPost
 from services.sinks.base import Sink
 from services.telegram import TelegramError, TelegramService
-from services.waha import WahaClient, WahaError
+from services.waha import WahaClient, WahaError, sniff_mimetype
 
 MAX_ERRORS = 3
 STATUS_CACHE = timedelta(seconds=60)
 TYPING_SECONDS = (2.0, 4.0)
 JITTER = 0.30
 STARTING = "STARTING"
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
 
 
 def group_names() -> dict[str, str]:
@@ -47,6 +48,10 @@ def group_names() -> dict[str, str]:
     for niche, jid in settings.whatsapp_groups.items():
         names.setdefault(jid, []).append(niche)
     return {jid: "/".join(niches) for jid, niches in names.items()}
+
+
+def _is_url(image: str) -> bool:
+    return image.startswith(("https://", "http://"))
 
 
 class WahaGroupSink(Sink):
@@ -161,11 +166,34 @@ class WahaGroupSink(Sink):
             await session.commit()
         return result.rowcount == 1
 
-    async def send(self, post: ScheduledPost) -> str:  # type: ignore[override]
+    async def _telegram_photo(self, post: ScheduledPost) -> tuple[bytes, str] | None:
+        """(bytes, mimetype) da foto mandada no /ml, que é um file_id do Telegram.
+
+        O WAHA só baixa URL, e a do Telegram tem o token do bot: quem baixa é o
+        agente. None (o post sai só com texto) se não houver foto ou ela falhar.
+        """
+        if not post.image_url or _is_url(post.image_url):
+            return None
+        try:
+            data = await self.telegram.download_file(post.image_url, MAX_PHOTO_BYTES)
+            mimetype = sniff_mimetype(data)
+            if mimetype is None:
+                raise TelegramError("a foto não é JPEG nem PNG")
+        except Exception as exc:  # noqa: BLE001
+            # De erro inesperado, só o tipo: a mensagem poderia trazer a URL com o token.
+            reason = str(exc) if isinstance(exc, TelegramError) else type(exc).__name__
+            logger.warning(f"WhatsApp: post {post.id} vai só com texto, a foto não pôde ser usada ({reason})")
+            return None
+        return data, mimetype
+
+    async def send(  # type: ignore[override]
+        self, post: ScheduledPost, photo: tuple[bytes, str] | None = None
+    ) -> str:
         """Envia foto + legenda (ou só texto, sem imagem). Retorna o id da mensagem."""
-        # Foto mandada no /ml é um file_id do Telegram: o WAHA só baixa URL.
-        if post.image_url.startswith("https://"):
+        if _is_url(post.image_url):
             return await self.client.send_image(post.channel_id, post.image_url, post.caption)
+        if photo is not None:
+            return await self.client.send_image_data(post.channel_id, *photo, post.caption)
         return await self.client.send_text(post.channel_id, post.caption)
 
     async def _type(self, post: ScheduledPost) -> None:
@@ -205,6 +233,7 @@ class WahaGroupSink(Sink):
             await self._kill(f"sessão do WhatsApp em {status} (esperado: {wa_state.WORKING})", now)
             return 0
 
+        photo = await self._telegram_photo(post)
         if not await self._move(post.id, "pending", status="sending", sending_at=now):
             return 0  # rejeitado ou expirado neste instante
         await self._type(post)
@@ -212,12 +241,12 @@ class WahaGroupSink(Sink):
             # /wa_off durante a digitação: nada saiu ainda, o post volta para a fila.
             await self._move(post.id, "sending", status="pending", sending_at=None)
             return 0
-        return await self._deliver(post, now)
+        return await self._deliver(post, photo, now)
 
-    async def _deliver(self, post: ScheduledPost, now: datetime) -> int:
+    async def _deliver(self, post: ScheduledPost, photo: tuple[bytes, str] | None, now: datetime) -> int:
         self._jitter = self._draw_jitter()
         try:
-            message_id = await self.send(post)
+            message_id = await self.send(post, photo)
         except Exception as exc:  # noqa: BLE001
             known = isinstance(exc, WahaError)
             # Erro inesperado também é incerto: nunca reenvia.
