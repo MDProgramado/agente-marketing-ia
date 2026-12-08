@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD_VARS = {
     "DATABASE_URL", "DASHBOARD_USER", "DASHBOARD_PASSWORD", "TELEGRAM_CHANNELS",
     "HEARTBEAT_PATH", "SHOPEE_ERROR_ALERT_THRESHOLD", "ML_ERROR_ALERT_THRESHOLD",
-    "COUPONS_ENABLED", "COUPONS_DIR",
+    "COUPONS_ENABLED", "COUPONS_DIR", "WHATSAPP_MODE", "WHATSAPP_GROUPS",
 }
 
 SCRIPT = """
@@ -58,6 +58,8 @@ def test_dashboard_sobe_com_o_conjunto_minimo(tmp_path):
         "HEARTBEAT_PATH": "",
         "SHOPEE_ERROR_ALERT_THRESHOLD": "3",
         "ML_ERROR_ALERT_THRESHOLD": "3",
+        "WHATSAPP_MODE": "waha",
+        "WHATSAPP_GROUPS": "",
     }
     out = subprocess.run(
         [sys.executable, "-c", SCRIPT], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120

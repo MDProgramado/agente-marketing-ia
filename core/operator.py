@@ -16,12 +16,13 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, update
+from sqlalchemy import case, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from config.niches import NICHES
 from config.settings import engine, settings
+from core import wa_state
 from core.health import marketplace_errors, problems, published_since
 from models.db import AuditLog, ChannelPause, ProductPerformance, ScheduledPost, WhatsAppBatch
 from services.coupons import add_coupon as _add_coupon
@@ -112,6 +113,7 @@ async def get_stats(now: datetime | None = None) -> dict[str, Any]:
             select(ChannelPause).where(ChannelPause.paused_until > now)
         )).scalars().all()
     errors, _ = await marketplace_errors("shopee")
+    kill = await wa_state.get_kill()
     return {
         "posts_by_status": by_status,
         "published_last_24h": await published_since(now - timedelta(hours=24)),
@@ -121,6 +123,12 @@ async def get_stats(now: datetime | None = None) -> dict[str, Any]:
         "commission_completed": round(float(done), 2),
         "commission_pending": round(float(pending), 2),
         "whatsapp_batches_to_post": wa_to_post,
+        "whatsapp_sent_last_24h_by_group": await wa_state.published_by_group(now - timedelta(hours=24)),
+        "whatsapp_kill_switch": {
+            "on": kill is not None,
+            "reason": kill.reason if kill else None,
+            "since": kill.at if kill else None,
+        },
         "paused_channels": {_niche_name(p.channel_id): _iso(p.paused_until) for p in paused},
         "shopee_consecutive_errors": errors,
         "problems": await problems(now),
@@ -199,11 +207,16 @@ async def approve_post(post_id: int, now: datetime | None = None) -> dict[str, A
             .values(status="pending", scheduled_time=now)
         )
         if result.rowcount == 1:
-            # Libera o item do WhatsApp ligado a este post.
+            # Libera o item do WhatsApp ligado a este post: o de grupo (WAHA) vai
+            # para a fila de envio, o da fila assistida espera o lote. Decide pelo
+            # destino do item: o Hermes chama isto sem o .env do agente.
             await session.execute(
                 update(ScheduledPost)
                 .where(ScheduledPost.parent_post_id == post_id, ScheduledPost.status == "wa_held")
-                .values(status="wa_queued", created_at=now)
+                .values(
+                    status=case((ScheduledPost.channel_id.like("%@g.us"), "pending"), else_="wa_queued"),
+                    created_at=now, scheduled_time=now,
+                )
             )
         await session.commit()
         if result.rowcount != 1:
@@ -231,7 +244,7 @@ async def reject_post(post_id: int, reason: str = "") -> dict[str, Any]:
                 update(ScheduledPost)
                 .where(
                     ScheduledPost.parent_post_id == post_id,
-                    ScheduledPost.status.in_(("wa_held", "wa_queued")),
+                    ScheduledPost.status.in_(("wa_held", "wa_queued", "pending")),
                 )
                 .values(status="rejected")
             )

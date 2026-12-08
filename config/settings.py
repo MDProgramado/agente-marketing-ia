@@ -1,12 +1,44 @@
 """Configuração centralizada do agente de marketing."""
 import json
-from typing import Annotated, Any
+import re
+from datetime import date
+from typing import Annotated, Any, Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
+
+_GROUP_JID = re.compile(r"^\d+(-\d+)?@g\.us$")
+
+
+def _parse_json_map(value: Any, name: str, example: str, hint: str) -> Any:
+    """Texto do .env com JSON {"nicho": "id"} → dict, com erro legível."""
+    if not isinstance(value, str):
+        return value
+    if not value.strip():
+        return {}
+    if "…" in value or "..." in value:
+        raise ValueError(f"{name} ainda tem o texto de exemplo ('…' ou '...'). {hint}")
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"{name} não é JSON válido ({exc.msg}, posição {exc.pos}). "
+            f"Formato: {example} (aspas duplas, numa linha, sem vírgula sobrando)."
+        ) from None
+    if not isinstance(parsed, dict):
+        raise ValueError(f'{name} deve ser um objeto JSON, ex.: {example}')
+    return parsed
+
+
+def _check_niches(value: dict[str, str], name: str) -> None:
+    from config.niches import NICHES
+
+    desconhecidos = sorted(set(value) - set(NICHES))
+    if desconhecidos:
+        raise ValueError(f"{name} tem nichos desconhecidos {desconhecidos}; válidos: {sorted(NICHES)}")
 
 
 class Settings(BaseSettings):
@@ -60,15 +92,32 @@ class Settings(BaseSettings):
     whatsapp_digest_hours: Annotated[list[int], NoDecode] = [9, 13, 19]
     whatsapp_item_ttl_hours: int = 24
     whatsapp_digest_title: str = "🔥 *Ofertas de {nicho}* — {data}"
-    # Envio automático NÃO OFICIAL (serviço isolado whatsapp_sender, Baileys).
-    # Desligado por padrão; exige WHATSAPP_ENABLED e um número dedicado.
-    whatsapp_auto: bool = False
-    # Diretório trocado com o serviço (no compose: volume /app/data/wa).
-    wa_dir: str = "data/wa"
+    # Descontinuada (envio com Baileys, substituído por WHATSAPP_MODE=waha); lida só para avisar.
+    whatsapp_auto: str = ""
     whatsapp_digest_footer: str = (
         "_Links de afiliado: posso receber comissão pelas compras, sem custo extra para você. "
         "Preços e estoque podem mudar a qualquer momento._"
     )
+
+    # Modo do WhatsApp: "fila" (assistida, acima; liga com WHATSAPP_ENABLED) ou
+    # "waha" (cada oferta vira uma mensagem no grupo do nicho, NÃO OFICIAL).
+    whatsapp_mode: Literal["fila", "waha"] = "fila"
+    # Grupos por nicho: JSON {"nicho": "1203...@g.us"} (scripts/waha_groups.py).
+    # Nicho sem grupo não vai para o WhatsApp.
+    whatsapp_groups: Annotated[dict[str, str], NoDecode] = {}
+    whatsapp_max_per_group_per_day: int = 6
+    whatsapp_max_per_day: int = 30
+    whatsapp_min_minutes_per_group: int = 30
+    # Entre quaisquer dois envios, com variação aleatória de ±30%.
+    whatsapp_min_seconds_between: int = 180
+    # Início do aquecimento do número (AAAA-MM-DD); vazio = sem aquecimento.
+    whatsapp_warmup_start: date | None = None
+
+    # WAHA (API HTTP do WhatsApp, container próprio; docs/WHATSAPP.md). O agente
+    # só tem a chave da API: a sessão do WhatsApp fica no container do WAHA.
+    waha_url: str = "http://waha:3000"
+    waha_api_key: str = ""
+    waha_session: str = "default"
 
     # Dashboard (HTTP Basic). Sem senha o dashboard não sobe.
     dashboard_user: str = "admin"
@@ -202,42 +251,62 @@ class Settings(BaseSettings):
     @field_validator("telegram_channels", mode="before")
     @classmethod
     def _parse_channels(cls, value: Any) -> Any:
-        if not isinstance(value, str):
-            return value
-        if not value.strip():
-            return {}
-        if "…" in value or "..." in value:
-            raise ValueError(
-                "TELEGRAM_CHANNELS ainda tem o texto de exemplo ('…' ou '...'). Troque pelos chat_id "
-                'reais, ex.: {"pet":"-1001234567890"}. Rode: python scripts/debug_telegram.py'
-            )
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"TELEGRAM_CHANNELS não é JSON válido ({exc.msg}, posição {exc.pos}). "
-                'Formato: {"pet":"-1001234567890","tecnologia":"-1009876543210"} '
-                "(aspas duplas, numa linha, sem vírgula sobrando)."
-            ) from None
-        if not isinstance(parsed, dict):
-            raise ValueError('TELEGRAM_CHANNELS deve ser um objeto JSON: {"nicho": "chat_id"}')
-        return parsed
+        return _parse_json_map(
+            value, "TELEGRAM_CHANNELS", '{"pet":"-1001234567890","tecnologia":"-1009876543210"}',
+            'Troque pelos chat_id reais, ex.: {"pet":"-1001234567890"}. Rode: python scripts/debug_telegram.py',
+        )
 
     @field_validator("telegram_channels")
     @classmethod
     def _niches_conhecidos(cls, value: dict[str, str]) -> dict[str, str]:
-        from config.niches import NICHES
-
-        desconhecidos = sorted(set(value) - set(NICHES))
-        if desconhecidos:
-            raise ValueError(
-                f"TELEGRAM_CHANNELS tem nichos desconhecidos {desconhecidos}; "
-                f"válidos: {sorted(NICHES)}"
-            )
+        _check_niches(value, "TELEGRAM_CHANNELS")
         vazios = sorted(k for k, v in value.items() if not str(v).strip())
         if vazios:
             raise ValueError(f"TELEGRAM_CHANNELS sem chat_id para {vazios}")
         return {k: str(v).strip() for k, v in value.items()}
+
+    @field_validator("whatsapp_mode", mode="before")
+    @classmethod
+    def _modo_whatsapp(cls, value: Any) -> Any:
+        # WHATSAPP_MODE= (vazio no .env) é o mesmo que não definir.
+        if isinstance(value, str):
+            return value.strip().lower() or "fila"
+        return value
+
+    @field_validator("whatsapp_groups", mode="before")
+    @classmethod
+    def _parse_grupos(cls, value: Any) -> Any:
+        return _parse_json_map(
+            value, "WHATSAPP_GROUPS", '{"pet":"120363000000000000@g.us"}',
+            "Troque pelos ids reais dos grupos. Rode: python scripts/waha_groups.py",
+        )
+
+    @field_validator("whatsapp_groups")
+    @classmethod
+    def _grupos_validos(cls, value: dict[str, str]) -> dict[str, str]:
+        _check_niches(value, "WHATSAPP_GROUPS")
+        value = {k: str(v).strip() for k, v in value.items()}
+        invalidos = sorted(k for k, v in value.items() if not _GROUP_JID.match(v))
+        if invalidos:
+            raise ValueError(
+                f"WHATSAPP_GROUPS: id de grupo inválido em {invalidos}; "
+                'o formato é "120363000000000000@g.us" (rode: python scripts/waha_groups.py)'
+            )
+        return value
+
+    @field_validator("whatsapp_warmup_start", mode="before")
+    @classmethod
+    def _aquecimento_vazio(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("whatsapp_min_minutes_per_group", "whatsapp_min_seconds_between")
+    @classmethod
+    def _intervalo_whatsapp(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("WHATSAPP_MIN_MINUTES_PER_GROUP e WHATSAPP_MIN_SECONDS_BETWEEN não podem ser negativos")
+        return value
 
     @field_validator("posting_hours_start", "posting_hours_end")
     @classmethod
@@ -305,6 +374,7 @@ class Settings(BaseSettings):
         "price_history_min_points", "price_history_window_days", "price_ref_min_basis_points",
         "max_posts_per_cycle", "max_posts_per_channel_per_day", "pending_ttl_hours", "approval_ttl_hours",
         "repost_cooldown_days", "price_history_retention_days",
+        "whatsapp_max_per_group_per_day", "whatsapp_max_per_day", "whatsapp_item_ttl_hours",
     )
     @classmethod
     def _positivo(cls, value: int) -> int:

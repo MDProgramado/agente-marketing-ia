@@ -17,7 +17,7 @@ COPY . .
 # já nasce do UID 1000: o volume coupons (compartilhado com o coupon_reader)
 # herda o dono se o agente subir primeiro.
 RUN useradd --create-home --uid 1000 app \
-    && mkdir -p /app/data /app/data/wa /app/data/coupons \
+    && mkdir -p /app/data /app/data/coupons \
     && chown -R app:app /app/data
 USER app
 

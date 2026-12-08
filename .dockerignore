@@ -8,11 +8,11 @@ data/
 videos/
 .env
 .env.coupons
+.env.waha
 __pycache__/
 *.bak
 .git
 hermes-data/
-whatsapp_sender/node_modules/
 ml_service/
 coupon_reader/
 chrome-perfil/

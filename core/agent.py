@@ -53,9 +53,10 @@ from services.scoring import (
     calculate_score,
 )
 from services.shopee import ShopeeService
+from services.sinks.waha_group import WahaGroupSink
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
-from services.sinks.whatsapp_unofficial import WhatsAppUnofficialSink
 from services.telegram import TelegramService
+from services.waha import WahaClient
 from services.whatsapp_format import format_offer_whatsapp
 
 
@@ -136,28 +137,41 @@ class MarketingAgent:
         self.shopee = ShopeeService()
         self.caption = CaptionService(openai_client, settings.llm_model)
         self.telegram = TelegramService(self.http_client)
+        self.waha = self._waha_sink(self.telegram)
         self.whatsapp: WhatsAppQueueSink | None = None
-        if settings.whatsapp_enabled:
+        # Fila assistida só no modo "fila": no modo "waha" a oferta vai direto ao grupo.
+        if settings.whatsapp_enabled and self.waha is None:
             if not settings.admin_chat_id:
                 raise ConfigError("WHATSAPP_ENABLED=true exige ADMIN_CHAT_ID (chat que recebe os lotes)")
             self.whatsapp = WhatsAppQueueSink(self.telegram)
-        self.whatsapp_auto: WhatsAppUnofficialSink | None = None
-        if settings.whatsapp_auto:
-            if self.whatsapp is None:
-                raise ConfigError("WHATSAPP_AUTO=true exige WHATSAPP_ENABLED=true (só envia lotes do digest)")
-            self.whatsapp_auto = WhatsAppUnofficialSink(self.telegram)
-        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, whatsapp_auto=self.whatsapp_auto)
+        if settings.whatsapp_auto.strip().lower() in {"true", "1", "yes", "on"}:
+            logger.warning(
+                "WHATSAPP_AUTO foi descontinuada e está sendo ignorada: o envio com Baileys foi removido. "
+                "Apague-a do .env; para enviar aos grupos, use WHATSAPP_MODE=waha (docs/WHATSAPP.md)."
+            )
+        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, waha=self.waha)
         self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
         # Mercado Livre: automático pelo ml_service quando configurado (que também
         # aceita as ofertas do /ml); senão só o /ml manual do admin.
         self.extra_adapters: dict[str, MarketplaceAdapter] = {SOURCE_ML: self._ml_adapter()}
         if self.admin_bot:
             self.admin_bot.register("ml", self._cmd_ml)
-        if self.admin_bot and self.whatsapp_auto:
-            self.admin_bot.register("wa_off", self.whatsapp_auto.cmd_off)
-            self.admin_bot.register("wa_on", self.whatsapp_auto.cmd_on)
-            self.admin_bot.register("wa_status", self.whatsapp_auto.cmd_status)
+        if self.admin_bot and self.waha:
+            self.admin_bot.register("wa_off", self.waha.cmd_off)
+            self.admin_bot.register("wa_on", self.waha.cmd_on)
+            self.admin_bot.register("wa_status", self.waha.cmd_status)
         self.metrics = MetricsJob(self.shopee)
+
+    @staticmethod
+    def _waha_sink(telegram: TelegramService) -> WahaGroupSink | None:
+        """Envio aos grupos do WhatsApp (só com WHATSAPP_MODE=waha)."""
+        if settings.whatsapp_mode != "waha":
+            return None
+        missing = [n for n in ("waha_url", "waha_api_key", "whatsapp_groups", "admin_chat_id")
+                   if not getattr(settings, n)]
+        if missing:
+            raise ConfigError(f"WHATSAPP_MODE=waha exige no .env: {', '.join(m.upper() for m in missing)}")
+        return WahaGroupSink(telegram, WahaClient(settings.waha_url, settings.waha_api_key, settings.waha_session))
 
     @staticmethod
     def _ml_adapter() -> MarketplaceAdapter:
@@ -450,9 +464,10 @@ class MarketingAgent:
                 f"[DRY-RUN] Postaria em {channel_id} (nicho {niche}): {offer.title} | "
                 f"score {score} | promoção={promo} | sub_ids={sub_ids}\n{caption}"
             )
-            if getattr(self, "whatsapp", None) is not None:
+            wa_channel = self._whatsapp_channel(niche)
+            if wa_channel:
                 wa_text = format_offer_whatsapp(offer, copy, link)
-                logger.info(f"[DRY-RUN] Fila do WhatsApp ({niche}), texto do item:\n{wa_text}")
+                logger.info(f"[DRY-RUN] WhatsApp ({wa_channel}), texto do item:\n{wa_text}")
             return True
 
         post_id = await self._create_draft(offer, niche, channel_id, now=now)
@@ -485,19 +500,26 @@ class MarketingAgent:
         await self._queue_whatsapp(offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval")
         return True
 
+    def _whatsapp_channel(self, niche: str) -> str | None:
+        """Destino da oferta no WhatsApp: grupo do nicho (modo waha), "wa:<nicho>" (fila) ou None."""
+        if settings.whatsapp_mode == "waha":
+            return settings.whatsapp_groups.get(niche)
+        return f"wa:{niche}" if getattr(self, "whatsapp", None) is not None else None
+
     async def _queue_whatsapp(
         self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False
     ) -> int | None:
-        """Item da fila assistida do WhatsApp: link curto PRÓPRIO (sub_ids "wa").
+        """Item do WhatsApp (grupo do nicho ou fila assistida): link curto PRÓPRIO (sub_ids "wa").
 
         Com ``held=True`` (post do Telegram aguardando aprovação) o item fica em
         ``wa_held`` e só entra na fila quando o post for aprovado (approve_post);
         rejeição ou expiração do post cancelam o item junto.
         """
-        sink = getattr(self, "whatsapp", None)
-        if sink is None:
+        channel_id = self._whatsapp_channel(niche)
+        if channel_id is None:
+            logger.debug(f"Nicho '{niche}' sem destino no WhatsApp: {offer.title}")
             return None
-        post_id = await self._create_draft(offer, niche, f"wa:{niche}", destination="whatsapp")
+        post_id = await self._create_draft(offer, niche, channel_id, destination="whatsapp")
         sub_ids = self._sub_ids(niche, post_id, destination="wa")
         link = await self._resolve_affiliate_link(offer, sub_ids)
         async with AsyncSession(engine) as session:
@@ -524,7 +546,13 @@ class MarketingAgent:
                 await session.commit()
             logger.info(f"⏸️ Oferta {post_id} do WhatsApp aguardando a aprovação do post {parent_post_id}")
             return post_id
-        await sink.send(post)
+        if settings.whatsapp_mode == "waha":
+            async with AsyncSession(engine) as session:
+                group_post = await session.get(ScheduledPost, post_id)
+                group_post.status = "pending"
+                await session.commit()
+        else:
+            await self.whatsapp.send(post)
         logger.info(f"🟢 Oferta {post_id} na fila do WhatsApp ({niche})")
         return post_id
 
@@ -771,3 +799,5 @@ class MarketingAgent:
         await self.shopee.aclose()
         for adapter in getattr(self, "extra_adapters", {}).values():
             await adapter.aclose()
+        if getattr(self, "waha", None) is not None:
+            await self.waha.client.aclose()

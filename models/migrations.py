@@ -308,6 +308,11 @@ def _m011_lote_unico_por_horario(conn: Connection) -> None:
     ))
 
 
+def _m014_mensagem_do_whatsapp(conn: Connection) -> None:
+    """scheduled_posts ganha wa_message_id (id da mensagem no grupo do WhatsApp)."""
+    _add_missing_columns(conn, "scheduled_posts", {"wa_message_id": "VARCHAR"})
+
+
 # Tabelas temporárias das migrações que reconstroem tabela (CREATE x_new ->
 # copia -> DROP x -> RENAME). O SQLite não desfaz DDL nesse driver, então uma
 # migração interrompida pode deixar a x_new para trás.
@@ -352,6 +357,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (12, "cupons do canal oficial de afiliados do ML", lambda conn: None),
     # 13: cache de nicho por item_id é tabela nova (create_all); nada a migrar.
     (13, "cache de classificacao de nicho por item_id", lambda conn: None),
+    (14, "id da mensagem no grupo do WhatsApp", _m014_mensagem_do_whatsapp),
 ]
 
 

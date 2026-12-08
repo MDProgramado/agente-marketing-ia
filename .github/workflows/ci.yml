@@ -61,26 +61,6 @@ jobs:
       - name: Módulos importam com o Telethon do lock
         run: python -c "import coupon_reader.__main__, coupon_reader.login, coupon_reader.list_channels; import telethon"
 
-  whatsapp-sender:
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: whatsapp_sender
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version: "22"
-      - name: Confere versões e hashes fixados no lock
-        run: node scripts/verify-lock.mjs
-      - name: Instala (npm ci confere o sha512 de cada pacote)
-        run: |
-          # libsignal vem do GitHub (commit fixo no lock); o lock guarda o endereço ssh.
-          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
-          npm ci
-      - name: Testes das regras (sem WhatsApp real)
-        run: npm test
-
   gitleaks:
     runs-on: ubuntu-24.04
     permissions:

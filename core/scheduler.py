@@ -17,6 +17,10 @@ Duas pistas por canal, no máximo um post por canal por rodada:
   * normal: no máximo MAX_POSTS_PER_CHANNEL_PER_DAY por dia (no fuso
     configurado) e intervalo mínimo entre posts normais.
 As duas respeitam a janela de horário de postagem.
+
+Os posts dos grupos do WhatsApp (WHATSAPP_MODE=waha) usam os mesmos status e
+saem pelo ``WahaGroupSink``, chamado a cada rodada com limites próprios; aqui
+eles só expiram (WHATSAPP_ITEM_TTL_HOURS, cupom vencido, relâmpago).
 """
 from __future__ import annotations
 
@@ -68,14 +72,14 @@ def start_of_local_day(now: datetime, tz: str) -> datetime:
 class SchedulerService:
     """Processa posts pendentes respeitando limites por canal."""
 
-    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None, whatsapp_auto=None):
+    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None, waha=None):
         self.telegram = telegram
         # Geração e entrega separadas: o scheduler só decide QUANDO; o sink entrega.
         self.sink: Sink = sink or TelegramSink(telegram)
         # WhatsAppQueueSink opcional (lotes para o admin), processado no mesmo loop.
         self.whatsapp = whatsapp
-        # WhatsAppUnofficialSink opcional (exporta lotes fechados ao serviço isolado).
-        self.whatsapp_auto = whatsapp_auto
+        # WahaGroupSink opcional (grupos do WhatsApp por nicho).
+        self.waha = waha
 
     # --- Manutenção ---
     async def recover_interrupted(self) -> int:
@@ -100,9 +104,21 @@ class SchedulerService:
                 update(ScheduledPost)
                 .where(
                     ScheduledPost.status == "pending",
+                    ScheduledPost.destination == "telegram",
                     ScheduledPost.deal_kind != FLASH,
                     # scheduled_time: renovado no approve_post (prazo conta da aprovação).
                     ScheduledPost.scheduled_time < limit,
+                )
+                .values(status="expired")
+            )
+            # Grupos do WhatsApp têm prazo próprio (vale mesmo se o modo voltou para "fila").
+            wa_limit = now - timedelta(hours=settings.whatsapp_item_ttl_hours)
+            whatsapp = await session.execute(
+                update(ScheduledPost)
+                .where(
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.destination == "whatsapp",
+                    ScheduledPost.scheduled_time < wa_limit,
                 )
                 .values(status="expired")
             )
@@ -161,7 +177,7 @@ class SchedulerService:
             await session.commit()
         for post_id, code in expired_coupon:
             logger.info(f"🎟️ Post {post_id} cancelado: cupom {code} venceu antes da publicação")
-        return (result.rowcount or 0) + (flash.rowcount or 0) + (coupons.rowcount or 0)
+        return sum(r.rowcount or 0 for r in (result, whatsapp, flash, coupons))
 
     # --- Limites por canal (cada pista conta só os próprios posts) ---
     async def _flash_allows(self, session: AsyncSession, channel_id: str, now: datetime) -> bool:
@@ -331,8 +347,19 @@ class SchedulerService:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
 
+    @staticmethod
+    async def _waha_step(step) -> None:
+        """Erro no WhatsApp nunca atrapalha o Telegram nem o heartbeat."""
+        try:
+            await step()
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"Erro no envio ao WhatsApp: {type(exc).__name__}: {exc}")
+
     async def run_loop(self):
         """Loop infinito: recupera interrompidos uma vez e checa pendentes a cada intervalo."""
+        if self.waha is not None:
+            # Antes do geral, que também marca "unknown", mas sem avisar o admin.
+            await self._waha_step(self.waha.recover_interrupted)
         await self.recover_interrupted()
         if self.whatsapp is not None:
             await self.whatsapp.recover_interrupted()
@@ -341,8 +368,8 @@ class SchedulerService:
                 await self.process_pending_posts()
                 if self.whatsapp is not None:
                     await self.whatsapp.process()
-                if self.whatsapp_auto is not None:
-                    await self.whatsapp_auto.process()
+                if self.waha is not None:
+                    await self._waha_step(self.waha.process)
                 self.write_heartbeat()
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro no scheduler: {exc}")

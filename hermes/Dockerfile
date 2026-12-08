@@ -18,7 +18,7 @@ RUN python3 -m venv /opt/agente-venv \
     && /opt/agente-venv/bin/pip install --no-cache-dir --require-hashes -r requirements-mcp.lock
 
 COPY config ./config
-COPY core/__init__.py core/health.py core/operator.py ./core/
+COPY core/__init__.py core/health.py core/operator.py core/wa_state.py ./core/
 COPY models ./models
 COPY services/__init__.py services/coupons.py ./services/
 COPY services/marketplaces/__init__.py services/marketplaces/base.py ./services/marketplaces/

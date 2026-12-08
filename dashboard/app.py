@@ -60,8 +60,9 @@ def require_auth(credentials: HTTPBasicCredentials = Depends(_basic)) -> str:
 
 
 def _channel_names() -> dict[str, str]:
-    """chat_id → nicho, para exibir o canal de forma legível."""
-    return {chat_id: niche for niche, chat_id in settings.telegram_channels.items()}
+    """chat_id (ou grupo do WhatsApp) → nicho, para exibir o canal de forma legível."""
+    groups = {jid: f"wa:{niche}" for niche, jid in settings.whatsapp_groups.items()}
+    return {**groups, **{chat_id: niche for niche, chat_id in settings.telegram_channels.items()}}
 
 
 def _metrics_by(session: Session, column) -> list[dict]:
