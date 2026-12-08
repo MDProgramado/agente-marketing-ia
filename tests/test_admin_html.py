@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,9 +10,10 @@ from sqlmodel import select
 from config.settings import engine
 from core.admin_bot import AdminBot
 from models.db import WhatsAppBatch
+from services.sinks.waha_group import WahaGroupSink
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
-from services.sinks.whatsapp_unofficial import MAX_ALERT_ATTEMPTS, WhatsAppUnofficialSink
 from services.telegram import TelegramError
+from tests.test_waha_group import FakeWaha
 from tests.test_whatsapp_queue import ADMIN, DIGEST_TIME, FakeTelegram, _queue, _update
 
 # Tags que o Telegram aceita em parse_mode=HTML; qualquer outro "<" quebra a mensagem.
@@ -58,37 +58,15 @@ def test_feito_com_numero_enorme_responde_uso(fresh_db):
     assert len(tg.messages) == 1
 
 
-def test_wa_status_com_motivo_cheio_de_html_chega(fresh_db, tmp_path):
+def test_wa_status_com_motivo_cheio_de_html_chega(fresh_db):
     tg = StrictTelegram()
-    sink = WhatsAppUnofficialSink(tg, wa_dir=str(tmp_path / "wa"), admin_chat_id=ADMIN)
+    sink = WahaGroupSink(tg, FakeWaha(), ADMIN)
     bot = AdminBot(tg, ADMIN)
     bot.register("wa_off", sink.cmd_off)
     bot.register("wa_status", sink.cmd_status)
     run(bot.handle_update(_update("/wa_off ban <x>")))
     run(bot.handle_update(_update("/wa_status", uid=2)))
     assert len(tg.messages) == 2 and "&lt;x&gt;" in tg.messages[1][1]
-
-
-def test_alerta_com_html_e_entregue(fresh_db, tmp_path):
-    tg = StrictTelegram()
-    sink = WhatsAppUnofficialSink(tg, wa_dir=str(tmp_path / "wa"), admin_chat_id=ADMIN)
-    (sink.alerts / "1.json").write_text(json.dumps({"message": "erro <stream> 515"}))
-    assert run(sink.forward_alerts()) == 1
-    assert list(sink.alerts.iterdir()) == []
-
-
-def test_alerta_que_nunca_chega_e_descartado_apos_n_tentativas(fresh_db, tmp_path):
-    class Down(FakeTelegram):
-        async def send_message(self, chat_id, text):
-            raise TelegramError("fora do ar")
-
-    sink = WhatsAppUnofficialSink(Down(), wa_dir=str(tmp_path / "wa"), admin_chat_id=ADMIN)
-    (sink.alerts / "1.json").write_text(json.dumps({"message": "x"}))
-    for _ in range(MAX_ALERT_ATTEMPTS - 1):
-        run(sink.forward_alerts())
-        assert len(list(sink.alerts.iterdir())) == 1
-    run(sink.forward_alerts())
-    assert list(sink.alerts.iterdir()) == []
 
 
 def test_foto_invalida_nao_reenvia_o_texto_do_lote(fresh_db):

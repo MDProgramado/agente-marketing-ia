@@ -72,15 +72,12 @@ def start_of_local_day(now: datetime, tz: str) -> datetime:
 class SchedulerService:
     """Processa posts pendentes respeitando limites por canal."""
 
-    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None, whatsapp_auto=None,
-                 waha=None):
+    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None, waha=None):
         self.telegram = telegram
         # Geração e entrega separadas: o scheduler só decide QUANDO; o sink entrega.
         self.sink: Sink = sink or TelegramSink(telegram)
         # WhatsAppQueueSink opcional (lotes para o admin), processado no mesmo loop.
         self.whatsapp = whatsapp
-        # WhatsAppUnofficialSink opcional (exporta lotes fechados ao serviço isolado).
-        self.whatsapp_auto = whatsapp_auto
         # WahaGroupSink opcional (grupos do WhatsApp por nicho).
         self.waha = waha
 
@@ -371,8 +368,6 @@ class SchedulerService:
                 await self.process_pending_posts()
                 if self.whatsapp is not None:
                     await self.whatsapp.process()
-                if self.whatsapp_auto is not None:
-                    await self.whatsapp_auto.process()
                 if self.waha is not None:
                     await self._waha_step(self.waha.process)
                 self.write_heartbeat()

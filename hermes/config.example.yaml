@@ -22,6 +22,8 @@ mcp_servers:
       TIMEZONE: "America/Sao_Paulo"
       OPERATOR_ACTOR: "hermes"
       HEARTBEAT_PATH: "/app/data/agent_heartbeat"
+      # O mesmo do .env do agente ("fila" ou "waha"): liga os alertas do WhatsApp no get_stats.
+      WHATSAPP_MODE: "fila"
     timeout: 60
     connect_timeout: 30
     # Allowlist das ferramentas DESTE servidor MCP (não afeta as nativas do Hermes).

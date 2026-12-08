@@ -12,7 +12,7 @@ As seis ferramentas do servidor MCP:
 
 | Ferramenta | O que faz |
 |---|---|
-| `get_stats` | posts por status, publicados em 24h por nicho, comissão concluída/pendente, lotes do WhatsApp a postar, canais pausados, problemas |
+| `get_stats` | posts por status, publicados em 24h por nicho, comissão concluída/pendente, WhatsApp (lotes a postar, enviados aos grupos em 24h e kill switch), canais pausados, problemas |
 | `list_pending_posts` | posts do Telegram aguardando aprovação ou na fila |
 | `approve_post` | `awaiting_approval` → fila de publicação |
 | `reject_post` | descarta um post aguardando ou na fila |
@@ -30,6 +30,7 @@ argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
 | `TIMEZONE` | fuso das datas (padrão `America/Sao_Paulo`) |
 | `OPERATOR_ACTOR` | nome gravado no `audit_log` (padrão `hermes`) |
 | `HEARTBEAT_PATH` | arquivo de heartbeat do agente, usado no `get_stats`/saúde |
+| `WHATSAPP_MODE` | `waha` liga os alertas do envio aos grupos do WhatsApp; o mesmo valor do `.env` do agente (ver `docs/WHATSAPP.md`) |
 | `COUPONS_ENABLED`, `COUPONS_DIR` | alertas do `coupon_reader` na saúde. O `docker-compose.yml` já passa os dois ao serviço `hermes` (`COUPONS_ENABLED` vem do `.env`; volume montado só para leitura). Fora do compose, defina `true` e `/app/data/coupons` (ver `docs/CUPONS.md`) |
 
 Ele não vê o token do bot, as chaves da Shopee e da OpenRouter nem a senha do
@@ -180,7 +181,9 @@ Falhas do agente:
 - posts com envio incerto (`unknown`) nas últimas 24h;
 - heartbeat do agente parado há mais de 30 min;
 - com `COUPONS_ENABLED`, heartbeat do `coupon_reader` parado há mais de 15 min
-  e mensagens do canal de cupons em `failed/` (ver `docs/CUPONS.md`).
+  e mensagens do canal de cupons em `failed/` (ver `docs/CUPONS.md`);
+- com `WHATSAPP_MODE=waha`, kill switch ligado, sessão do WhatsApp fora de
+  `WORKING` ou mais de 24h sem envio com posts na fila (ver `docs/WHATSAPP.md`).
 
 O que pede ação sua:
 - canal pausado há mais de `HEALTH_PAUSE_ALERT_HOURS` (24h);

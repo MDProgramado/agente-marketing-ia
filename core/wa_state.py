@@ -184,6 +184,31 @@ async def last_by_group() -> dict[str, datetime]:
     return {channel_id: _utc(at) for channel_id, at in rows}
 
 
+async def published_by_group(since: datetime) -> dict[str, int]:
+    """Mensagens enviadas com sucesso desde ``since``, pelo nicho do grupo."""
+    async with AsyncSession(engine) as session:
+        rows = (await session.execute(
+            select(ScheduledPost.channel_id, func.min(ScheduledPost.niche), func.count(ScheduledPost.id))
+            .where(*IS_GROUP_POST, ScheduledPost.status == "published", ScheduledPost.posted_at >= since)
+            .group_by(ScheduledPost.channel_id)
+        )).all()
+    total: dict[str, int] = {}
+    for channel_id, niche, count in rows:
+        total[niche or channel_id] = total.get(niche or channel_id, 0) + count
+    return total
+
+
+async def idle_since() -> datetime | None:
+    """Último envio com sucesso; sem nenhum, a criação do primeiro post de grupo."""
+    async with AsyncSession(engine) as session:
+        last = (await session.execute(
+            select(func.max(ScheduledPost.posted_at)).where(*IS_GROUP_POST, ScheduledPost.status == "published")
+        )).scalar()
+        if last is None:
+            last = (await session.execute(select(func.min(ScheduledPost.created_at)).where(*IS_GROUP_POST))).scalar()
+    return _utc(last) if last else None
+
+
 async def pending_count() -> int:
     async with AsyncSession(engine) as session:
         return (await session.execute(
