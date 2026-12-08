@@ -110,6 +110,8 @@ class Settings(BaseSettings):
     whatsapp_min_minutes_per_group: int = 30
     # Entre quaisquer dois envios, com variação aleatória de ±30%.
     whatsapp_min_seconds_between: int = 180
+    # Rodada do laço próprio do WhatsApp (independente do scheduler): no máximo 1 envio por rodada.
+    whatsapp_tick_seconds: int = 30
     # Início do aquecimento do número (AAAA-MM-DD); vazio = sem aquecimento.
     whatsapp_warmup_start: date | None = None
 
@@ -375,6 +377,7 @@ class Settings(BaseSettings):
         "max_posts_per_cycle", "max_posts_per_channel_per_day", "pending_ttl_hours", "approval_ttl_hours",
         "repost_cooldown_days", "price_history_retention_days",
         "whatsapp_max_per_group_per_day", "whatsapp_max_per_day", "whatsapp_item_ttl_hours",
+        "whatsapp_tick_seconds",
     )
     @classmethod
     def _positivo(cls, value: int) -> int:

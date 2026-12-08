@@ -184,6 +184,13 @@ async def last_by_group() -> dict[str, datetime]:
     return {channel_id: _utc(at) for channel_id, at in rows}
 
 
+async def last_attempt() -> datetime | None:
+    """Horário da última tentativa de envio a qualquer grupo, mesmo que tenha falhado."""
+    async with AsyncSession(engine) as session:
+        at = (await session.execute(select(func.max(ScheduledPost.sending_at)).where(*IS_GROUP_POST))).scalar()
+    return _utc(at) if at else None
+
+
 async def published_by_group(since: datetime) -> dict[str, int]:
     """Mensagens enviadas com sucesso desde ``since``, pelo nicho do grupo."""
     async with AsyncSession(engine) as session:

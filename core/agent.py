@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import signal
 import weakref
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -58,6 +59,10 @@ from services.sinks.whatsapp_queue import WhatsAppQueueSink
 from services.telegram import TelegramService
 from services.waha import WahaClient
 from services.whatsapp_format import format_offer_whatsapp
+
+# Espera pelo envio ao WhatsApp em andamento no desligamento. Menor que o
+# stop_grace_period do agente no docker-compose.yml.
+WAHA_STOP_SECONDS = 40
 
 
 class ConfigError(RuntimeError):
@@ -149,7 +154,7 @@ class MarketingAgent:
                 "WHATSAPP_AUTO foi descontinuada e está sendo ignorada: o envio com Baileys foi removido. "
                 "Apague-a do .env; para enviar aos grupos, use WHATSAPP_MODE=waha (docs/WHATSAPP.md)."
             )
-        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp, waha=self.waha)
+        self.scheduler = SchedulerService(self.telegram, whatsapp=self.whatsapp)
         self.admin_bot = AdminBot(self.telegram) if settings.admin_chat_id else None
         # Mercado Livre: automático pelo ml_service quando configurado (que também
         # aceita as ofertas do /ml); senão só o /ml manual do admin.
@@ -743,6 +748,22 @@ class MarketingAgent:
         return CouponIngestJob(notify=self.notify_admin, after_run=CouponJob(self).run)
 
     # --- Loop do agente ---
+    @staticmethod
+    def _stop_on_sigterm() -> None:
+        """``docker stop`` (SIGTERM) encerra como o Ctrl+C, passando pelo ``finally`` do ``start``."""
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+        except (NotImplementedError, RuntimeError):
+            pass  # Windows, ou fora da thread principal (testes)
+
+    async def _stop_waha(self, task: asyncio.Task) -> None:
+        """Para o laço do WhatsApp sem deixar post em ``sending``: o envio em andamento termina."""
+        self.waha.request_stop()
+        _, unfinished = await asyncio.wait({task}, timeout=WAHA_STOP_SECONDS)
+        if unfinished:
+            logger.warning("WhatsApp: o envio não terminou a tempo; o post vira 'unknown' na próxima subida")
+            task.cancel()
+
     async def start(self, dry_run: bool = False):
         """Aplica migrações e roda o ciclo + scheduler em background."""
         async with engine.begin() as conn:
@@ -761,6 +782,7 @@ class MarketingAgent:
             logger.info("✅ Dry-run concluído.")
             return
 
+        self._stop_on_sigterm()
         self.scheduler.write_heartbeat()
         scheduler_task = asyncio.create_task(self.scheduler.run_loop())
         metrics_task = asyncio.create_task(self.metrics.run_loop())
@@ -768,6 +790,7 @@ class MarketingAgent:
         watchlist_task = asyncio.create_task(WatchlistJob(self).run_loop())
         admin_task = asyncio.create_task(self.admin_bot.run_loop()) if self.admin_bot else None
         coupon_task = asyncio.create_task(self.coupon_ingest_job().run_loop()) if settings.coupons_enabled else None
+        waha_task = asyncio.create_task(self.waha.run_loop()) if self.waha else None
         try:
             while True:
                 try:
@@ -791,7 +814,11 @@ class MarketingAgent:
                 admin_task.cancel()
             if coupon_task:
                 coupon_task.cancel()
-            await self.aclose()
+            try:
+                if waha_task:
+                    await self._stop_waha(waha_task)
+            finally:
+                await self.aclose()
             logger.info("🔒 Recursos liberados. Agente finalizado.")
 
     async def aclose(self) -> None:

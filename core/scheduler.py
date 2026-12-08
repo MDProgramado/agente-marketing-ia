@@ -18,9 +18,9 @@ Duas pistas por canal, no máximo um post por canal por rodada:
     configurado) e intervalo mínimo entre posts normais.
 As duas respeitam a janela de horário de postagem.
 
-Os posts dos grupos do WhatsApp (WHATSAPP_MODE=waha) usam os mesmos status e
-saem pelo ``WahaGroupSink``, chamado a cada rodada com limites próprios; aqui
-eles só expiram (WHATSAPP_ITEM_TTL_HOURS, cupom vencido, relâmpago).
+Os posts dos grupos do WhatsApp (WHATSAPP_MODE=waha) usam os mesmos status, mas
+saem pelo ``WahaGroupSink``, com laço e limites próprios; aqui eles só expiram
+(WHATSAPP_ITEM_TTL_HOURS, cupom vencido, relâmpago).
 """
 from __future__ import annotations
 
@@ -72,21 +72,24 @@ def start_of_local_day(now: datetime, tz: str) -> datetime:
 class SchedulerService:
     """Processa posts pendentes respeitando limites por canal."""
 
-    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None, waha=None):
+    def __init__(self, telegram: TelegramService, whatsapp=None, sink: Sink | None = None):
         self.telegram = telegram
         # Geração e entrega separadas: o scheduler só decide QUANDO; o sink entrega.
         self.sink: Sink = sink or TelegramSink(telegram)
         # WhatsAppQueueSink opcional (lotes para o admin), processado no mesmo loop.
         self.whatsapp = whatsapp
-        # WahaGroupSink opcional (grupos do WhatsApp por nicho).
-        self.waha = waha
 
     # --- Manutenção ---
     async def recover_interrupted(self) -> int:
-        """Posts presos em ``sending`` viram ``unknown`` (não reenvia)."""
+        """Posts do Telegram presos em ``sending`` viram ``unknown`` (não reenvia).
+
+        Os do WhatsApp ficam com o laço do WahaGroupSink: aqui, um deles pode estar saindo agora.
+        """
         async with AsyncSession(engine) as session:
             result = await session.execute(
-                update(ScheduledPost).where(ScheduledPost.status == "sending").values(status="unknown")
+                update(ScheduledPost)
+                .where(ScheduledPost.status == "sending", ScheduledPost.destination == "telegram")
+                .values(status="unknown")
             )
             await session.commit()
         if result.rowcount:
@@ -347,19 +350,8 @@ class SchedulerService:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
 
-    @staticmethod
-    async def _waha_step(step) -> None:
-        """Erro no WhatsApp nunca atrapalha o Telegram nem o heartbeat."""
-        try:
-            await step()
-        except Exception as exc:  # noqa: BLE001
-            logger.error(f"Erro no envio ao WhatsApp: {type(exc).__name__}: {exc}")
-
     async def run_loop(self):
         """Loop infinito: recupera interrompidos uma vez e checa pendentes a cada intervalo."""
-        if self.waha is not None:
-            # Antes do geral, que também marca "unknown", mas sem avisar o admin.
-            await self._waha_step(self.waha.recover_interrupted)
         await self.recover_interrupted()
         if self.whatsapp is not None:
             await self.whatsapp.recover_interrupted()
@@ -368,8 +360,6 @@ class SchedulerService:
                 await self.process_pending_posts()
                 if self.whatsapp is not None:
                     await self.whatsapp.process()
-                if self.waha is not None:
-                    await self._waha_step(self.waha.process)
                 self.write_heartbeat()
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"Erro no scheduler: {exc}")
