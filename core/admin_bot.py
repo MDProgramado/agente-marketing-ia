@@ -15,11 +15,12 @@ Comandos:
   /rejeitar <id> [motivo]  rejeita o post (e o item do WhatsApp ainda não postado)
   /aprovar_todos aprova só os posts aguardando aprovação vistos no último /pendentes (30 min)
   /ml ...        oferta manual do Mercado Livre (registrado pelo agente; ver docs/MERCADOLIVRE.md)
+  /wa_off [motivo], /wa_on, /wa_status  desliga, religa e mostra o envio aos grupos do
+                 WhatsApp (registrados pelo agente com WHATSAPP_MODE=waha; docs/WHATSAPP.md)
   /ajuda         mostra os comandos
 Os comandos de post reutilizam ``core.operator`` (mesma validação do MCP) e
 ficam no audit_log com actor "admin".
-Comandos extras podem ser registrados com ``AdminBot.register`` (ex.: o kill
-switch do envio automático do WhatsApp).
+Comandos extras podem ser registrados com ``AdminBot.register``.
 """
 from __future__ import annotations
 
@@ -56,6 +57,7 @@ _USAGE = {
     "ver": "<id>",
     "aprovar": "<id>",
     "rejeitar": "<id> [motivo]",
+    "wa_off": "[motivo]",
 }
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.S)
 

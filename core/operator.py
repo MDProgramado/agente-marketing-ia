@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, update
+from sqlalchemy import case, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -199,11 +199,16 @@ async def approve_post(post_id: int, now: datetime | None = None) -> dict[str, A
             .values(status="pending", scheduled_time=now)
         )
         if result.rowcount == 1:
-            # Libera o item do WhatsApp ligado a este post.
+            # Libera o item do WhatsApp ligado a este post: o de grupo (WAHA) vai
+            # para a fila de envio, o da fila assistida espera o lote. Decide pelo
+            # destino do item: o Hermes chama isto sem o .env do agente.
             await session.execute(
                 update(ScheduledPost)
                 .where(ScheduledPost.parent_post_id == post_id, ScheduledPost.status == "wa_held")
-                .values(status="wa_queued", created_at=now)
+                .values(
+                    status=case((ScheduledPost.channel_id.like("%@g.us"), "pending"), else_="wa_queued"),
+                    created_at=now, scheduled_time=now,
+                )
             )
         await session.commit()
         if result.rowcount != 1:
@@ -231,7 +236,7 @@ async def reject_post(post_id: int, reason: str = "") -> dict[str, Any]:
                 update(ScheduledPost)
                 .where(
                     ScheduledPost.parent_post_id == post_id,
-                    ScheduledPost.status.in_(("wa_held", "wa_queued")),
+                    ScheduledPost.status.in_(("wa_held", "wa_queued", "pending")),
                 )
                 .values(status="rejected")
             )

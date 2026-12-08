@@ -63,12 +63,15 @@ class ScheduledPost(SQLModel, table=True):
     # Oferta relâmpago: expira por deal_ends_at, não pelo TTL normal.
     deal_kind: str = Field(default="regular", index=True)
     deal_ends_at: datetime | None = None
-    # Destino: "telegram" (publicado pelo scheduler) ou "whatsapp" (item da fila
-    # assistida; channel_id = "wa:<nicho>", status wa_queued → wa_batched).
+    # Destino: "telegram" (publicado pelo scheduler) ou "whatsapp". No WhatsApp,
+    # channel_id diz como sai: "wa:<nicho>" = fila assistida (wa_queued →
+    # wa_batched); "...@g.us" = grupo, pelo WAHA (pending → sending → published).
     destination: str = Field(default="telegram", index=True)
     batch_id: int | None = Field(default=None, index=True)
     # Item do WhatsApp: post do Telegram de origem (aprovação/rejeição valem para os dois).
     parent_post_id: int | None = Field(default=None, index=True)
+    # Id da mensagem no grupo do WhatsApp (texto; o do Telegram é inteiro).
+    wa_message_id: str | None = None
 
 
 class WhatsAppBatch(SQLModel, table=True):

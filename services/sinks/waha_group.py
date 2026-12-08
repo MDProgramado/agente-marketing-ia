@@ -1,0 +1,296 @@
+"""WahaGroupSink: envia cada oferta ao grupo do WhatsApp do nicho, pelo WAHA.
+
+Só com WHATSAPP_MODE=waha. Envio NÃO OFICIAL: pode banir o número (docs/WHATSAPP.md).
+
+A cada tick do scheduler, no máximo UMA mensagem: o post ``pending`` mais antigo
+de um grupo dentro de todos os limites (janela de horário, total do dia, por
+grupo por dia, intervalo por grupo e intervalo entre quaisquer dois envios).
+
+Um post nunca é reenviado (como no Telegram, core/scheduler.py):
+``pending → sending`` é gravado ANTES do envio; depois vira ``published``,
+``failed`` (comprovadamente não saiu) ou ``unknown`` (pode ter saído).
+
+Kill switch (core/wa_state.py): liga sozinho com a sessão do WhatsApp caída ou
+com 3 erros seguidos, avisa o admin uma vez e só sai com /wa_on. WAHA fora do
+ar ou sessão ainda iniciando (STARTING: reinício da VPS) contam como erro, sem
+desligar na primeira vez.
+"""
+from __future__ import annotations
+
+import html
+import random
+from datetime import UTC, datetime, timedelta
+
+from loguru import logger
+from sqlalchemy import or_, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from config.settings import engine, settings
+from core import wa_state
+from core.scheduler import FLASH, in_posting_window, start_of_local_day
+from models.db import ScheduledPost
+from services.sinks.base import Sink
+from services.telegram import TelegramError, TelegramService
+from services.waha import WahaClient, WahaError
+
+MAX_ERRORS = 3
+STATUS_CACHE = timedelta(seconds=60)
+TYPING_SECONDS = (2.0, 4.0)
+JITTER = 0.30
+STARTING = "STARTING"
+
+
+def group_names() -> dict[str, str]:
+    """JID → nicho(s), para exibir o grupo de forma legível."""
+    names: dict[str, list[str]] = {}
+    for niche, jid in settings.whatsapp_groups.items():
+        names.setdefault(jid, []).append(niche)
+    return {jid: "/".join(niches) for jid, niches in names.items()}
+
+
+class WahaGroupSink(Sink):
+    name = "waha_group"
+
+    def __init__(
+        self, telegram: TelegramService, client: WahaClient, admin_chat_id: str | None = None,
+        *, rng: random.Random | None = None,
+    ):
+        self.telegram = telegram
+        self.client = client
+        self.admin_chat_id = settings.admin_chat_id if admin_chat_id is None else admin_chat_id
+        self.rng = rng or random.Random()
+        self._status: tuple[datetime, str] | None = None
+        self._jitter = self._draw_jitter()
+
+    def _draw_jitter(self) -> float:
+        return self.rng.uniform(1 - JITTER, 1 + JITTER)
+
+    # --- avisos e kill switch ---
+    async def _notify(self, text: str) -> bool:
+        try:
+            await self.telegram.send_message(self.admin_chat_id, html.escape(text, quote=False))
+            return True
+        except TelegramError as exc:
+            logger.error(f"WhatsApp: falha ao avisar o admin: {exc}")
+            return False
+
+    async def _notify_kill(self) -> None:
+        """Avisa o admin do kill switch uma vez (tenta de novo no próximo tick se falhar)."""
+        kill = await wa_state.get_kill()
+        if kill is None or kill.notified:
+            return
+        if await self._notify(
+            f"🚨 WhatsApp: envio aos grupos DESLIGADO. Motivo: {kill.reason}\n"
+            "Resolva (docs/WHATSAPP.md) e mande /wa_on."
+        ):
+            await wa_state.mark_kill_notified()
+
+    async def _kill(self, reason: str, now: datetime) -> None:
+        logger.error(f"⛔ WhatsApp desligado (kill switch): {reason}")
+        await wa_state.set_kill(reason, by="agente", now=now)
+        await self._notify_kill()
+
+    async def _count_error(self, reason: str, now: datetime) -> None:
+        errors = await wa_state.get_errors() + 1
+        await wa_state.set_errors(errors)
+        logger.error(f"❌ WhatsApp: erro {errors}/{MAX_ERRORS}: {reason}")
+        if errors >= MAX_ERRORS:
+            await self._kill(f"{errors} erros seguidos (último: {reason})", now)
+
+    # --- sessão ---
+    async def _session_status(self, now: datetime) -> str:
+        """Status da sessão, com cache de 60 s. O que foi visto fica no banco (saúde/dashboard)."""
+        if self._status and timedelta(0) <= now - self._status[0] < STATUS_CACHE:
+            return self._status[1]
+        try:
+            status = await self.client.session_status()
+        except WahaError as exc:
+            self._status = None
+            await wa_state.record_session(f"erro ({exc.code})", now)
+            raise
+        self._status = (now, status)
+        await wa_state.record_session(status, now)
+        return status
+
+    # --- escolha ---
+    async def _next_post(self, now: datetime) -> ScheduledPost | None:
+        """O pendente mais antigo de um grupo dentro de todos os limites."""
+        limits = wa_state.current_limits(now)
+        sent = await wa_state.count_by_group(start_of_local_day(now, settings.timezone))
+        if sum(sent.values()) >= limits.per_day:
+            return None
+        last = await wa_state.last_by_group()
+        gap = timedelta(seconds=settings.whatsapp_min_seconds_between * self._jitter)
+        if last and now - max(last.values()) < gap:
+            return None
+        group_gap = timedelta(minutes=settings.whatsapp_min_minutes_per_group)
+        free = [
+            jid for jid in set(settings.whatsapp_groups.values())
+            if sent.get(jid, 0) < limits.per_group and (jid not in last or now - last[jid] >= group_gap)
+        ]
+        # O scheduler já expira estes casos; aqui é a garantia na hora do envio.
+        oldest = now - timedelta(hours=settings.whatsapp_item_ttl_hours)
+        flash_cutoff = now + timedelta(minutes=settings.flash_min_remaining_minutes)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            return (await session.execute(
+                select(ScheduledPost)
+                .where(
+                    ScheduledPost.destination == "whatsapp",
+                    ScheduledPost.status == "pending",
+                    ScheduledPost.channel_id.in_(free),
+                    ScheduledPost.scheduled_time <= now,
+                    ScheduledPost.scheduled_time >= oldest,
+                    or_(ScheduledPost.coupon_code.is_(None), ScheduledPost.coupon_valid_until > now),
+                    or_(ScheduledPost.deal_kind != FLASH, ScheduledPost.deal_ends_at >= flash_cutoff),
+                )
+                .order_by(ScheduledPost.scheduled_time, ScheduledPost.id)
+                .limit(1)
+            )).scalars().first()
+
+    # --- envio ---
+    @staticmethod
+    async def _move(post_id: int, from_status: str, **values) -> bool:
+        """UPDATE condicional ao status atual. True só para quem mudou a linha."""
+        async with AsyncSession(engine) as session:
+            result = await session.execute(
+                update(ScheduledPost)
+                .where(ScheduledPost.id == post_id, ScheduledPost.status == from_status)
+                .values(**values)
+            )
+            await session.commit()
+        return result.rowcount == 1
+
+    async def send(self, post: ScheduledPost) -> str:  # type: ignore[override]
+        """Envia foto + legenda (ou só texto, sem imagem). Retorna o id da mensagem."""
+        # Foto mandada no /ml é um file_id do Telegram: o WAHA só baixa URL.
+        if post.image_url.startswith("https://"):
+            return await self.client.send_image(post.channel_id, post.image_url, post.caption)
+        return await self.client.send_text(post.channel_id, post.caption)
+
+    async def _type(self, post: ScheduledPost) -> None:
+        try:
+            await self.client.typing(post.channel_id, self.rng.uniform(*TYPING_SECONDS))
+        except WahaError as exc:
+            logger.debug(f"WhatsApp: digitação não simulada ({exc})")
+
+    async def process(self, now: datetime | None = None) -> int:
+        """Um tick: envia no máximo uma mensagem. Retorna quantas saíram (0 ou 1)."""
+        now = now or datetime.now(UTC)
+        await self._notify_kill()
+        status, status_error = "", None
+        try:
+            status = await self._session_status(now)
+        except WahaError as exc:
+            status_error = exc
+
+        if await wa_state.get_kill() is not None:
+            return 0
+        if not in_posting_window(now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone):
+            return 0
+        post = await self._next_post(now)
+        if post is None:
+            return 0
+
+        if status_error is not None:
+            if status_error.transient:
+                await self._count_error(str(status_error), now)
+            else:
+                await self._kill(f"o WAHA recusou a consulta da sessão: {status_error}", now)
+            return 0
+        if status == STARTING:
+            await self._count_error("sessão do WhatsApp ainda iniciando (STARTING)", now)
+            return 0
+        if status != wa_state.WORKING:
+            await self._kill(f"sessão do WhatsApp em {status} (esperado: {wa_state.WORKING})", now)
+            return 0
+
+        if not await self._move(post.id, "pending", status="sending", sending_at=now):
+            return 0  # rejeitado ou expirado neste instante
+        await self._type(post)
+        if await wa_state.get_kill() is not None:
+            # /wa_off durante a digitação: nada saiu ainda, o post volta para a fila.
+            await self._move(post.id, "sending", status="pending", sending_at=None)
+            return 0
+        return await self._deliver(post, now)
+
+    async def _deliver(self, post: ScheduledPost, now: datetime) -> int:
+        self._jitter = self._draw_jitter()
+        try:
+            message_id = await self.send(post)
+        except Exception as exc:  # noqa: BLE001
+            known = isinstance(exc, WahaError)
+            # Erro inesperado também é incerto: nunca reenvia.
+            outcome = "failed" if known and not exc.uncertain else "unknown"
+            reason = str(exc) if known else f"erro inesperado ({type(exc).__name__})"
+            self._status = None
+            await self._move(post.id, "sending", status=outcome)
+            logger.error(f"❌ Post {post.id} do WhatsApp → {outcome}: {reason}")
+            if outcome == "unknown":
+                await self._notify(
+                    f"⚠️ WhatsApp: não sei se o post #{post.id} ({post.product_name[:80]}) saiu no grupo "
+                    f"{post.niche}. Confira; ele não será reenviado."
+                )
+            await self._count_error(reason, now)
+            return 0
+        await self._move(post.id, "sending", status="published", posted_at=now, wa_message_id=message_id or None)
+        await wa_state.set_errors(0)
+        logger.success(f"🟢 Post {post.id} enviado ao grupo do WhatsApp ({post.niche}): {post.product_name}")
+        return 1
+
+    async def recover_interrupted(self) -> int:
+        """Posts presos em ``sending`` (processo caiu no meio) viram ``unknown``, com aviso ao admin."""
+        async with AsyncSession(engine) as session:
+            ids = (await session.execute(
+                select(ScheduledPost.id).where(*wa_state.IS_GROUP_POST, ScheduledPost.status == "sending")
+            )).scalars().all()
+            if not ids:
+                return 0
+            await session.execute(
+                update(ScheduledPost).where(ScheduledPost.id.in_(ids)).values(status="unknown")
+            )
+            await session.commit()
+        await self._notify(
+            "⚠️ WhatsApp: o agente reiniciou durante o envio de " + ", ".join(f"#{i}" for i in ids)
+            + ". Confira nos grupos; não será reenviado."
+        )
+        return len(ids)
+
+    # --- comandos do admin ---
+    async def cmd_off(self, arg: str) -> str:
+        await wa_state.set_kill(arg.strip() or "desligado pelo admin", by="admin", notified=True)
+        return "⛔ Envio aos grupos do WhatsApp DESLIGADO. Para religar: /wa_on."
+
+    async def _fresh_status(self) -> str:
+        self._status = None
+        try:
+            return await self._session_status(datetime.now(UTC))
+        except WahaError as exc:
+            return f"indisponível ({exc})"
+
+    async def cmd_on(self, _: str) -> str:
+        await wa_state.clear_kill()
+        status = await self._fresh_status()
+        if status != wa_state.WORKING:
+            return (f"⚠️ Kill switch removido, mas a sessão está: {status}. "
+                    "Enquanto não voltar a WORKING, o envio desliga de novo (docs/WHATSAPP.md).")
+        return "✅ Envio aos grupos do WhatsApp LIGADO (sessão WORKING)."
+
+    async def cmd_status(self, _: str, now: datetime | None = None) -> str:
+        now = now or datetime.now(UTC)
+        kill = await wa_state.get_kill()
+        limits = wa_state.current_limits(now)
+        sent = await wa_state.count_by_group(start_of_local_day(now, settings.timezone))
+        warmup = "" if limits.warmup_day is None else f" (aquecimento, dia {limits.warmup_day})"
+        lines = [
+            f"⛔ WhatsApp desligado: {kill.reason}" if kill else "✅ WhatsApp ligado",
+            f"Sessão: {await self._fresh_status()}",
+            f"Limites de hoje{warmup}: {limits.per_group} por grupo, {limits.per_day} no total",
+            f"Enviados hoje: {sum(sent.values())}/{limits.per_day}",
+        ]
+        names = group_names()
+        # Grupo que saiu do WHATSAPP_GROUPS hoje ainda conta no total.
+        for jid in [*names, *(j for j in sent if j not in names)]:
+            lines.append(f"  {names.get(jid, jid)}: {sent.get(jid, 0)}/{limits.per_group}")
+        lines.append(f"Fila pendente: {await wa_state.pending_count()}")
+        return "\n".join(lines)
