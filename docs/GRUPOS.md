@@ -7,7 +7,7 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 - **as categorias**, que dizem o que buscar e para quais grupos vai cada oferta.
   A taxonomia é a mesma no Mercado Livre e na Shopee.
 
-## Os 6 grupos
+## Os 7 grupos
 
 | Grupo | Escopo |
 |---|---|
@@ -16,7 +16,8 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 | `grupo_pet` | Cães, gatos e pets em geral |
 | `grupo_homem` | Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes) |
 | `grupo_maternidade_auto` | Maternidade, bebês e itens automotivos para bebês e família |
-| `grupo_casa` | Casa e decoração, pet, ferramentas, eletrodomésticos e automotivo |
+| `grupo_casa` | Casa e decoração, pet, ferramentas e automotivo |
+| `grupo_eletrodomesticos` | Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores |
 
 ## Categorias e destinos
 
@@ -34,7 +35,7 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 | `maternidade` | MLB1384 | maternidade_auto | |
 | `pet` | MLB1071 | pet, casa | |
 | `casa` | MLB1574 | casa | gamer, setup, RGB → só tecnologia |
-| `eletrodomesticos` | MLB5726 | casa | |
+| `eletrodomesticos` | MLB5726 | eletrodomesticos | |
 | `informatica` | MLB1648 | tecnologia | |
 | `eletronicos` | MLB1000, MLB196208 (Fones de Ouvido) | tecnologia | |
 | `setup` | (só Shopee) | tecnologia | |
@@ -89,14 +90,16 @@ como antes.
 ## Configurando
 
 ```env
-TELEGRAM_CHANNELS={"grupo_mulher":"-100...","grupo_tecnologia":"-100...","grupo_pet":"-100...","grupo_homem":"-100...","grupo_maternidade_auto":"-100...","grupo_casa":"-100..."}
+TELEGRAM_CHANNELS={"grupo_mulher":"-100...","grupo_tecnologia":"-100...","grupo_pet":"-100...","grupo_homem":"-100...","grupo_maternidade_auto":"-100...","grupo_casa":"-100...","grupo_eletrodomesticos":"-100..."}
 WHATSAPP_GROUPS={"grupo_mulher":"1203...@g.us","grupo_pet":"1203...@g.us"}
 ```
 
-- A chave pode ir sem o prefixo (`"pet"` vale como `"grupo_pet"`).
+- A chave pode ir sem o prefixo (`"pet"` vale como `"grupo_pet"`, e
+  `"eletrodomesticos"` como `"grupo_eletrodomesticos"`).
+- Sem canal para o `grupo_eletrodomesticos`, as ofertas dessa categoria não são
+  buscadas nem publicadas: elas não vão mais para o `grupo_casa`.
 - Os **nichos antigos** (`beleza`, `moda`, `saude`, `esporte`, `automotivo`,
-  `eletrodomesticos`, `petshop`, …) não viram grupo sozinhos: são ignorados com
-  aviso no log.
+  `petshop`, …) não viram grupo sozinhos: são ignorados com aviso no log.
 - Se `TELEGRAM_CHANNELS` só tiver nichos antigos, o agente não sobe e diz quais
   chaves trocar. Escolha qual canal existente vira qual grupo (ou crie canais
   novos) e troque as chaves.

@@ -29,6 +29,7 @@ PET = "grupo_pet"
 HOMEM = "grupo_homem"
 MATERNIDADE_AUTO = "grupo_maternidade_auto"
 CASA = "grupo_casa"
+ELETRODOMESTICOS = "grupo_eletrodomesticos"
 
 GROUPS: dict[str, str] = {
     MULHER: "Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo",
@@ -36,7 +37,8 @@ GROUPS: dict[str, str] = {
     PET: "Cães, gatos e pets em geral",
     HOMEM: "Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes)",
     MATERNIDADE_AUTO: "Maternidade, bebês e itens automotivos para bebês e família",
-    CASA: "Casa e decoração, pet, ferramentas, eletrodomésticos e automotivo",
+    CASA: "Casa e decoração, pet, ferramentas e automotivo",
+    ELETRODOMESTICOS: "Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores",
 }
 
 GROUP_PREFIX = "grupo_"
@@ -45,6 +47,7 @@ GROUP_PREFIX = "grupo_"
 GROUP_LABELS: dict[str, str] = {
     MULHER: "Promo Delas", TECNOLOGIA: "Tecnologia", PET: "Pet", HOMEM: "Homem",
     MATERNIDADE_AUTO: "Maternidade e Auto", CASA: "Casa",
+    ELETRODOMESTICOS: "Eletrodomésticos",
 }
 
 
@@ -174,7 +177,7 @@ CATEGORIES: dict[str, Category] = {
         routes=(Route(SETUP, (TECNOLOGIA,)),),
     ),
     "eletrodomesticos": Category(
-        "Eletrodomésticos", (CASA,), ml=("MLB5726",),
+        "Eletrodomésticos", (ELETRODOMESTICOS,), ml=("MLB5726",),
         shopee=("air fryer", "aspirador de pó vertical", "robô aspirador", "cafeteira elétrica", "liquidificador",
                 "ventilador"),
     ),
@@ -204,11 +207,10 @@ LEGACY_CATEGORIES: dict[str, str] = {
 
 
 # Chaves de TELEGRAM_CHANNELS/WHATSAPP_GROUPS de antes dos grupos que não
-# viram grupo sozinhas ("pet" e "casa" viram): ignoradas com aviso, para o
-# .env antigo não derrubar o dashboard e o MCP. O agente pede a troca.
+# viram grupo sozinhas ("pet", "casa" e "eletrodomesticos" viram): ignoradas com
+# aviso, para o .env antigo não derrubar o dashboard e o MCP. O agente pede a troca.
 LEGACY_NICHES = frozenset({
-    "beleza", "moda", "fitness", "cozinha", "infantil", "ferramentas", "automotivo", "eletrodomesticos",
-    "saude", "esporte", "petshop",
+    "beleza", "moda", "fitness", "cozinha", "infantil", "ferramentas", "automotivo", "saude", "esporte", "petshop",
 })
 
 

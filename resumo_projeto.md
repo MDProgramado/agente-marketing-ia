@@ -18,7 +18,8 @@ Agente Python assíncrono de afiliados que:
 - decide o que postar com regras determinísticas: score, histórico de preço
   próprio, cooldown e filtro de quase duplicados. O LLM só escreve uma frase
   de copy;
-- publica foto + legenda nos canais do Telegram de cada grupo de destino (uma oferta pode ir a mais de um) e leva as ofertas ao
+- publica foto + legenda nos canais do Telegram de cada um dos 7 grupos de
+  destino (uma oferta pode ir a mais de um; `docs/GRUPOS.md`) e leva as ofertas ao
   WhatsApp: fila assistida (lotes para o admin colar no Canal) ou, com
   `WHATSAPP_MODE=waha`, mensagens nos grupos por nicho pelo WAHA (não oficial,
   ver `docs/WHATSAPP.md`);
@@ -89,7 +90,7 @@ graph TD
 | `services/waha.py` | Cliente HTTP do WAHA (container `waha` do compose, motor GOWS, perfil `waha`); nunca repete um envio |
 | `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
 | `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
-| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias e grupos (`routing.py`) |
+| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias e dos 7 grupos de destino (`routing.py`) |
 | `dashboard/app.py` | Dashboard FastAPI com HTTP Basic |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
 | `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, grupos do WhatsApp, início no Render |
