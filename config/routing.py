@@ -307,6 +307,12 @@ _STOPWORDS = frozenset({
 })
 
 
+def _common_words(category: Category, normalized: str) -> int:
+    """Quantas palavras do título (já normalizado) estão nas keywords da Shopee da categoria."""
+    keywords = {w for kw in category.shopee for w in _normalize(kw).split() if len(w) > 3}
+    return len(set(normalized.split()) & keywords - _STOPWORDS)
+
+
 def category_for_title(title: str, channels=None) -> str | None:
     """Categoria cujas keywords da Shopee mais aparecem no título (ou None).
 
@@ -319,15 +325,13 @@ def category_for_title(title: str, channels=None) -> str | None:
     na dúvida não adivinha (o cupom pergunta ao LLM).
     """
     normalized = _normalize(title)
-    words = set(normalized.split()) - _STOPWORDS
     have = set(channels) if channels is not None else None
     scores: dict[str, int] = {}
     for key, cat in CATEGORIES.items():
         if have is not None and not set(groups_for(key, title)) & have:
             continue
-        keywords = {w for kw in cat.shopee for w in _normalize(kw).split() if len(w) > 3} - _STOPWORDS
         phrases = sum(2 for kw in cat.shopee if _normalize(kw) in normalized)
-        common = len(words & keywords)
+        common = _common_words(cat, normalized)
         if phrases or common >= 2:
             scores[key] = common + phrases
     if not scores:
@@ -335,3 +339,40 @@ def category_for_title(title: str, channels=None) -> str | None:
     best = max(scores.values())
     winners = [k for k, s in scores.items() if s == best]
     return winners[0] if len(winners) == 1 else None
+
+
+# Títulos destes públicos ficam no grupo deles (ver ``reclassify``).
+_PUBLICO = ((BEBE, MATERNIDADE_AUTO), (FEMININO, MULHER))
+# Keywords que no título costumam ser só um acessório do produto ("Luminária com
+# Cabo USB C"): sozinhas, não trocam a categoria. A busca por elas continua.
+_ACESSORIOS = frozenset({"cabo usb c"})
+
+
+def reclassify(category: str, title: str, channels=None) -> str:
+    """Categoria final de uma oferta achada pela busca de ``category``, conferida pelo título.
+
+    A busca traz produtos de outras categorias ("suporte monitor" traz suporte de
+    babá eletrônica). Só troca quando o título tem uma keyword INTEIRA da outra
+    categoria e nenhuma da categoria da busca; na dúvida, mantém a da busca.
+
+    Também mantém a da busca quando:
+    - o título é de bebê ou feminino e a busca já leva ao grupo desse público
+      ("Termômetro Digital Infantil" em maternidade);
+    - o título tem 2 palavras em comum com a busca e a outra categoria só tem
+      keyword de uma palavra ("Cooler Ventilador para Processador" em informatica);
+    - a única keyword da outra categoria é um acessório (``_ACESSORIOS``).
+    """
+    current = resolve_category(category)
+    title_cat = category_for_title(title, channels)
+    if current is None or title_cat is None or title_cat == current:
+        return category
+    normalized = _normalize(title)
+    found = [kw for kw in CATEGORIES[title_cat].shopee if kw not in _ACESSORIOS and _matches((kw,), normalized)]
+    if not found or _matches(CATEGORIES[current].shopee, normalized):
+        return category
+    groups = groups_for(current, title)
+    if any(group in groups and _matches(words, normalized) for words, group in _PUBLICO):
+        return category
+    if _common_words(CATEGORIES[current], normalized) >= 2 and all(len(_normalize(kw).split()) == 1 for kw in found):
+        return category
+    return title_cat

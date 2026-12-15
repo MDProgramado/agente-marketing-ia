@@ -210,6 +210,44 @@ def test_categoria_e_grupos_pelo_titulo(title, category, groups):
     assert groups_for(category, title) == groups
 
 
+BABA = "Suporte de Babá Eletrônica Para Berço Universal Ajustável Flexível Monitor Bebê"
+
+
+@pytest.mark.parametrize(("category", "title", "final"), [
+    ("setup", BABA, "maternidade"),
+    ("setup", "Suporte Monitor Articulado Para Mesa", "setup"),
+    ("pet", "Shampoo Para Cães Antipulgas e Carrapatos", "pet"),
+    ("eletronicos", "Fone Bluetooth Infantil", "eletronicos"),
+    ("casa", "Air Fryer 4L Mondial", "eletrodomesticos"),
+    ("casa", "Organizador de Cozinha para Air Fryer", "casa"),  # keyword inteira das duas: mantém a busca
+    ("casa", "Mouse Sem Fio Gamer RGB", "casa"),  # 2 palavras de informatica, mas nenhuma keyword inteira
+    ("casa", "Produto Qualquer", "casa"),
+    ("casa", "Liquidificador Mondial", "eletrodomesticos"),
+    ("desconhecida", BABA, "desconhecida"),
+    # Título de bebê ou feminino que já está no grupo desse público: não troca.
+    ("maternidade", "Termômetro Digital Infantil Bebê", "maternidade"),
+    ("maternidade", "Ventilador para Carrinho de Bebê", "maternidade"),
+    ("moda", "Chuteira Infantil Society Menino", "moda"),
+    ("moda", "Chuteira Feminina Campo", "moda"),
+    ("moda", "Chuteira Society", "esporte"),
+    # 2 palavras em comum com a busca vencem uma keyword de uma palavra só ("ventilador").
+    ("informatica", "Cooler Ventilador para Processador AM4", "informatica"),
+    # O cabo USB C costuma ser só um acessório do produto: sozinho, não troca.
+    ("casa", "Luminária de Mesa com Cabo USB C", "casa"),
+    ("beleza", "Escova Alisadora sem Fio Cabo USB C", "beleza"),
+    ("automotivo", "Mini Compressor de Ar Portátil Cabo USB-C", "automotivo"),
+    ("casa", "Fone Bluetooth com Cabo USB C", "eletronicos"),  # a outra keyword ainda troca
+    ("eletronicos", "Cabo USB C Turbo 2m", "eletronicos"),
+])
+def test_reclassifica_pelo_titulo(category, title, final):
+    assert routing.reclassify(category, title) == final
+    assert routing.reclassify(category, title, GROUPS) == final
+
+
+def test_reclassifica_so_para_categoria_com_canal():
+    assert routing.reclassify("setup", BABA, {TECNOLOGIA}) == "setup"
+
+
 def test_categoria_pelo_titulo_so_com_grupo_que_tem_canal():
     # "Fita LED RGB Gamer": casa só chega à tecnologia pelo refino; com canal só de tecnologia, vale.
     assert routing.category_for_title("Fita LED RGB Gamer", {TECNOLOGIA}) in {"casa", "setup"}
@@ -338,6 +376,47 @@ def test_oferta_pet_vira_um_post_em_cada_grupo(fresh_db, all_groups, monkeypatch
     ]
     # Cada grupo tem o próprio link, com o grupo no sub_id.
     assert [ids[:2] for ids in calls["sub_ids"]] == [["tg", "pet"], ["tg", "casa"]]
+
+
+def test_ciclo_confere_a_categoria_pelo_titulo(fresh_db, all_groups, monkeypatch, caplog_loguru):
+    from models.db import PriceHistory
+
+    agent, _ = _make_agent([{**NODE, "productName": BABA}])
+    [rule] = rules("shopee", "suporte monitor")
+    monkeypatch.setattr(agent, "_pick_rule", lambda source: rule, raising=False)
+    assert run(agent.run(dry_run=True, now=NOW)) == 1
+    assert run(_posts()) == []
+    assert f"🔀 Categoria pelo título: setup -> maternidade: {BABA}" in caplog_loguru.text
+    assert run(agent.run(now=NOW)) == 1
+    assert [(p.niche, p.channel_id) for p in run(_posts())] == [(MATERNIDADE_AUTO, ALL[MATERNIDADE_AUTO])]
+
+    async def history():
+        async with AsyncSession(agent_mod.engine) as s:
+            return (await s.execute(select(PriceHistory))).scalars().all()
+
+    assert [h.niche for h in run(history())] == ["setup"]  # o histórico fica com a categoria da busca
+
+
+def test_ciclo_do_mercado_livre_confere_a_categoria_pelo_titulo(fresh_db, all_groups, monkeypatch):
+    agent, _ = _make_agent([])
+    [rule] = rules("mercadolivre", "MLB1574")
+    monkeypatch.setattr(agent, "_pick_rule", lambda source: rule, raising=False)
+
+    class ML:
+        source = "mercadolivre"
+
+        async def search_category(self, category_id, limit=20):
+            return [Offer(source="mercadolivre", item_id="MLB1", title="Air Fryer 4L Mondial",
+                          image="https://cdn/img.jpg", link_product="https://www.mercadolivre.com.br/p/MLB1",
+                          price_now=200, price_ref=400, discount_pct=100, rating=5, sales=10000)]
+
+        async def make_affiliate_link(self, offer, sub_ids):
+            return "https://meli.la/abc123"
+
+    monkeypatch.setattr(settings, "discovery_sources", ["mercadolivre"])
+    agent.extra_adapters = {"mercadolivre": ML()}
+    assert run(agent.run(now=NOW)) == 1
+    assert [p.niche for p in run(_posts())] == [ELETRODOMESTICOS]
 
 
 def test_grupo_sem_canal_fica_de_fora(fresh_db, monkeypatch):
