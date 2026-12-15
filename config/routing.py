@@ -335,3 +335,20 @@ def category_for_title(title: str, channels=None) -> str | None:
     best = max(scores.values())
     winners = [k for k, s in scores.items() if s == best]
     return winners[0] if len(winners) == 1 else None
+
+
+def reclassify(category: str, title: str, channels=None) -> str:
+    """Categoria final de uma oferta achada pela busca de ``category``, conferida pelo título.
+
+    A busca traz produtos de outras categorias ("suporte monitor" traz suporte de
+    babá eletrônica). Só troca quando o título tem uma keyword INTEIRA da outra
+    categoria e nenhuma da categoria da busca; na dúvida, mantém a da busca.
+    """
+    current = resolve_category(category)
+    title_cat = category_for_title(title, channels)
+    if current is None or title_cat is None or title_cat == current:
+        return category
+    normalized = _normalize(title)
+    if _matches(CATEGORIES[title_cat].shopee, normalized) and not _matches(CATEGORIES[current].shopee, normalized):
+        return title_cat
+    return category

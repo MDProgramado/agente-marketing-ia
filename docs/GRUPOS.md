@@ -69,13 +69,19 @@ oferta.
    - **Shopee:** uma keyword no `productOfferV2`, só ofertas AMS
      (`isAMSOffer: true`, `SHOPEE_AMS_ONLY`) e com desconto de pelo menos
      `SHOPEE_MIN_DISCOUNT_PCT` (10% por padrão).
-2. Cada oferta vai para os grupos da categoria, refinados pelo título. Grupo
+2. A categoria da busca é conferida pelo título (`reclassify`). Ela é trocada
+   quando o título aponta claramente para outra: tem uma keyword inteira da
+   outra categoria e nenhuma da categoria da busca. Exemplo: a busca "suporte
+   monitor" (`setup`) traz "Suporte de Babá Eletrônica…", que vai como
+   `maternidade`. Na dúvida, ou se a outra categoria não leva a um grupo com
+   canal, vale a da busca. O histórico de preço fica com a categoria da busca.
+3. Cada oferta vai para os grupos da categoria, refinados pelo título. Grupo
    sem canal no `TELEGRAM_CHANNELS` fica de fora. Só são sorteadas categorias
    cujos grupos padrão têm canal. O desconto mínimo da Shopee é aplicado depois
    de gravar o histórico de preço de todos os resultados.
-3. Dois grupos com o mesmo canal (ou o mesmo grupo do WhatsApp) recebem a
+4. Dois grupos com o mesmo canal (ou o mesmo grupo do WhatsApp) recebem a
    oferta uma vez só. O agente avisa no log ao iniciar.
-4. Cada grupo recebe um post próprio, com link de afiliado próprio (o grupo vai
+5. Cada grupo recebe um post próprio, com link de afiliado próprio (o grupo vai
    no sub_id: `tg-pet-p42`, `tg-casa-p43`). O envio ao Telegram e ao WhatsApp
    não mudou.
 
