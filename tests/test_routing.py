@@ -222,7 +222,16 @@ BABA = "Suporte de Babá Eletrônica Para Berço Universal Ajustável Flexível 
     ("casa", "Organizador de Cozinha para Air Fryer", "casa"),  # keyword inteira das duas: mantém a busca
     ("casa", "Mouse Sem Fio Gamer RGB", "casa"),  # 2 palavras de informatica, mas nenhuma keyword inteira
     ("casa", "Produto Qualquer", "casa"),
+    ("casa", "Liquidificador Mondial", "eletrodomesticos"),
     ("desconhecida", BABA, "desconhecida"),
+    # Título de bebê ou feminino que já está no grupo desse público: não troca.
+    ("maternidade", "Termômetro Digital Infantil Bebê", "maternidade"),
+    ("maternidade", "Ventilador para Carrinho de Bebê", "maternidade"),
+    ("moda", "Chuteira Infantil Society Menino", "moda"),
+    ("moda", "Chuteira Feminina Campo", "moda"),
+    ("moda", "Chuteira Society", "esporte"),
+    # 2 palavras em comum com a busca vencem uma keyword de uma palavra só ("ventilador").
+    ("informatica", "Cooler Ventilador para Processador AM4", "informatica"),
 ])
 def test_reclassifica_pelo_titulo(category, title, final):
     assert routing.reclassify(category, title) == final
