@@ -343,6 +343,9 @@ def category_for_title(title: str, channels=None) -> str | None:
 
 # Títulos destes públicos ficam no grupo deles (ver ``reclassify``).
 _PUBLICO = ((BEBE, MATERNIDADE_AUTO), (FEMININO, MULHER))
+# Keywords que no título costumam ser só um acessório do produto ("Luminária com
+# Cabo USB C"): sozinhas, não trocam a categoria. A busca por elas continua.
+_ACESSORIOS = frozenset({"cabo usb c"})
 
 
 def reclassify(category: str, title: str, channels=None) -> str:
@@ -356,14 +359,15 @@ def reclassify(category: str, title: str, channels=None) -> str:
     - o título é de bebê ou feminino e a busca já leva ao grupo desse público
       ("Termômetro Digital Infantil" em maternidade);
     - o título tem 2 palavras em comum com a busca e a outra categoria só tem
-      keyword de uma palavra ("Cooler Ventilador para Processador" em informatica).
+      keyword de uma palavra ("Cooler Ventilador para Processador" em informatica);
+    - a única keyword da outra categoria é um acessório (``_ACESSORIOS``).
     """
     current = resolve_category(category)
     title_cat = category_for_title(title, channels)
     if current is None or title_cat is None or title_cat == current:
         return category
     normalized = _normalize(title)
-    found = [kw for kw in CATEGORIES[title_cat].shopee if _matches((kw,), normalized)]
+    found = [kw for kw in CATEGORIES[title_cat].shopee if kw not in _ACESSORIOS and _matches((kw,), normalized)]
     if not found or _matches(CATEGORIES[current].shopee, normalized):
         return category
     groups = groups_for(current, title)
