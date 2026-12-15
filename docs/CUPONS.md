@@ -39,13 +39,14 @@ completa. Resumo:
 | Escopo | "da categoria", "das respectivas categorias", "do site" = categoria; "produtos/itens elegíveis" = elegíveis |
 | Link | `🔗` vale para os cupons desde o último `🔗` (mesmo com texto no meio); `🔗` sem cupom pendente é ignorado; só `bit.ly` ou domínio do ML |
 
-## Como o nicho é escolhido nos posts com cupom
+## Como a categoria é escolhida nos posts com cupom
 
-O nicho de cada produto do cupom é escolhido primeiro pelas keywords do título
-(mesma classificação do resto do agente, `config/niches.py`). Se o título não
-bater em nenhum nicho com canal, o agente pergunta ao LLM (o mesmo usado para
-a copy) em **UM lote por cupom**: a lista dos nichos que têm canal (de
-`TELEGRAM_CHANNELS`) e uma descrição curta de cada um (de `config/niches.py`),
+Cada produto do cupom recebe uma **categoria** de `config/routing.py` e vai para
+os grupos de destino dela ([GRUPOS.md](GRUPOS.md)). A categoria é escolhida
+primeiro pelas keywords do título. Se o título não bater em nenhuma categoria
+com grupo de destino com canal, o agente pergunta ao LLM (o mesmo usado para
+a copy) em **UM lote por cupom**: a lista dessas categorias, com uma descrição
+curta e exemplos de cada uma (de `config/routing.py`),
 os títulos numerados e a categoria do cupom apenas como dica ("o cupom é da
 categoria X, mas a lista pode ter produtos de outros nichos"). O LLM deve
 responder SÓ um JSON, ex. `{"1": "saude", "2": "nenhum"}`, usando somente

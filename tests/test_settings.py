@@ -12,8 +12,8 @@ def _make(raw):
 
 
 def test_json_valido():
-    assert _make('{"pet": "-100123", "tecnologia": "@canal"}').telegram_channels == {
-        "pet": "-100123", "tecnologia": "@canal",
+    assert _make('{"grupo_pet": "-100123", "tecnologia": "@canal"}').telegram_channels == {
+        "grupo_pet": "-100123", "grupo_tecnologia": "@canal",
     }
 
 
@@ -28,7 +28,7 @@ def test_vazio_vira_dict_vazio():
         ("{'pet': '-100123'}", "não é JSON válido"),
         ('{"pet":"-100123",}', "não é JSON válido"),
         ('["-100123"]', "objeto JSON"),
-        ('{"jardim":"-100123"}', "nichos desconhecidos"),
+        ('{"jardim":"-100123"}', "não é um grupo"),
         ('{"pet":""}', "sem chat_id"),
     ],
 )

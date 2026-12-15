@@ -189,7 +189,9 @@ def test_agente_agenda_relampago_com_tempo_suficiente(fresh_db):
             return (await s.execute(select(ScheduledPost))).scalars().all()
 
     (post,) = run(posts())
-    assert (post.deal_kind, post.source, post.niche, post.status) == ("flash", "mercadolivre", "tecnologia", "pending")
+    assert (post.deal_kind, post.source, post.niche, post.status) == (
+        "flash", "mercadolivre", "grupo_tecnologia", "pending",
+    )
     assert post.deal_ends_at.replace(tzinfo=UTC) == NOW + timedelta(hours=2)
 
 
@@ -220,7 +222,8 @@ def test_periodo_da_shopee_e_comissao_nao_relampago():
 def test_niche_for_roteia_pelo_titulo():
     from core.agent import MarketingAgent
 
-    assert MarketingAgent.niche_for(_flash("1", timedelta(hours=1))) == "tecnologia"
+    # Devolve a categoria (config/routing.py); os grupos saem dela.
+    assert MarketingAgent.niche_for(_flash("1", timedelta(hours=1))) == "eletronicos"
     assert MarketingAgent.niche_for(_flash("1", timedelta(hours=1), title="Coisa aleatória xyz")) is None
 
 

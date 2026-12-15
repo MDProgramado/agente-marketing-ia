@@ -1,0 +1,318 @@
+"""Mapeamento central: o que buscar (categorias) e para onde vai (grupos).
+
+**Grupos** são os destinos: cada um tem um canal no Telegram
+(``TELEGRAM_CHANNELS``) e, opcionalmente, um grupo no WhatsApp
+(``WHATSAPP_GROUPS``), chaveados pelo id do grupo. É o grupo que fica em
+``ScheduledPost.niche`` e é por ele que valem dedup, cooldown e limites.
+
+**Categorias** são a taxonomia de busca, a mesma para os dois marketplaces:
+ids de categoria do Mercado Livre (``ml``, buscados em
+``/ofertas?category=ID&shipping=fulfillment``) e keywords da Shopee
+(``shopee``, no ``productOfferV2``). Cada categoria diz em ``groups`` para onde
+suas ofertas vão; ``routes`` refinam pelo título (a primeira que casar vale;
+``groups=()`` descarta a oferta). ``SEARCH_RULES`` é a lista plana das buscas,
+cada uma com o seu ``target_groups``.
+
+Keywords da Shopee: use o NOME DO PRODUTO, curto, como um comprador digitaria.
+Palavras como "viral", "tiktok", "review", "barato" ou "shopee" trazem
+anúncios fracos que quase nunca passam no MIN_SCORE.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+
+MULHER = "grupo_mulher"
+TECNOLOGIA = "grupo_tecnologia"
+PET = "grupo_pet"
+HOMEM = "grupo_homem"
+MATERNIDADE_AUTO = "grupo_maternidade_auto"
+CASA = "grupo_casa"
+
+GROUPS: dict[str, str] = {
+    MULHER: "Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo",
+    TECNOLOGIA: "Hardware, periféricos gamer, eletrônicos e decoração de setup",
+    PET: "Cães, gatos e pets em geral",
+    HOMEM: "Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes)",
+    MATERNIDADE_AUTO: "Maternidade, bebês e itens automotivos para bebês e família",
+    CASA: "Casa e decoração, pet, ferramentas, eletrodomésticos e automotivo",
+}
+
+GROUP_PREFIX = "grupo_"
+
+# Nome do grupo em texto público (título dos lotes do WhatsApp).
+GROUP_LABELS: dict[str, str] = {
+    MULHER: "Promo Delas", TECNOLOGIA: "Tecnologia", PET: "Pet", HOMEM: "Homem",
+    MATERNIDADE_AUTO: "Maternidade e Auto", CASA: "Casa",
+}
+
+
+def group_label(group: str) -> str:
+    return GROUP_LABELS.get(group) or group.capitalize()
+
+
+def group_tag(group: str) -> str:
+    """Id curto e alfanumérico do grupo, para o sub_id do link (a Shopee só aceita [A-Za-z0-9])."""
+    return group.removeprefix(GROUP_PREFIX).replace("_", "")
+
+
+def resolve_group(key: str) -> str | None:
+    """Id do grupo para uma chave do .env: o próprio id ou ele sem o prefixo ("pet" → "grupo_pet")."""
+    key = key.strip().lower()
+    if key in GROUPS:
+        return key
+    return GROUP_PREFIX + key if GROUP_PREFIX + key in GROUPS else None
+
+
+@dataclass(frozen=True)
+class Route:
+    """Refino pelo título: se alguma palavra casar (e nenhuma de ``unless``), a oferta vai para ``groups``."""
+    words: tuple[str, ...]
+    groups: tuple[str, ...]
+    unless: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Category:
+    description: str
+    groups: tuple[str, ...]
+    ml: tuple[str, ...] = ()
+    shopee: tuple[str, ...] = ()
+    routes: tuple[Route, ...] = ()
+
+
+# Palavras e frases casam inteiras no título (sem acento, minúsculas); com "*"
+# no fim, casam o começo da palavra: "masculin*" casa "masculino" e "masculina".
+MASCULINO = ("masculin*", "homem", "homens", "barbeador*", "barba", "aparador de pelos", "pos barba",
+             "maquina de cortar", "cortador de cabelo")
+FEMININO = ("feminin*", "mulher", "mulheres", "legging*", "sutia*", "gestante*")
+BEBE = ("bebe", "bebes", "infantil", "infantis", "crianca*", "cadeirinha*", "assento de elevacao")
+SETUP = ("gamer", "setup", "rgb")
+# Não é produto masculino: "Homem-Aranha".
+NAO_MASCULINO = ("homem aranha",)
+
+_MASCULINO = Route(MASCULINO, (HOMEM,), unless=NAO_MASCULINO)
+# Saúde e academia vão para os dois grupos, menos o que é só de um deles
+# (se o título citar os dois, vai para os dois).
+_POR_GENERO = (_MASCULINO, Route(FEMININO, (MULHER,)))
+
+CATEGORIES: dict[str, Category] = {
+    "beleza": Category(
+        "Beleza e cuidado pessoal (Promo Delas)", (MULHER,), ml=("MLB1246",),
+        shopee=("sérum facial", "protetor solar facial", "base líquida", "máscara de cílios", "perfume feminino",
+                "secador de cabelo", "chapinha", "kit pincel maquiagem"),
+        # MLB1246 traz também barbeador e perfume masculino: esses vão para o grupo_homem.
+        routes=(_MASCULINO,),
+    ),
+    "masculino": Category(
+        "Bônus masculino: barbeadores, cortadores e perfumes", (HOMEM,),
+        shopee=("barbeador elétrico", "máquina de cortar cabelo", "aparador de pelos", "perfume masculino",
+                "kit barba"),
+    ),
+    "moda": Category(
+        "Calçados, roupas e bolsas", (MULHER,), ml=("MLB1430",),
+        shopee=("tênis feminino", "bolsa feminina", "óculos de sol", "vestido feminino", "sandália feminina",
+                "relógio feminino"),
+        # Moda masculina não está no escopo de nenhum grupo (unissex fica no grupo_mulher);
+        # roupa e calçado de bebê vão para o grupo_maternidade_auto.
+        routes=(
+            Route(MASCULINO, (), unless=NAO_MASCULINO),
+            Route(FEMININO, (MULHER,)),
+            Route(BEBE, (MATERNIDADE_AUTO,)),
+        ),
+    ),
+    "saude": Category(
+        "Saúde: suplementos, vitaminas, massageadores e cuidados pessoais", (MULHER, HOMEM), ml=("MLB264586",),
+        shopee=("massageador elétrico", "medidor de pressão digital", "termômetro digital", "oxímetro de dedo",
+                "escova de dente elétrica", "multivitamínico", "colágeno"),
+        routes=_POR_GENERO,
+    ),
+    "fitness": Category(
+        "Esporte e academia: suplementos, halteres, elásticos e garrafas", (MULHER, HOMEM), ml=("MLB1276",),
+        shopee=("whey protein", "creatina", "halter", "faixa elástica", "tapete de yoga",
+                "garrafa térmica academia", "corda de pular", "caneleira de peso"),
+        routes=_POR_GENERO,
+    ),
+    "esporte": Category(
+        "Esporte (futebol, bicicleta, corrida)", (HOMEM,),
+        shopee=("bola de futebol", "chuteira", "luva de goleiro", "acessórios bicicleta", "luva de academia"),
+    ),
+    "ferramentas": Category(
+        "Ferramentas", (HOMEM, CASA), ml=("MLB263532",),
+        shopee=("parafusadeira", "furadeira", "jogo de chaves", "lavadora de alta pressão", "nível a laser",
+                "trena digital", "kit ferramentas"),
+    ),
+    "automotivo": Category(
+        "Acessórios para veículos", (MULHER, CASA), ml=("MLB5672",),
+        shopee=("aspirador automotivo", "calibrador de pneu digital", "suporte celular carro",
+                "kit limpeza automotiva", "organizador banco carro", "carregador veicular"),
+        routes=(Route(BEBE, (MATERNIDADE_AUTO,)),),
+    ),
+    "automotivo_bebe": Category(
+        "Passeio do bebê e itens automotivos para bebês e família", (MATERNIDADE_AUTO,),
+        # MLB420409 Bebês > Passeio do Bebê (cadeirinhas, bebê conforto); MLB271308 Espelhos para Carros.
+        ml=("MLB420409", "MLB271308"),
+        shopee=("cadeirinha para carro", "bebê conforto", "espelho retrovisor bebê", "protetor de banco carro",
+                "organizador banco traseiro infantil"),
+    ),
+    "maternidade": Category(
+        "Maternidade e bebês", (MATERNIDADE_AUTO,), ml=("MLB1384",),
+        shopee=("bolsa maternidade", "babá eletrônica", "bomba tira leite", "mamadeira", "kit higiene bebê",
+                "trocador portátil"),
+    ),
+    "pet": Category(
+        "Cães, gatos e pets em geral (Promo Pet)", (PET, CASA), ml=("MLB1071",),
+        shopee=("ração", "tapete higiênico", "antipulgas", "fonte para gato", "arranhador para gato",
+                "brinquedo para cachorro", "cama pet", "comedouro automático", "coleira peitoral"),
+    ),
+    "casa": Category(
+        "Casa, móveis e decoração", (CASA,), ml=("MLB1574",),
+        shopee=("organizador de cozinha", "panela antiaderente", "potes herméticos", "jogo de cama",
+                "cortina blackout", "luminária led", "tapete sala", "jogo de facas"),
+        # Decoração de setup (fita LED RGB, luminária gamer) é do grupo_tecnologia.
+        routes=(Route(SETUP, (TECNOLOGIA,)),),
+    ),
+    "eletrodomesticos": Category(
+        "Eletrodomésticos", (CASA,), ml=("MLB5726",),
+        shopee=("air fryer", "aspirador de pó vertical", "robô aspirador", "cafeteira elétrica", "liquidificador",
+                "ventilador"),
+    ),
+    "informatica": Category(
+        "Hardware e periféricos", (TECNOLOGIA,), ml=("MLB1648",),
+        shopee=("ssd nvme", "memória ram ddr4", "processador ryzen", "fonte atx", "cooler processador",
+                "gabinete gamer", "teclado mecânico gamer", "mouse gamer", "mousepad gamer"),
+    ),
+    "eletronicos": Category(
+        "Eletrônicos, áudio e vídeo", (TECNOLOGIA,), ml=("MLB1000", "MLB196208"),  # MLB196208: Áudio > Fones de Ouvido
+        shopee=("headset gamer", "fone bluetooth", "caixa de som bluetooth", "smartwatch", "carregador portátil"),
+    ),
+    "setup": Category(
+        "Decoração de setup", (TECNOLOGIA,),
+        shopee=("fita led rgb", "luminária gamer", "suporte monitor", "painel led hexagonal"),
+    ),
+}
+
+# Nichos de antes da divisão em grupos (histórico de preço e cache de nicho
+# gravados com eles continuam valendo).
+LEGACY_CATEGORIES: dict[str, str] = {
+    "tecnologia": "eletronicos",
+    "cozinha": "casa",
+    "petshop": "pet",
+    "infantil": "maternidade",
+}
+
+
+# Chaves de TELEGRAM_CHANNELS/WHATSAPP_GROUPS de antes dos grupos que não
+# viram grupo sozinhas ("pet" e "casa" viram): ignoradas com aviso, para o
+# .env antigo não derrubar o dashboard e o MCP. O agente pede a troca.
+LEGACY_NICHES = frozenset({
+    "beleza", "moda", "fitness", "cozinha", "infantil", "ferramentas", "automotivo", "eletrodomesticos",
+    "saude", "esporte", "petshop",
+})
+
+
+@dataclass(frozen=True)
+class SearchRule:
+    """Uma busca: ``query`` é keyword (Shopee) ou id de categoria (Mercado Livre)."""
+    source: str
+    query: str
+    category: str
+    target_groups: tuple[str, ...]
+
+
+SEARCH_RULES: tuple[SearchRule, ...] = tuple(
+    SearchRule(source, query, key, category.groups)
+    for key, category in CATEGORIES.items()
+    for source, queries in (("mercadolivre", category.ml), ("shopee", category.shopee))
+    for query in queries
+)
+
+
+def resolve_category(key: str | None) -> str | None:
+    if not key:
+        return None
+    key = key.strip().lower()
+    key = LEGACY_CATEGORIES.get(key, key)
+    return key if key in CATEGORIES else None
+
+
+def _normalize(text: str) -> str:
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return " " + re.sub(r"[^a-z0-9]+", " ", plain.lower()).strip() + " "
+
+
+def _matches(words: tuple[str, ...], title: str) -> bool:
+    """``title`` já normalizado (com espaço nas pontas)."""
+    for word in words:
+        if word.endswith("*"):
+            if " " + _normalize(word[:-1]).strip() in title:
+                return True
+        elif _normalize(word) in title:
+            return True
+    return False
+
+
+def _in_order(groups) -> tuple[str, ...]:
+    order = list(GROUPS)
+    return tuple(sorted(set(groups), key=order.index))
+
+
+def possible_groups(category: str) -> set[str]:
+    """Todos os grupos aonde uma oferta da categoria pode ir (padrão e refinos pelo título)."""
+    cat = CATEGORIES[category]
+    return {*cat.groups, *(g for route in cat.routes for g in route.groups)}
+
+
+def active_categories(channels) -> set[str]:
+    """Categorias com pelo menos um grupo de destino em ``channels`` (os grupos com canal)."""
+    have = set(channels)
+    return {k for k in CATEGORIES if possible_groups(k) & have}
+
+
+def groups_for(category: str | None, title: str) -> tuple[str, ...]:
+    """Grupos de destino de uma oferta da categoria, refinados pelo título."""
+    key = resolve_category(category)
+    if key is None:
+        return ()
+    cat = CATEGORIES[key]
+    normalized = _normalize(title)
+    hits = [r for r in cat.routes if _matches(r.words, normalized) and not _matches(r.unless, normalized)]
+    if not hits:
+        return cat.groups
+    if len(hits) == 1:
+        return hits[0].groups
+    # Mais de um refino (ex.: "masculino e feminino"): a soma deles.
+    return _in_order(g for r in hits for g in r.groups)
+
+
+# Palavras que não dizem nada sobre a categoria.
+_STOPWORDS = frozenset({"para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium"})
+
+
+def category_for_title(title: str, channels=None) -> str | None:
+    """Categoria cujas keywords da Shopee mais aparecem no título (ou None).
+
+    Para ofertas que chegam sem categoria (relâmpago, watchlist, cupom do ML).
+    Conta palavras com mais de 3 letras (fora as genéricas) e vale o dobro a
+    keyword inteira no título. Com ``channels`` (grupos com canal), só entram
+    categorias que, para ESTE título, levam a um desses grupos. Empate = None:
+    na dúvida não adivinha (o cupom pergunta ao LLM).
+    """
+    normalized = _normalize(title)
+    words = set(normalized.split()) - _STOPWORDS
+    have = set(channels) if channels is not None else None
+    scores: dict[str, int] = {}
+    for key, cat in CATEGORIES.items():
+        if have is not None and not set(groups_for(key, title)) & have:
+            continue
+        keywords = {w for kw in cat.shopee for w in _normalize(kw).split() if len(w) > 3} - _STOPWORDS
+        phrases = sum(2 for kw in cat.shopee if _normalize(kw) in normalized)
+        score = len(words & keywords) + phrases
+        if score:
+            scores[key] = score
+    if not scores:
+        return None
+    best = max(scores.values())
+    winners = [k for k, s in scores.items() if s == best]
+    return winners[0] if len(winners) == 1 else None

@@ -102,7 +102,7 @@ def test_post_publicado_conta_para_o_cooldown(fresh_db):
     post = run(_posts())[0]
     run(SchedulerService(object())._finish(post.id, "published", 42, now=NOW))
     [sent] = run(_sent())
-    assert (sent.item_id, sent.last_sent_price) == ("1001", post.price)
+    assert (sent.item_id, sent.last_sent_price) == ("1001@grupo_tecnologia", post.price)  # produto + grupo
     assert sent.last_sent_at.replace(tzinfo=UTC) == NOW
     agent2, _ = _make_agent([NODE])
     assert run(agent2.run(now=NOW + timedelta(days=1))) == 0

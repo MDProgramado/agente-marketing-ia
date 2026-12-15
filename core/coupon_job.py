@@ -11,12 +11,13 @@ novo. Para cada cupom ``ativo``, com link e ainda não processado:
      não traz nota nem vendas, e o score daria 0-15): desconto efetivo
      (``effective_discount``) >= COUPON_MIN_EFFECTIVE_DISCOUNT e, se houver
      nota, nota >= COUPON_MIN_RATING; ordem: maior desconto efetivo primeiro;
-  3. nicho: a classificação do projeto (``MarketingAgent.niche_for``, keywords
-     do nicho no título); senão a categoria do cupom (``CATEGORY_NICHES``);
-     sem nicho com canal, pula;
-  4. fluxo normal (``_process_offer``: histórico, cooldown, score do ML, canal,
-     link de afiliado) e quase duplicados, até COUPON_MAX_POSTS_PER_COUPON
-     posts por cupom; com COUPON_REQUIRE_APPROVAL, vão para aprovação.
+  3. categoria (config/routing.py): pelas keywords no título
+     (``MarketingAgent.niche_for``); senão o LLM, com a categoria do cupom
+     como dica; sem categoria com grupo de destino, pula;
+  4. fluxo normal por grupo de destino (``_process_for_groups``: histórico,
+     cooldown, canal, link de afiliado e quase duplicados de cada grupo), até
+     COUPON_MAX_POSTS_PER_COUPON produtos por cupom; com
+     COUPON_REQUIRE_APPROVAL, vão para aprovação.
 
 Roda a cada rodada da ingestão. Falha transitória (ml_service fora, timeout,
 link de afiliado que não saiu) deixa o cupom pendente, com nova tentativa
@@ -37,11 +38,10 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from config.niches import NICHES
+from config.routing import CATEGORIES, active_categories, resolve_category
 from config.settings import engine, settings
 from models.db import MlCoupon, NicheCache
 from models.offer import Offer
-from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceError
 from services.marketplaces.mercadolivre import MercadoLivreAdapter
 from services.ml_coupons import estimated_price
@@ -65,7 +65,7 @@ LLM_TIMEOUT_S = 45
 NICHE_CACHE_DIAS = 30
 
 # Categoria do cupom (texto do canal, sem acento e minúsculo) -> nicho de
-# config/niches.py. Casa por trecho contido; o primeiro que casar vale.
+# categoria de config/routing.py. Casa por trecho contido; o primeiro que casar vale.
 #
 # Categorias amplas do canal (Tecnologia, Tech, Eletrônicos e Tecnologia,
 # Indústria e comércio, Casa & Decor, Móveis, Brinquedos e Bebês) ficam FORA de
@@ -126,13 +126,15 @@ def _extrair_json(texto: str) -> dict | None:
 
 
 def niche_from_category(category: str | None) -> str | None:
-    """Nicho (com canal configurado) da categoria do cupom, ou None."""
+    """Categoria (com grupo de destino com canal) da categoria do cupom, ou None."""
     if not category:
         return None
     text = _normalize(category)
+    active = active_categories(settings.telegram_channels)
     for key, niche in CATEGORY_NICHES:
-        if key in text and niche in settings.telegram_channels:
-            return niche
+        resolved = resolve_category(niche)
+        if key in text and resolved in active:
+            return resolved
     return None
 
 
@@ -251,15 +253,20 @@ class CouponJob:
         modelo = getattr(caption, "model", None) or settings.llm_model
         return cliente, modelo
 
+    @staticmethod
+    def _ativas() -> list[str]:
+        return sorted(active_categories(settings.telegram_channels))
+
     def _descricao_nichos(self) -> str:
         linhas = []
-        for niche in sorted(settings.telegram_channels):
-            exemplos = "; ".join(NICHES.get(niche, [])[:6])
-            linhas.append(f"- {niche}: {exemplos}")
+        for key in self._ativas():
+            cat = CATEGORIES[key]
+            exemplos = "; ".join(cat.shopee[:6])
+            linhas.append(f"- {key}: {cat.description} (ex.: {exemplos})")
         return "\n".join(linhas)
 
     def _prompt_nicho(self, ofertas: list[Offer], categoria: str | None) -> str:
-        valores = [*sorted(settings.telegram_channels)[:2], "nenhum"]
+        valores = [*self._ativas()[:2], "nenhum"]
         exemplo = json.dumps({str(i): v for i, v in enumerate(valores, 1)}, ensure_ascii=False)
         linhas = [
             "Escolha o nicho de cada produto do Mercado Livre para os canais do Telegram do agente.",
@@ -341,7 +348,7 @@ class CouponJob:
                 f"🎟️ Cupom {codigo}: falha ao classificar nichos pelo LLM ({type(exc).__name__}); "
                 "sem nicho para estes produtos"
             )
-        validos = set(settings.telegram_channels)
+        validos = set(self._ativas())
         expira = now + timedelta(days=NICHE_CACHE_DIAS)
         a_gravar: list[tuple[str, str | None]] = []
         for posicao, oferta in enumerate(lote):
@@ -432,7 +439,8 @@ class CouponJob:
         if sem_nicho:
             llm_nicho = await self._nicho_por_llm(sem_nicho, coupon.category, now, coupon.code)
             for o in sem_nicho:
-                nicho = llm_nicho.get(o.item_id)
+                # Cache de antes dos grupos pode ter um nicho antigo: vira categoria.
+                nicho = resolve_category(llm_nicho.get(o.item_id))
                 niches[(o.source, o.item_id)] = nicho
                 if nicho is None:
                     cached = await self._niche_cache_ler(o.item_id, now)
@@ -465,33 +473,25 @@ class CouponJob:
         for _, offer in candidates:
             if outcome.created >= settings.coupon_max_posts_per_coupon:
                 break
-            niche = niches.get((offer.source, offer.item_id))
-            if niche is None:
-                logger.info(f"🎟️ [SKIP] Sem nicho com canal: {offer.title}")
+            category = niches.get((offer.source, offer.item_id))
+            if category is None:
+                logger.info(f"🎟️ [SKIP] Sem categoria com grupo de destino: {offer.title}")
                 if llm_pendentes:
                     outcome.transient += 1
                 continue
-            if niche not in seen:
-                seen[niche] = await self.agent._recent_titles(niche, now)
-            others = [t for src, item, t in seen[niche] if (src, item) != (offer.source, offer.item_id)]
-            dup = find_near_duplicate(offer.title, others, settings.near_duplicate_threshold)
-            if dup:
-                logger.info(f"🎟️ [SKIP] Quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
-                continue
             try:
                 # curated: o score normal do ML não vale aqui (critério próprio acima).
-                ok = await self.agent._process_offer(
-                    offer, niche, now=now, curated=True,
+                results = await self.agent._process_for_groups(
+                    offer, category, seen, now=now, curated=True,
                     require_approval=settings.coupon_require_approval,
                 )
             except Exception as exc:  # noqa: BLE001 - uma oferta não derruba o cupom
                 logger.error(f"🎟️ Erro ao processar {offer.title} com o cupom {coupon.code}: {exc}")
                 outcome.transient += 1
                 continue
-            if ok:
+            if any(r.ok for r in results):
                 outcome.created += 1
-                seen[niche].append((offer.source, offer.item_id, offer.title))
-            elif (self.agent.last_skip_reason or "").startswith(TRANSIENT_SKIPS):
+            elif any((r.reason or "").startswith(TRANSIENT_SKIPS) for r in results):
                 outcome.transient += 1
         logger.info(f"🎟️ Cupom {coupon.code}: {outcome.created} post(s) criado(s)")
         return outcome

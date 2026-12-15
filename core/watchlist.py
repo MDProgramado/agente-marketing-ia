@@ -10,8 +10,9 @@ Uma vez por dia, na hora local WATCHLIST_HOUR (fora da janela de postagem):
    sem suporte ou sem adapter configurado é pulada; erro em uma fonte (após
    retry) é contado em core/health e não afeta as outras;
 3. grava as observações e passa pelo MESMO fluxo do agente
-   (``_process_offer``) só as ofertas com queda real, respeitando cooldown,
-   o filtro de quase duplicados do nicho e MAX_POSTS_PER_CYCLE. Os posts ficam pendentes e saem quando a janela de
+   (``_process_for_groups``, um post por grupo de destino da categoria) só as
+   ofertas com queda real, respeitando cooldown, o filtro de quase duplicados
+   de cada grupo e MAX_POSTS_PER_CYCLE. Os posts ficam pendentes e saem quando a janela de
    postagem abrir;
 4. retenção: apaga observações com mais de PRICE_HISTORY_RETENTION_DAYS.
 """
@@ -30,10 +31,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_fixed
 
+from config.routing import resolve_category
 from config.settings import engine, settings
 from core.health import record_marketplace_result
 from models.db import AppState, PriceHistory
-from services.dedup import find_near_duplicate
 from services.marketplaces.base import MarketplaceError
 from services.price_history import delete_older_than, local_day, record_observations
 
@@ -135,31 +136,22 @@ class WatchlistJob:
                 continue
             await record_marketplace_result(source, ok=True)
             result.checked += len(offers)
-            niches = {(source, item): niche for item, niche in items}
+            # O "niche" do histórico é a categoria (config/routing.py); nicho antigo vira categoria.
+            niches = {(source, item): resolve_category(niche) or niche for item, niche in items}
             await record_observations(offers, now=now, niches=niches)
 
             for offer in offers:
                 if result.posted >= settings.max_posts_per_cycle:
                     break
-                niche = niches.get((source, offer.item_id)) or self.agent.niche_for(offer)
-                if not niche:
+                category = resolve_category(niches.get((source, offer.item_id))) or self.agent.niche_for(offer)
+                if not category:
                     continue
                 evaluated = await self.agent._apply_price_reference(offer, now)
                 if evaluated.price_ref_type != "own_history":
                     continue  # só queda real entra pela watchlist
-                if niche not in recent:
-                    recent[niche] = await self.agent._recent_titles(niche, now)
-                others = [t for src, item, t in recent[niche] if (src, item) != (offer.source, offer.item_id)]
-                dup = find_near_duplicate(offer.title, others, settings.near_duplicate_threshold)
-                if dup:
-                    logger.info(f"[SKIP] Watchlist: quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
-                    continue
-                try:
-                    if await self.agent._process_offer(offer, niche, now=now):
-                        result.posted += 1
-                        recent[niche].append((offer.source, offer.item_id, offer.title))
-                except Exception as exc:  # noqa: BLE001
-                    logger.error(f"Watchlist: erro ao processar {offer.title}: {exc}")
+                results = await self.agent._process_for_groups(offer, category, recent, now=now)
+                if any(r.ok for r in results):
+                    result.posted += 1
 
         result.deleted = await delete_older_than(settings.price_history_retention_days, now)
         logger.info(

@@ -33,12 +33,30 @@ def _parse_json_map(value: Any, name: str, example: str, hint: str) -> Any:
     return parsed
 
 
-def _check_niches(value: dict[str, str], name: str) -> None:
-    from config.niches import NICHES
+# Chaves de nicho antigas ignoradas, por variável (o agente avisa e pede a troca).
+LEGACY_KEYS: dict[str, list[str]] = {}
 
-    desconhecidos = sorted(set(value) - set(NICHES))
-    if desconhecidos:
-        raise ValueError(f"{name} tem nichos desconhecidos {desconhecidos}; válidos: {sorted(NICHES)}")
+
+def _by_group(value: dict[str, str], name: str) -> dict[str, str]:
+    """Chaves do .env → ids dos grupos de config/routing.py ("pet" vale como "grupo_pet")."""
+    from config.routing import GROUPS, LEGACY_NICHES, resolve_group
+
+    out: dict[str, str] = {}
+    LEGACY_KEYS[name] = []
+    for key, chat in value.items():
+        group = resolve_group(str(key))
+        if group is None and str(key).strip().lower() in LEGACY_NICHES:
+            LEGACY_KEYS[name].append(str(key))
+            continue
+        if group is None:
+            raise ValueError(
+                f"{name}: {key!r} não é um grupo; válidos: {sorted(GROUPS)} "
+                "(os nichos antigos viraram grupos, ver config/routing.py)"
+            )
+        if group in out:
+            raise ValueError(f"{name}: o grupo {group} aparece duas vezes")
+        out[group] = str(chat).strip()
+    return out
 
 
 class Settings(BaseSettings):
@@ -50,9 +68,9 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     telegram_bot_token: str = ""
 
-    # Canais por nicho: JSON {"nicho": "chat_id"}, ex.:
-    # TELEGRAM_CHANNELS={"pet":"-1001234567890","tecnologia":"@meu_canal_tech"}
-    # Um produto só vai para o canal do seu nicho; nichos sem canal são ignorados.
+    # Canais por grupo (config/routing.py): JSON {"grupo": "chat_id"}, ex.:
+    # TELEGRAM_CHANNELS={"grupo_pet":"-1001234567890","grupo_tecnologia":"@meu_canal_tech"}
+    # A oferta vai para o canal de cada grupo de destino; grupos sem canal são ignorados.
     # NoDecode: o JSON é lido pelo validador abaixo, que dá um erro legível.
     telegram_channels: Annotated[dict[str, str], NoDecode] = {}
     # Descontinuado (substituído por TELEGRAM_CHANNELS); lido só para avisar.
@@ -102,8 +120,8 @@ class Settings(BaseSettings):
     # Modo do WhatsApp: "fila" (assistida, acima; liga com WHATSAPP_ENABLED) ou
     # "waha" (cada oferta vira uma mensagem no grupo do nicho, NÃO OFICIAL).
     whatsapp_mode: Literal["fila", "waha"] = "fila"
-    # Grupos por nicho: JSON {"nicho": "1203...@g.us"} (scripts/waha_groups.py).
-    # Nicho sem grupo não vai para o WhatsApp.
+    # Grupos por grupo de destino (config/routing.py): JSON {"grupo_pet": "1203...@g.us"}
+    # (scripts/waha_groups.py). Grupo sem id aqui não vai para o WhatsApp.
     whatsapp_groups: Annotated[dict[str, str], NoDecode] = {}
     whatsapp_max_per_group_per_day: int = 6
     whatsapp_max_per_day: int = 30
@@ -209,6 +227,10 @@ class Settings(BaseSettings):
     # Ordenação da busca na Shopee (productOfferV2 sortType): 2 = mais vendidos,
     # 0 = relevância. Mais vendidos tende a passar no MIN_SCORE.
     shopee_sort_type: int = 2
+    # Só ofertas do programa AMS (isAMSOffer: true, comissão extra do vendedor).
+    shopee_ams_only: bool = True
+    # Desconto mínimo (priceDiscountRate, %) para uma oferta da busca seguir; 0 desliga.
+    shopee_min_discount_pct: float = 10.0
 
     # Mercado Livre automático (ml_service na VPS, ver docs/ML_SERVICE.md).
     # Sem ML_SERVICE_URL o ML continua só pelo /ml manual.
@@ -254,18 +276,18 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_channels(cls, value: Any) -> Any:
         return _parse_json_map(
-            value, "TELEGRAM_CHANNELS", '{"pet":"-1001234567890","tecnologia":"-1009876543210"}',
-            'Troque pelos chat_id reais, ex.: {"pet":"-1001234567890"}. Rode: python scripts/debug_telegram.py',
+            value, "TELEGRAM_CHANNELS", '{"grupo_pet":"-1001234567890","grupo_casa":"-1009876543210"}',
+            'Troque pelos chat_id reais, ex.: {"grupo_pet":"-1001234567890"}. Rode: python scripts/debug_telegram.py',
         )
 
     @field_validator("telegram_channels")
     @classmethod
     def _niches_conhecidos(cls, value: dict[str, str]) -> dict[str, str]:
-        _check_niches(value, "TELEGRAM_CHANNELS")
-        vazios = sorted(k for k, v in value.items() if not str(v).strip())
+        value = _by_group(value, "TELEGRAM_CHANNELS")
+        vazios = sorted(k for k, v in value.items() if not v)
         if vazios:
             raise ValueError(f"TELEGRAM_CHANNELS sem chat_id para {vazios}")
-        return {k: str(v).strip() for k, v in value.items()}
+        return value
 
     @field_validator("whatsapp_mode", mode="before")
     @classmethod
@@ -279,15 +301,14 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_grupos(cls, value: Any) -> Any:
         return _parse_json_map(
-            value, "WHATSAPP_GROUPS", '{"pet":"120363000000000000@g.us"}',
+            value, "WHATSAPP_GROUPS", '{"grupo_pet":"120363000000000000@g.us"}',
             "Troque pelos ids reais dos grupos. Rode: python scripts/waha_groups.py",
         )
 
     @field_validator("whatsapp_groups")
     @classmethod
     def _grupos_validos(cls, value: dict[str, str]) -> dict[str, str]:
-        _check_niches(value, "WHATSAPP_GROUPS")
-        value = {k: str(v).strip() for k, v in value.items()}
+        value = _by_group(value, "WHATSAPP_GROUPS")
         invalidos = sorted(k for k, v in value.items() if not _GROUP_JID.match(v))
         if invalidos:
             raise ValueError(
@@ -349,6 +370,13 @@ class Settings(BaseSettings):
     def _percentual(cls, value: float) -> float:
         if not 0 <= value < 100:
             raise ValueError("REAL_PROMO_MIN_DROP_PCT e REPOST_MIN_DROP_PCT devem estar entre 0 e 100")
+        return value
+
+    @field_validator("shopee_min_discount_pct")
+    @classmethod
+    def _desconto_minimo(cls, value: float) -> float:
+        if not 0 <= value < 100:
+            raise ValueError("SHOPEE_MIN_DISCOUNT_PCT deve estar entre 0 e 100 (exclusive)")
         return value
 
     @field_validator("near_duplicate_threshold")

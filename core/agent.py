@@ -1,9 +1,11 @@
 """Agente de Marketing — Orquestrador principal.
 
 Fluxo:
-  1. Descobre ofertas via ``MarketplaceAdapter`` (Shopee, productOfferV2 por
-     keyword do nicho; com DISCOVERY_SOURCES=shopee,mercadolivre, alterna a
-     cada ciclo com o ml_service), já normalizadas como ``Offer``.
+  1. Descobre ofertas via ``MarketplaceAdapter`` com uma regra de busca de
+     config/routing.py (Shopee: keyword no productOfferV2; Mercado Livre:
+     categoria no ml_service, só Full; com DISCOVERY_SOURCES=shopee,mercadolivre,
+     alterna a cada ciclo), já normalizadas como ``Offer``. Cada oferta vira um
+     post por grupo de destino (``target_groups``, refinados pelo título).
   2. Calcula score determinístico a partir de dados reais.
   3. Avalia a regra de promoção real (preço X% abaixo da mediana recente); se
      valer, a mediana vira ``price_ref`` com ``price_ref_type="own_history"``.
@@ -19,17 +21,27 @@ import json
 import random
 import signal
 import weakref
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
 from loguru import logger
 from openai import AsyncOpenAI
+from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from config.niches import NICHES
-from config.settings import engine, settings
+from config.routing import CATEGORIES as ROUTING_CATEGORIES
+from config.routing import (
+    GROUPS,
+    SEARCH_RULES,
+    SearchRule,
+    category_for_title,
+    group_tag,
+    groups_for,
+    resolve_category,
+)
+from config.settings import LEGACY_KEYS, engine, settings
 from core.admin_bot import AdminBot
 from core.coupon_ingest import CouponIngestJob
 from core.coupon_job import CouponJob
@@ -76,9 +88,29 @@ def _to_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC)
 
 
-def dedup_key(offer: Offer) -> str:
-    """Chave de dedup/histórico. Shopee mantém o itemId puro (compatível com o banco)."""
-    return sent_key(offer.source, offer.item_id)
+def dedup_key(offer: Offer, group: str | None = None) -> str:
+    """Chave de dedup: produto + grupo de destino (sem grupo, a chave antiga)."""
+    return sent_key(offer.source, offer.item_id, group)
+
+
+def _group_or_channel(group: str):
+    """Posts do grupo ou do canal dele (os de antes dos grupos guardam o nicho antigo)."""
+    channel = settings.telegram_channels.get(group)
+    if not channel:
+        return ScheduledPost.niche == group
+    return or_(ScheduledPost.niche == group, ScheduledPost.channel_id == channel)
+
+
+@dataclass(frozen=True)
+class GroupResult:
+    """Resultado de uma oferta num grupo: o post criado ou o motivo de não criar."""
+    group: str
+    post_id: int | None = None
+    reason: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.reason is None
 
 
 def min_score_for(offer: Offer) -> int:
@@ -123,15 +155,32 @@ class MarketingAgent:
         missing = [n for n in ("openrouter_api_key", "telegram_bot_token") if not getattr(settings, n)]
         if missing:
             raise ConfigError(f"Obrigatórias no .env: {', '.join(m.upper() for m in missing)}")
+        legacy = LEGACY_KEYS.get("TELEGRAM_CHANNELS", []) + LEGACY_KEYS.get("WHATSAPP_GROUPS", [])
+        if legacy:
+            logger.warning(
+                f"Chaves de nicho antigas ignoradas em TELEGRAM_CHANNELS/WHATSAPP_GROUPS: {sorted(set(legacy))}. "
+                f"Os destinos agora são os grupos {sorted(GROUPS)} (config/routing.py)."
+            )
+        for name, mapping in (("TELEGRAM_CHANNELS", settings.telegram_channels),
+                              ("WHATSAPP_GROUPS", settings.whatsapp_groups)):
+            shared = sorted(g for g, chat in mapping.items() if list(mapping.values()).count(chat) > 1)
+            if shared:
+                logger.warning(f"{name}: os grupos {shared} usam o mesmo destino; a oferta vai uma vez só por canal")
+        orphan = sorted(set(settings.whatsapp_groups) - set(settings.telegram_channels))
+        if orphan:
+            logger.warning(f"WHATSAPP_GROUPS: {orphan} sem canal no TELEGRAM_CHANNELS não recebem ofertas "
+                           "(o item do WhatsApp nasce do post do Telegram)")
         if not settings.telegram_channels:
             hint = (
                 " TELEGRAM_CHAT_ID foi substituído por TELEGRAM_CHANNELS."
                 if settings.telegram_chat_id
                 else ""
             )
+            if legacy:
+                hint = f" As chaves {sorted(set(legacy))} são nichos antigos: troque pelos grupos."
             raise ConfigError(
-                'TELEGRAM_CHANNELS é obrigatório: JSON {"nicho": "chat_id"}, '
-                f"nichos válidos: {sorted(NICHES)}.{hint}"
+                'TELEGRAM_CHANNELS é obrigatório: JSON {"grupo": "chat_id"}, '
+                f"grupos válidos: {sorted(GROUPS)}.{hint}"
             )
         self.http_client = httpx.AsyncClient(timeout=40.0, follow_redirects=True)
         openai_client = AsyncOpenAI(
@@ -226,11 +275,13 @@ class MarketingAgent:
             return self.marketplace
         return self.adapters[source]
 
-    # --- Memória de produtos (dedup por item_id) ---
-    async def _check_memory(self, offer: Offer, now: datetime | None = None) -> str | None:
-        """Motivo para NÃO postar agora (ou None). Dedup temporal, não eterno.
+    # --- Memória de produtos (dedup por item_id + grupo) ---
+    async def _check_memory(self, offer: Offer, group: str, now: datetime | None = None) -> str | None:
+        """Motivo para NÃO postar agora no grupo (ou None). Dedup temporal, não eterno.
 
-        * post do item em draft/pending/awaiting_approval/sending → bloqueia
+        Tudo vale por grupo: o mesmo produto no grupo_pet não bloqueia o grupo_casa.
+        O registro antigo, de antes dos grupos (sem grupo na chave), vale para todos.
+        * post do item no grupo em draft/pending/awaiting_approval/sending → bloqueia
           (não duplica rascunho);
         * enviado há menos de REPOST_COOLDOWN_DAYS → bloqueia, EXCETO se houver
           queda real (own_history) E o preço atual estiver pelo menos
@@ -244,19 +295,26 @@ class MarketingAgent:
                 select(ScheduledPost.id).where(
                     ScheduledPost.source == offer.source,
                     ScheduledPost.item_id == offer.item_id,
+                    # Pelo canal também: pega posts de antes dos grupos (niche = nicho antigo).
+                    _group_or_channel(group),
                     ScheduledPost.destination == "telegram",
                     ScheduledPost.status.in_(("draft", "pending", "awaiting_approval", "sending")),
                 )
             )).first()
             if open_post:
-                return "já há post deste item na fila"
-            sent = (await session.execute(
-                select(SentProduct).where(SentProduct.item_id == dedup_key(offer))
-            )).scalars().first()
-        if sent is None:
+                return "já há post deste item na fila do grupo"
+            rows = (await session.execute(
+                select(SentProduct).where(SentProduct.item_id.in_((dedup_key(offer, group), dedup_key(offer))))
+            )).scalars().all()
+        if not rows:
             return None
-        last = sent.last_sent_at or sent.sent_at
-        last = last if last.tzinfo else last.replace(tzinfo=UTC)
+
+        def last_of(row: SentProduct) -> datetime:
+            at = row.last_sent_at or row.sent_at
+            return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+        sent = max(rows, key=last_of)
+        last = last_of(sent)
         if now - last >= timedelta(days=settings.repost_cooldown_days):
             return None
         limit = (sent.last_sent_price or 0) * (1 - settings.repost_min_drop_pct / 100)
@@ -295,13 +353,91 @@ class MarketingAgent:
     # --- Canal ---
     @staticmethod
     def _channel_for(niche: str | None) -> str | None:
-        """Canal do nicho; um produto só vai para o canal do seu nicho."""
+        """Canal do Telegram do grupo de destino."""
         return settings.telegram_channels.get(niche or "")
 
     @staticmethod
     def _sub_ids(niche: str | None, post_id: int | str, destination: str = "tg") -> list[str]:
-        """sub_ids do link: destino, nicho e post (o post_id fecha a atribuição)."""
-        return [destination, niche or "geral", f"p{post_id}"]
+        """sub_ids do link: destino, grupo (sem "grupo_") e post (o post_id fecha a atribuição)."""
+        return [destination, group_tag(niche) if niche else "geral", f"p{post_id}"]
+
+    # --- Roteamento (config/routing.py) ---
+    @staticmethod
+    def target_groups(category: str | None, offer: Offer) -> list[str]:
+        """Grupos de destino da oferta (pela categoria e pelo título) que têm canal."""
+        return [g for g in groups_for(category, offer.title) if g in settings.telegram_channels]
+
+    @staticmethod
+    def active_categories() -> set[str]:
+        """Categorias cujos grupos padrão têm canal: as que valem uma busca no ciclo.
+
+        (Uma categoria que só chega a um grupo com canal por refino de título, ex.
+        casa → tecnologia para "gamer", descartaria quase tudo o que achasse.)
+        """
+        have = set(settings.telegram_channels)
+        return {k for k, cat in ROUTING_CATEGORIES.items() if set(cat.groups) & have}
+
+    def _pick_rule(self, source: str) -> SearchRule | None:
+        """Regra de busca deste ciclo: categoria ativa ao acaso, depois uma busca dela."""
+        active = self.active_categories()
+        rules = [r for r in SEARCH_RULES if r.source == source and r.category in active]
+        if not rules:
+            return None
+        category = random.choice(sorted({r.category for r in rules}))
+        return random.choice([r for r in rules if r.category == category])
+
+    async def _process_for_groups(
+        self, offer: Offer, category: str | None, seen: dict[str, list[tuple[str, str, str]]] | None = None,
+        groups: list[str] | None = None, *, dry_run: bool = False, now: datetime | None = None,
+        curated: bool = False, require_approval: bool | None = None, near_duplicate: bool = True,
+    ) -> list[GroupResult]:
+        """Um post por grupo de destino, cada um com dedup, cooldown e quase-duplicado próprios.
+
+        ``seen`` guarda, por grupo, os títulos recentes (para o quase-duplicado
+        entre ofertas do mesmo ciclo); ``groups`` fixa os grupos (ex.: /ml num grupo).
+        ``near_duplicate=False`` dispensa o filtro de título parecido (/ml e
+        relâmpago, como antes dos grupos). Dois grupos no mesmo canal recebem um
+        post só (o do primeiro grupo).
+        """
+        seen = {} if seen is None else seen
+        targets = self.target_groups(category, offer) if groups is None else groups
+        if not targets:
+            self._skip(f"sem grupo de destino com canal (categoria {category or 'n/d'})", offer)
+            return []
+        results: list[GroupResult] = []
+        channels: set[str] = set()
+        for group in targets:
+            channel = self._channel_for(group)
+            if channel in channels:
+                logger.info(f"{group} usa o mesmo canal de outro grupo desta oferta; um post só: {offer.title}")
+                continue
+            channels.add(channel)
+            if group not in seen:
+                seen[group] = await self._recent_titles(group, now)
+            # Só compara com OUTROS itens: o próprio item é decidido pelo cooldown
+            # (que permite republicar com queda real).
+            others = [t for src, item, t in seen[group] if (src, item) != (offer.source, offer.item_id)]
+            dup = near_duplicate and find_near_duplicate(offer.title, others, settings.near_duplicate_threshold)
+            if dup:
+                reason = f"quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}' em {group}"
+                self._skip(reason, offer)
+                results.append(GroupResult(group, reason=reason))
+                continue
+            try:
+                async with self._offer_lock():
+                    ok = await self._process_offer_unlocked(
+                        offer, group, dry_run=dry_run, now=now, curated=curated, require_approval=require_approval,
+                    )
+                    result = GroupResult(
+                        group, post_id=self.last_post_id, reason=None if ok else (self.last_skip_reason or "filtro"),
+                    )
+            except Exception as exc:  # noqa: BLE001 - um grupo não derruba os outros
+                logger.error(f"Erro ao processar {offer.title} para {group}: {type(exc).__name__}: {exc}")
+                result = GroupResult(group, reason=f"erro ao preparar o post ({type(exc).__name__})")
+            results.append(result)
+            if result.ok:
+                seen[group].append((offer.source, offer.item_id, offer.title))
+        return results
 
     # --- Link de afiliado (API oficial, nunca URL crua) ---
     async def _resolve_affiliate_link(self, offer: Offer, sub_ids: list[str]) -> str:
@@ -435,7 +571,7 @@ class MarketingAgent:
 
         # Referência de preço ANTES do dedup: a queda real libera republicação no cooldown.
         offer = await self._apply_price_reference(offer, now)
-        blocked = await self._check_memory(offer, now)
+        blocked = await self._check_memory(offer, niche, now)
         if blocked:
             return self._skip(f"🚫 {blocked} ({offer.item_id})", offer)
 
@@ -452,7 +588,7 @@ class MarketingAgent:
 
         channel_id = self._channel_for(niche)
         if not channel_id:
-            return self._skip(f"nicho '{niche}' sem canal configurado", offer)
+            return self._skip(f"grupo '{niche}' sem canal configurado", offer)
 
         if not offer.coupon_code:
             offer = with_coupon(offer, await find_coupon(offer, niche))
@@ -466,7 +602,7 @@ class MarketingAgent:
             copy = await self.caption.generate(offer)
             caption = build_offer_caption(offer, copy, link)
             logger.info(
-                f"[DRY-RUN] Postaria em {channel_id} (nicho {niche}): {offer.title} | "
+                f"[DRY-RUN] Postaria em {channel_id} (grupo {niche}): {offer.title} | "
                 f"score {score} | promoção={promo} | sub_ids={sub_ids}\n{caption}"
             )
             wa_channel = self._whatsapp_channel(niche)
@@ -506,7 +642,7 @@ class MarketingAgent:
         return True
 
     def _whatsapp_channel(self, niche: str) -> str | None:
-        """Destino da oferta no WhatsApp: grupo do nicho (modo waha), "wa:<nicho>" (fila) ou None."""
+        """Destino da oferta no WhatsApp: grupo (modo waha), "wa:<grupo>" (fila) ou None."""
         if settings.whatsapp_mode == "waha":
             return settings.whatsapp_groups.get(niche)
         return f"wa:{niche}" if getattr(self, "whatsapp", None) is not None else None
@@ -514,7 +650,7 @@ class MarketingAgent:
     async def _queue_whatsapp(
         self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False
     ) -> int | None:
-        """Item do WhatsApp (grupo do nicho ou fila assistida): link curto PRÓPRIO (sub_ids "wa").
+        """Item do WhatsApp (grupo ou fila assistida): link curto PRÓPRIO (sub_ids "wa").
 
         Com ``held=True`` (post do Telegram aguardando aprovação) o item fica em
         ``wa_held`` e só entra na fila quando o post for aprovado (approve_post);
@@ -522,7 +658,11 @@ class MarketingAgent:
         """
         channel_id = self._whatsapp_channel(niche)
         if channel_id is None:
-            logger.debug(f"Nicho '{niche}' sem destino no WhatsApp: {offer.title}")
+            logger.debug(f"Grupo '{niche}' sem destino no WhatsApp: {offer.title}")
+            return None
+        if await self._whatsapp_open(offer, channel_id):
+            # Dois grupos de destino com o mesmo grupo do WhatsApp: a oferta vai uma vez só.
+            logger.info(f"Oferta já na fila de {channel_id} no WhatsApp: {offer.title}")
             return None
         post_id = await self._create_draft(offer, niche, channel_id, destination="whatsapp")
         sub_ids = self._sub_ids(niche, post_id, destination="wa")
@@ -562,13 +702,30 @@ class MarketingAgent:
         return post_id
 
     @staticmethod
+    async def _whatsapp_open(offer: Offer, channel_id: str) -> bool:
+        """Item do mesmo produto ainda a sair no mesmo destino do WhatsApp."""
+        async with AsyncSession(engine) as session:
+            return (await session.execute(
+                select(ScheduledPost.id).where(
+                    ScheduledPost.destination == "whatsapp",
+                    ScheduledPost.channel_id == channel_id,
+                    ScheduledPost.source == offer.source,
+                    ScheduledPost.item_id == offer.item_id,
+                    ScheduledPost.status.in_(("draft", "wa_held", "wa_queued", "pending", "sending")),
+                )
+            )).first() is not None
+
+    @staticmethod
     async def _recent_titles(niche: str, now: datetime | None = None) -> list[tuple[str, str, str]]:
-        """(fonte, item, título) agendados/publicados no nicho nos últimos NEAR_DUPLICATE_DAYS dias."""
+        """(fonte, item, título) agendados/publicados no grupo nos últimos NEAR_DUPLICATE_DAYS dias.
+
+        Pelo canal também: inclui os posts de antes dos grupos no mesmo canal.
+        """
         since = (now or datetime.now(UTC)) - timedelta(days=settings.near_duplicate_days)
         async with AsyncSession(engine) as session:
             rows = (await session.execute(
                 select(ScheduledPost.source, ScheduledPost.item_id, ScheduledPost.product_name).where(
-                    ScheduledPost.niche == niche,
+                    _group_or_channel(niche),
                     ScheduledPost.destination == "telegram",
                     ScheduledPost.status.in_(("pending", "awaiting_approval", "sending", "published")),
                     ScheduledPost.created_at >= since,
@@ -577,15 +734,36 @@ class MarketingAgent:
         return [(src, item or "", title) for src, item, title in rows]
 
     # --- Ciclo principal ---
-    async def run(self, dry_run: bool = False, now: datetime | None = None) -> int:
-        """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda."""
-        niche = random.choice(sorted(settings.telegram_channels))
-        topic = random.choice(NICHES[niche])
-        logger.info(f"🎲 Nicho: {niche} | keyword: {topic}")
+    @staticmethod
+    def _min_discount(offers: list[Offer], source: str) -> list[Offer]:
+        """Shopee: só ofertas com desconto de pelo menos SHOPEE_MIN_DISCOUNT_PCT.
 
+        Aplicado DEPOIS de gravar o histórico de preço: todo resultado vira observação.
+        """
+        minimum = settings.shopee_min_discount_pct
+        if source != "shopee" or minimum <= 0:
+            return offers
+        kept = [o for o in offers if (o.discount_pct or 0) >= minimum]
+        if len(kept) < len(offers):
+            logger.info(f"Shopee: {len(offers) - len(kept)} oferta(s) com desconto abaixo de {minimum:g}% ignoradas")
+        return kept
+
+    @staticmethod
+    async def _search(adapter: MarketplaceAdapter, rule: SearchRule) -> list[Offer]:
+        if rule.source == "mercadolivre":
+            return await adapter.search_category(rule.query)
+        return await adapter.search_offers(rule.query)
+
+    async def run(self, dry_run: bool = False, now: datetime | None = None) -> int:
+        """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda (por grupo)."""
         adapter = self._next_discovery_adapter()
+        rule = self._pick_rule(adapter.source)
+        if rule is None:
+            logger.warning(f"Nenhuma regra de busca de {adapter.source} tem grupo de destino com canal")
+            return 0
+        logger.info(f"🎲 Categoria: {rule.category} | busca: {rule.query} ({adapter.source}) → {rule.target_groups}")
         try:
-            offers = await adapter.search_offers(topic)
+            offers = await self._search(adapter, rule)
         except MarketplaceError as exc:
             logger.error(f"Falha ao buscar ofertas ({adapter.source}): {exc}")
             await record_marketplace_result(adapter.source, ok=False, error=str(exc), code=exc.code)
@@ -593,32 +771,23 @@ class MarketingAgent:
         await record_marketplace_result(adapter.source, ok=True)
         if not dry_run:
             # Todo resultado vira observação de preço ANTES de qualquer filtro.
-            await record_observations(offers, niche=niche, now=now)
+            await record_observations(offers, niche=rule.category, now=now)
 
-        logger.info(f"🔎 {len(offers)} produtos encontrados no nicho '{topic}' ({adapter.source})")
+        logger.info(f"🔎 {len(offers)} produtos encontrados em '{rule.query}' ({adapter.source})")
+        offers = self._min_discount(offers, adapter.source)
 
-        # Melhores primeiro; para ao atingir o máximo por ciclo e pula quase
-        # duplicados (o mesmo produto costuma vir de lojas diferentes com
-        # títulos parecidos), no ciclo e entre os posts recentes do nicho.
+        # Melhores primeiro; para ao atingir o máximo de produtos por ciclo e
+        # pula quase duplicados (o mesmo produto costuma vir de lojas diferentes
+        # com títulos parecidos), no ciclo e entre os posts recentes de cada grupo.
         offers.sort(key=score_offer, reverse=True)
         scheduled = 0
-        seen: list[tuple[str, str, str]] = await self._recent_titles(niche, now)
+        seen: dict[str, list[tuple[str, str, str]]] = {}
         for offer in offers:
             if scheduled >= settings.max_posts_per_cycle:
                 break
-            # Só compara com OUTROS itens: o próprio item é decidido pelo cooldown
-            # (que permite republicar com queda real).
-            others = [title for src, item, title in seen if (src, item) != (offer.source, offer.item_id)]
-            dup = find_near_duplicate(offer.title, others, settings.near_duplicate_threshold)
-            if dup:
-                logger.info(f"[SKIP] Quase duplicado ({dup[1]:.2f}) de '{dup[0][:60]}': {offer.title}")
-                continue
-            try:
-                if await self._process_offer(offer, niche, dry_run=dry_run, now=now):
-                    scheduled += 1
-                    seen.append((offer.source, offer.item_id, offer.title))
-            except Exception as exc:  # noqa: BLE001
-                logger.error(f"Erro ao processar {offer.title}: {exc}")
+            results = await self._process_for_groups(offer, rule.category, seen, dry_run=dry_run, now=now)
+            if any(r.ok for r in results):
+                scheduled += 1
 
         verb = "simulado(s)" if dry_run else "agendado(s)"
         logger.info(f"✅ Ciclo concluído: {scheduled} produto(s) {verb}.")
@@ -626,15 +795,20 @@ class MarketingAgent:
 
     # --- Mercado Livre manual (/ml) ---
     async def add_manual_offer(self, entry: ManualEntry, now: datetime | None = None) -> str:
-        """Oferta manual pelo MESMO fluxo: histórico de preço, cooldown, fila e aprovação."""
+        """Oferta manual pelo MESMO fluxo: histórico de preço, cooldown, fila e aprovação.
+
+        ``entry.niche`` é um grupo (só ele) ou uma categoria (os grupos dela, pelo título).
+        """
         now = now or datetime.now(UTC)
         offer = entry.offer
-        await record_observations([offer], niche=entry.niche, now=now)
+        category = resolve_category(entry.niche)
+        groups = None if category else [entry.niche]
+        await record_observations([offer], niche=category or category_for_title(offer.title), now=now)
         if entry.coupon_code:
-            # Veio do admin autenticado: entra ativo, preso a este item, com validade.
+            # Veio do admin autenticado: entra ativo, preso a este item (vale em todos os grupos), com validade.
             await add_coupon(
                 entry.coupon_code, entry.coupon_valid_until, source=offer.source,
-                item_id=offer.item_id, niche=entry.niche, now=now, status="active",
+                item_id=offer.item_id, niche=None, now=now, status="active",
             )
         warnings: list[str] = []
         if entry.id_from_hash:
@@ -642,28 +816,36 @@ class MarketingAgent:
                 "⚠️ Sem código MLB: o histórico de preço deste produto fica preso a este link. "
                 "Informe 'mlb MLB...' ou a URL do anúncio para acumular histórico."
             )
-            similar = await self._similar_manual_post(offer, entry.niche, now)
+            similar = await self._similar_manual_post(offer, now)
             if similar is not None:
                 warnings.append(
                     f"⚠️ Este título parece o mesmo produto do post #{similar}; "
                     "use 'mlb MLB...' para unificar o histórico."
                 )
-        if await self._process_offer(offer, entry.niche, now=now, curated=True):
-            status = "aguardando aprovação" if settings.require_approval else "na fila de publicação"
-            head = f"✅ Oferta do Mercado Livre agendada: post #{self.last_post_id} ({status}), nicho {entry.niche}."
+        self.last_skip_reason = None
+        # Título parecido não bloqueia o /ml: o aviso acima basta (o admin escolheu a oferta).
+        results = await self._process_for_groups(
+            offer, category, groups=groups, now=now, curated=True, near_duplicate=False,
+        )
+        status = "aguardando aprovação" if settings.require_approval else "na fila de publicação"
+        lines = [f"• {r.group}: post #{r.post_id}" if r.ok else f"• {r.group}: não agendei ({r.reason})"
+                 for r in results]
+        if any(r.ok for r in results):
+            head = f"✅ Oferta do Mercado Livre agendada ({status}):"
+        elif results:
+            head = "Não agendei em nenhum grupo:"
         else:
-            head = f"Não agendei: {getattr(self, 'last_skip_reason', None) or 'filtro do agente'}."
-        return "\n".join([head, *warnings])
+            head = f"Não agendei: {self.last_skip_reason or 'filtro do agente'}."
+        return "\n".join([head, *lines, *warnings])
 
     @staticmethod
-    async def _similar_manual_post(offer: Offer, niche: str, now: datetime) -> int | None:
-        """Post recente do ML no nicho com título parecido e OUTRO id (provável mesmo produto)."""
+    async def _similar_manual_post(offer: Offer, now: datetime) -> int | None:
+        """Post recente do ML com título parecido e OUTRO id (provável mesmo produto)."""
         since = now - timedelta(days=settings.near_duplicate_days)
         async with AsyncSession(engine) as session:
             rows = (await session.execute(
                 select(ScheduledPost.id, ScheduledPost.item_id, ScheduledPost.product_name).where(
                     ScheduledPost.source == offer.source,
-                    ScheduledPost.niche == niche,
                     ScheduledPost.destination == "telegram",
                     ScheduledPost.created_at >= since,
                     ScheduledPost.status.in_(("pending", "awaiting_approval", "sending", "published")),
@@ -682,17 +864,13 @@ class MarketingAgent:
         return await self.add_manual_offer(entry)
 
     # --- Pista relâmpago ---
-    @staticmethod
-    def niche_for(offer: Offer) -> str | None:
-        """Nicho (com canal) cujas keywords mais aparecem no título. Só roteia; não decide relâmpago."""
-        title = set(offer.title.lower().split())
-        best, best_hits = None, 0
-        for niche in sorted(settings.telegram_channels):
-            words = {w for kw in NICHES.get(niche, []) for w in kw.lower().split() if len(w) > 3}
-            hits = len(title & words)
-            if hits > best_hits:
-                best, best_hits = niche, hits
-        return best
+    @classmethod
+    def niche_for(cls, offer: Offer) -> str | None:
+        """Categoria (com grupo de destino com canal) cujas keywords mais aparecem no título.
+
+        Para ofertas que chegam sem categoria (relâmpago, watchlist antiga, cupom do ML).
+        """
+        return category_for_title(offer.title, settings.telegram_channels)
 
     async def run_flash(self, dry_run: bool = False, now: datetime | None = None) -> int:
         """Busca ofertas relâmpago no marketplace (se ele identificar) e agenda as válidas."""
@@ -714,15 +892,13 @@ class MarketingAgent:
             if offer.deal_kind != "flash":
                 logger.warning(f"{adapter.source} devolveu oferta não relâmpago na busca relâmpago: {offer.title}")
                 continue
-            niche = self.niche_for(offer)
-            if niche is None:
-                logger.info(f"⚡ [SKIP] Relâmpago sem nicho com canal: {offer.title}")
+            category = self.niche_for(offer)
+            if category is None:
+                logger.info(f"⚡ [SKIP] Relâmpago sem categoria com grupo de destino: {offer.title}")
                 continue
-            try:
-                if await self._process_offer(offer, niche, dry_run=dry_run, now=now):
-                    scheduled += 1
-            except Exception as exc:  # noqa: BLE001
-                logger.error(f"Erro ao processar relâmpago {offer.title}: {exc}")
+            results = await self._process_for_groups(offer, category, dry_run=dry_run, now=now, near_duplicate=False)
+            if any(r.ok for r in results):
+                scheduled += 1
         return scheduled
 
     async def flash_loop(self) -> None:
@@ -770,7 +946,7 @@ class MarketingAgent:
             await conn.run_sync(run_migrations)
 
         logger.info(
-            f"🚀 AGENTE DE MARKETING DE AFILIADOS — ATIVO | nichos com canal: "
+            f"🚀 AGENTE DE MARKETING DE AFILIADOS — ATIVO | grupos com canal: "
             f"{sorted(settings.telegram_channels)}"
         )
 
