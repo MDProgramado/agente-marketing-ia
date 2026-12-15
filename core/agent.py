@@ -39,6 +39,7 @@ from config.routing import (
     category_for_title,
     group_tag,
     groups_for,
+    reclassify,
     resolve_category,
 )
 from config.settings import LEGACY_KEYS, engine, settings
@@ -785,7 +786,10 @@ class MarketingAgent:
         for offer in offers:
             if scheduled >= settings.max_posts_per_cycle:
                 break
-            results = await self._process_for_groups(offer, rule.category, seen, dry_run=dry_run, now=now)
+            category = reclassify(rule.category, offer.title, settings.telegram_channels)
+            if category != rule.category:
+                logger.info(f"🔀 Categoria pelo título: {rule.category} -> {category}: {offer.title}")
+            results = await self._process_for_groups(offer, category, seen, dry_run=dry_run, now=now)
             if any(r.ok for r in results):
                 scheduled += 1
 
