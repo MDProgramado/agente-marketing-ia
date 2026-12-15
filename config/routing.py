@@ -9,7 +9,7 @@
 ids de categoria do Mercado Livre (``ml``, buscados em
 ``/ofertas?category=ID&shipping=fulfillment``) e keywords da Shopee
 (``shopee``, no ``productOfferV2``). Cada categoria diz em ``groups`` para onde
-suas ofertas vão; ``routes`` refinam pelo título (a primeira que casar vale;
+suas ofertas vão; ``routes`` refinam pelo título (se várias casarem, vale a soma;
 ``groups=()`` descarta a oferta). ``SEARCH_RULES`` é a lista plana das buscas,
 cada uma com o seu ``target_groups``.
 
@@ -29,22 +29,29 @@ PET = "grupo_pet"
 HOMEM = "grupo_homem"
 MATERNIDADE_AUTO = "grupo_maternidade_auto"
 CASA = "grupo_casa"
+ELETRODOMESTICOS = "grupo_eletrodomesticos"
 
 GROUPS: dict[str, str] = {
     MULHER: "Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo",
     TECNOLOGIA: "Hardware, periféricos gamer, eletrônicos e decoração de setup",
     PET: "Cães, gatos e pets em geral",
-    HOMEM: "Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes)",
+    HOMEM: "Esporte, ferramentas, saúde, academia, moda masculina e bônus masculino (barbeadores, perfumes)",
     MATERNIDADE_AUTO: "Maternidade, bebês e itens automotivos para bebês e família",
-    CASA: "Casa e decoração, pet, ferramentas, eletrodomésticos e automotivo",
+    CASA: "Casa e decoração, pet, ferramentas e automotivo",
+    ELETRODOMESTICOS: "Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores",
 }
 
 GROUP_PREFIX = "grupo_"
 
-# Nome do grupo em texto público (título dos lotes do WhatsApp).
+# Nome real do grupo no Telegram e no WhatsApp, usado em texto público (título dos lotes do WhatsApp).
 GROUP_LABELS: dict[str, str] = {
-    MULHER: "Promo Delas", TECNOLOGIA: "Tecnologia", PET: "Pet", HOMEM: "Homem",
-    MATERNIDADE_AUTO: "Maternidade e Auto", CASA: "Casa",
+    MULHER: "Promo Delas",
+    TECNOLOGIA: "Achadinhos do Mundo Tec",
+    PET: "Promo dos Pets",
+    HOMEM: "Promo Deles",
+    MATERNIDADE_AUTO: "Promo dos Babys",
+    CASA: "Promo da Casa",
+    ELETRODOMESTICOS: "Promo dos Eletrodomésticos",
 }
 
 
@@ -91,6 +98,8 @@ BEBE = ("bebe", "bebes", "infantil", "infantis", "crianca*", "cadeirinha*", "ass
 SETUP = ("gamer", "setup", "rgb")
 # Não é produto masculino: "Homem-Aranha".
 NAO_MASCULINO = ("homem aranha",)
+# Cuidado pessoal masculino: fica no grupo_homem mesmo que o título cite mulher ou criança.
+CUIDADO_MASCULINO = ("barbeador*", "barba", "aparador*", "maquina*", "perfume*")
 
 _MASCULINO = Route(MASCULINO, (HOMEM,), unless=NAO_MASCULINO)
 # Saúde e academia vão para os dois grupos, menos o que é só de um deles
@@ -106,18 +115,23 @@ CATEGORIES: dict[str, Category] = {
         routes=(_MASCULINO,),
     ),
     "masculino": Category(
-        "Bônus masculino: barbeadores, cortadores e perfumes", (HOMEM,),
+        "Bônus masculino: barbeadores, cortadores, perfumes, relógios, tênis e carteiras", (HOMEM,),
         shopee=("barbeador elétrico", "máquina de cortar cabelo", "aparador de pelos", "perfume masculino",
-                "kit barba"),
+                "kit barba", "relógio masculino", "tênis masculino", "carteira masculina"),
+        # As buscas de moda trazem também unissex, feminino e infantil: mesmos destinos da "moda".
+        routes=(
+            Route((*FEMININO, "unissex"), (MULHER,), unless=CUIDADO_MASCULINO),
+            Route(BEBE, (MATERNIDADE_AUTO,), unless=CUIDADO_MASCULINO),
+        ),
     ),
     "moda": Category(
         "Calçados, roupas e bolsas", (MULHER,), ml=("MLB1430",),
         shopee=("tênis feminino", "bolsa feminina", "óculos de sol", "vestido feminino", "sandália feminina",
                 "relógio feminino"),
-        # Moda masculina não está no escopo de nenhum grupo (unissex fica no grupo_mulher);
-        # roupa e calçado de bebê vão para o grupo_maternidade_auto.
+        # Moda masculina vai só para o grupo_homem; unissex fica no grupo_mulher e roupa e
+        # calçado de bebê, no grupo_maternidade_auto (mesmo que o título diga "masculino").
         routes=(
-            Route(MASCULINO, (), unless=NAO_MASCULINO),
+            Route(MASCULINO, (HOMEM,), unless=(*NAO_MASCULINO, *FEMININO, *BEBE, "unissex")),
             Route(FEMININO, (MULHER,)),
             Route(BEBE, (MATERNIDADE_AUTO,)),
         ),
@@ -174,7 +188,7 @@ CATEGORIES: dict[str, Category] = {
         routes=(Route(SETUP, (TECNOLOGIA,)),),
     ),
     "eletrodomesticos": Category(
-        "Eletrodomésticos", (CASA,), ml=("MLB5726",),
+        "Eletrodomésticos", (ELETRODOMESTICOS,), ml=("MLB5726",),
         shopee=("air fryer", "aspirador de pó vertical", "robô aspirador", "cafeteira elétrica", "liquidificador",
                 "ventilador"),
     ),
@@ -185,7 +199,9 @@ CATEGORIES: dict[str, Category] = {
     ),
     "eletronicos": Category(
         "Eletrônicos, áudio e vídeo", (TECNOLOGIA,), ml=("MLB1000", "MLB196208"),  # MLB196208: Áudio > Fones de Ouvido
-        shopee=("headset gamer", "fone bluetooth", "caixa de som bluetooth", "smartwatch", "carregador portátil"),
+        shopee=("headset gamer", "fone bluetooth", "caixa de som bluetooth", "smartwatch", "carregador portátil",
+                # Acessórios de celular são do grupo_tecnologia (o suporte de carro é do automotivo).
+                "capinha celular", "película celular", "cabo usb c", "cordão para celular", "suporte celular mesa"),
     ),
     "setup": Category(
         "Decoração de setup", (TECNOLOGIA,),
@@ -204,11 +220,10 @@ LEGACY_CATEGORIES: dict[str, str] = {
 
 
 # Chaves de TELEGRAM_CHANNELS/WHATSAPP_GROUPS de antes dos grupos que não
-# viram grupo sozinhas ("pet" e "casa" viram): ignoradas com aviso, para o
-# .env antigo não derrubar o dashboard e o MCP. O agente pede a troca.
+# viram grupo sozinhas ("pet", "casa" e "eletrodomesticos" viram): ignoradas com
+# aviso, para o .env antigo não derrubar o dashboard e o MCP. O agente pede a troca.
 LEGACY_NICHES = frozenset({
-    "beleza", "moda", "fitness", "cozinha", "infantil", "ferramentas", "automotivo", "eletrodomesticos",
-    "saude", "esporte", "petshop",
+    "beleza", "moda", "fitness", "cozinha", "infantil", "ferramentas", "automotivo", "saude", "esporte", "petshop",
 })
 
 
@@ -287,15 +302,19 @@ def groups_for(category: str | None, title: str) -> tuple[str, ...]:
 
 
 # Palavras que não dizem nada sobre a categoria.
-_STOPWORDS = frozenset({"para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium"})
+_STOPWORDS = frozenset({
+    "para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium", "cabo", "mesa",
+})
 
 
 def category_for_title(title: str, channels=None) -> str | None:
     """Categoria cujas keywords da Shopee mais aparecem no título (ou None).
 
     Para ofertas que chegam sem categoria (relâmpago, watchlist, cupom do ML).
-    Conta palavras com mais de 3 letras (fora as genéricas) e vale o dobro a
-    keyword inteira no título. Com ``channels`` (grupos com canal), só entram
+    A categoria só vale com uma keyword INTEIRA no título ou pelo menos 2 palavras
+    em comum com as keywords dela (uma palavra só, como "celular", não decide).
+    Conta palavras com mais de 3 letras (fora as genéricas), e cada keyword
+    inteira soma 2 pontos. Com ``channels`` (grupos com canal), só entram
     categorias que, para ESTE título, levam a um desses grupos. Empate = None:
     na dúvida não adivinha (o cupom pergunta ao LLM).
     """
@@ -308,9 +327,9 @@ def category_for_title(title: str, channels=None) -> str | None:
             continue
         keywords = {w for kw in cat.shopee for w in _normalize(kw).split() if len(w) > 3} - _STOPWORDS
         phrases = sum(2 for kw in cat.shopee if _normalize(kw) in normalized)
-        score = len(words & keywords) + phrases
-        if score:
-            scores[key] = score
+        common = len(words & keywords)
+        if phrases or common >= 2:
+            scores[key] = common + phrases
     if not scores:
         return None
     best = max(scores.values())
