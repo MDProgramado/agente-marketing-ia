@@ -17,6 +17,7 @@ from config import routing
 from config.routing import (
     CASA,
     CATEGORIES,
+    ELETRODOMESTICOS,
     GROUPS,
     HOMEM,
     MATERNIDADE_AUTO,
@@ -27,6 +28,7 @@ from config.routing import (
     groups_for,
 )
 from config.settings import LEGACY_KEYS, Settings, settings
+from core.coupon_job import niche_from_category
 from core.sent import record_sent, sent_key
 from models.db import ScheduledPost, SentProduct
 from models.offer import Offer
@@ -51,10 +53,12 @@ def rules(source: str, query: str) -> list[routing.SearchRule]:
 # --- mapeamento -------------------------------------------------------------
 
 
-def test_exatamente_os_seis_grupos():
-    assert set(GROUPS) == {
+def test_exatamente_os_sete_grupos():
+    assert list(GROUPS) == [
         "grupo_mulher", "grupo_tecnologia", "grupo_pet", "grupo_homem", "grupo_maternidade_auto", "grupo_casa",
-    }
+        "grupo_eletrodomesticos",
+    ]
+    assert set(routing.GROUP_LABELS) == set(GROUPS)
 
 
 def test_toda_regra_aponta_para_grupos_validos():
@@ -88,7 +92,7 @@ def test_categorias_do_mercado_livre_pedidas():
     ("MLB420409", (MATERNIDADE_AUTO,)),
     ("MLB271308", (MATERNIDADE_AUTO,)),
     ("MLB263532", (HOMEM, CASA)),
-    ("MLB5726", (CASA,)),
+    ("MLB5726", (ELETRODOMESTICOS,)),
 ])
 def test_intersecoes_obrigatorias_no_mercado_livre(query, groups):
     [rule] = rules("mercadolivre", query)
@@ -98,6 +102,13 @@ def test_intersecoes_obrigatorias_no_mercado_livre(query, groups):
 def test_pet_da_shopee_vai_para_pet_e_casa():
     pet = [r for r in SEARCH_RULES if r.source == "shopee" and r.category == "pet"]
     assert pet and all(r.target_groups == (PET, CASA) for r in pet)
+
+
+def test_eletrodomesticos_so_no_grupo_proprio():
+    assert {r.target_groups for r in SEARCH_RULES if r.category == "eletrodomesticos"} == {(ELETRODOMESTICOS,)}
+    assert [k for k in CATEGORIES if ELETRODOMESTICOS in routing.possible_groups(k)] == ["eletrodomesticos"]
+    assert "eletrodom" not in GROUPS[CASA].lower()
+    assert routing.group_tag(ELETRODOMESTICOS) == "eletrodomesticos"
 
 
 def test_hardware_perifericos_e_setup_so_no_grupo_de_tecnologia():
@@ -174,6 +185,14 @@ def test_categoria_pelo_titulo_so_com_grupo_que_tem_canal():
 def test_canais_por_grupo_com_apelido_sem_prefixo():
     s = Settings(_env_file=None, telegram_channels='{"grupo_mulher": "-1", "pet": "-2"}')
     assert s.telegram_channels == {"grupo_mulher": "-1", "grupo_pet": "-2"}
+
+
+@pytest.mark.parametrize("key", ["eletrodomesticos", "grupo_eletrodomesticos"])
+def test_eletrodomesticos_vale_como_grupo_nos_dois_destinos(key):
+    s = Settings(_env_file=None, telegram_channels=f'{{"{key}": "-1"}}', whatsapp_groups=f'{{"{key}": "1203@g.us"}}')
+    assert s.telegram_channels == {ELETRODOMESTICOS: "-1"}
+    assert s.whatsapp_groups == {ELETRODOMESTICOS: "1203@g.us"}
+    assert LEGACY_KEYS["TELEGRAM_CHANNELS"] == LEGACY_KEYS["WHATSAPP_GROUPS"] == []
 
 
 def test_nicho_antigo_e_ignorado_com_registro():
@@ -289,6 +308,25 @@ def test_grupo_sem_canal_fica_de_fora(fresh_db, monkeypatch):
     _pet_rule(agent, monkeypatch)
     run(agent.run(now=NOW))
     assert [p.niche for p in run(_posts())] == [PET]
+
+
+AIR_FRYER = {**NODE, "productName": "Air Fryer 4L Mondial"}
+
+
+def test_eletrodomestico_sai_so_no_grupo_novo_com_dedup(fresh_db, all_groups, monkeypatch):
+    agent, calls = _make_agent([AIR_FRYER])
+    [rule] = rules("shopee", "air fryer")
+    monkeypatch.setattr(agent, "_pick_rule", lambda source: rule, raising=False)
+    assert run(agent.run(now=NOW)) == 1
+    [post] = run(_posts())
+    assert (post.niche, post.channel_id) == (ELETRODOMESTICOS, ALL[ELETRODOMESTICOS])
+    assert [ids[:2] for ids in calls["sub_ids"]] == [["tg", "eletrodomesticos"]]
+    run(_publish(post.id, NOW))
+    offer = Offer(source="shopee", item_id="1001", title="Air Fryer 4L Mondial", image=None, link_product=None,
+                  price_now=49.9)
+    later = NOW + timedelta(hours=1)
+    assert "cooldown" in run(agent._check_memory(offer, ELETRODOMESTICOS, later))
+    assert run(agent._check_memory(offer, CASA, later)) is None
 
 
 async def _publish(post_id: int, when: datetime):
@@ -432,6 +470,25 @@ def test_ml_aceita_grupo_ou_categoria(all_groups):
     assert parse_ml_command("pet " + ML_ARGS).niche == "pet"
     with pytest.raises(ManualEntryError, match="desconhecido"):
         parse_ml_command("beleza_x " + ML_ARGS)
+
+
+@pytest.mark.parametrize("key", ["eletrodomesticos", "grupo_eletrodomesticos"])
+def test_ml_eletrodomesticos_vai_so_para_o_grupo_novo(fresh_db, all_groups, key):
+    agent, _ = _make_agent([])
+
+    class ML:
+        source = "mercadolivre"
+
+        async def make_affiliate_link(self, offer, sub_ids):
+            return offer.link_product
+
+    agent.extra_adapters = {"mercadolivre": ML()}
+    run(agent.add_manual_offer(parse_ml_command(f"{key} {ML_ARGS}"), now=NOW))
+    assert [p.niche for p in run(_posts())] == [ELETRODOMESTICOS]
+
+
+def test_cupom_de_eletrodomesticos_chega_ao_grupo_novo(all_groups):
+    assert groups_for(niche_from_category("Eletrodomésticos"), "Air Fryer 4L Mondial") == (ELETRODOMESTICOS,)
 
 
 def test_ml_grupo_sem_canal(monkeypatch):
