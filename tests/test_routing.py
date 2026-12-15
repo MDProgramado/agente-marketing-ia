@@ -104,6 +104,12 @@ def test_pet_da_shopee_vai_para_pet_e_casa():
     assert pet and all(r.target_groups == (PET, CASA) for r in pet)
 
 
+def test_busca_masculina_da_shopee_traz_relogio_tenis_e_carteira():
+    for query in ("relógio masculino", "tênis masculino", "carteira masculina"):
+        [rule] = rules("shopee", query)
+        assert rule.target_groups == (HOMEM,)
+
+
 def test_eletrodomesticos_so_no_grupo_proprio():
     assert {r.target_groups for r in SEARCH_RULES if r.category == "eletrodomesticos"} == {(ELETRODOMESTICOS,)}
     assert [k for k in CATEGORIES if ELETRODOMESTICOS in routing.possible_groups(k)] == ["eletrodomesticos"]
@@ -135,7 +141,8 @@ def test_todo_grupo_tem_busca_na_shopee_e_no_mercado_livre():
     ("automotivo", "Espelho Retrovisor para Bebê Banco Traseiro", (MATERNIDADE_AUTO,)),
     ("casa", "Fita LED RGB Gamer 5m", (TECNOLOGIA,)),
     ("casa", "Jogo de Panelas Antiaderente", (CASA,)),
-    ("moda", "Tênis Masculino Casual", ()),
+    ("moda", "Tênis Masculino Casual", (HOMEM,)),
+    ("moda", "Relógio Masculino Aço Inox", (HOMEM,)),
     ("moda", "Bolsa Feminina Couro", (MULHER,)),
     ("petshop", "Ração Golden 15kg", (PET, CASA)),  # nicho antigo vira categoria
     ("desconhecida", "Qualquer coisa", ()),
@@ -152,7 +159,9 @@ def test_refino_pelo_titulo(category, title, groups):
     ("moda", "Camiseta Homem-Aranha", (MULHER,)),
     ("saude", "Kit Vitaminas Masculino e Feminino", (MULHER, HOMEM)),  # os dois refinos: a soma
     ("moda", "Tênis Unissex Masculino e Feminino", (MULHER,)),
+    ("moda", "Tênis Unissex Masculino", (MULHER,)),
     ("moda", "Body Bebê Algodão", (MATERNIDADE_AUTO,)),
+    ("moda", "Body Bebê Masculino", (MATERNIDADE_AUTO,)),
     ("fitness", "Whey Protein Isolado", (MULHER, HOMEM)),
 ])
 def test_refino_sem_vazamento(category, title, groups):
