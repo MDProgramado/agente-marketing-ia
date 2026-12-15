@@ -9,15 +9,18 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 
 ## Os 7 grupos
 
-| Grupo | Escopo |
-|---|---|
-| `grupo_mulher` | Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo |
-| `grupo_tecnologia` | Hardware, periféricos gamer, eletrônicos e decoração de setup |
-| `grupo_pet` | Cães, gatos e pets em geral |
-| `grupo_homem` | Esporte, ferramentas, saúde, academia, moda masculina e bônus masculino (barbeadores, perfumes) |
-| `grupo_maternidade_auto` | Maternidade, bebês e itens automotivos para bebês e família |
-| `grupo_casa` | Casa e decoração, pet, ferramentas e automotivo |
-| `grupo_eletrodomesticos` | Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores |
+| Grupo | Nome público | Escopo |
+|---|---|---|
+| `grupo_mulher` | Promo Delas | Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo |
+| `grupo_tecnologia` | Achadinhos do Mundo Tec | Hardware, periféricos gamer, eletrônicos e decoração de setup |
+| `grupo_pet` | Promo dos Pets | Cães, gatos e pets em geral |
+| `grupo_homem` | Promo Deles | Esporte, ferramentas, saúde, academia, moda masculina e bônus masculino (barbeadores, perfumes) |
+| `grupo_maternidade_auto` | Promo dos Babys | Maternidade, bebês e itens automotivos para bebês e família |
+| `grupo_casa` | Promo da Casa | Casa e decoração, pet, ferramentas e automotivo |
+| `grupo_eletrodomesticos` | Promo dos Eletrodomésticos | Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores |
+
+O nome público é o dos grupos no Telegram e no WhatsApp (`GROUP_LABELS`). Ele sai
+no título dos lotes do WhatsApp.
 
 ## Categorias e destinos
 
