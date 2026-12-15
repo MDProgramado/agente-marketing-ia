@@ -68,7 +68,7 @@ async def reject_post(post_id: int, reason: str = "") -> dict[str, Any]:
         "Cadastra cupom PENDENTE DE REVISÃO: só vale nos posts depois que o admin aprovar no bot "
         "(/cupom_ok <id>). code: 3-30 caracteres A-Z0-9_-; valid_until: ISO 8601 com fuso "
         "(ex.: 2026-12-01T23:59:00-03:00), no futuro; source: shopee, mercadolivre ou amazon; "
-        "niche/item_id opcionais."
+        "niche (grupo de destino, ex.: grupo_pet) e item_id opcionais."
     )
 )
 async def add_coupon(
@@ -88,7 +88,7 @@ async def add_coupon(
     )
 
 
-@server.tool(description="Pausa o canal de um nicho por N horas (0 = retomar; máximo 720).")
+@server.tool(description="Pausa o canal do Telegram de um grupo (ex.: grupo_pet) por N horas (0 = retomar; máx. 720).")
 async def pause_channel(niche: str, hours: float, reason: str = "") -> dict[str, Any]:
     return await _call(
         "pause_channel", {"niche": niche, "hours": hours, "reason": reason},

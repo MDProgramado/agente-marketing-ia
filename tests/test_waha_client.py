@@ -166,7 +166,7 @@ def test_script_lista_grupos_sem_mostrar_a_chave(capsys):
     client, _ = client_with(ok({"status": "WORKING"}, 200), ok([{"JID": GROUP, "Name": "Pet"}], 200))
     assert run(waha_groups.main(client)) == 0
     out = capsys.readouterr().out
-    assert f"{GROUP}  Pet" in out and f'WHATSAPP_GROUPS={{"nicho": "{GROUP}"}}' in out
+    assert f"{GROUP}  Pet" in out and f'WHATSAPP_GROUPS={{"grupo_pet": "{GROUP}"}}' in out
     assert KEY not in out
 
 

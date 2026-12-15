@@ -89,11 +89,14 @@ def url_busca(termo: str, pagina: int = 1) -> str:
     return f"https://lista.mercadolivre.com.br/{slug}_Desde_{inicio}_NoIndex_True"
 
 
-def url_ofertas(tipo: str = "todas", categoria: str | None = None, pagina: int = 1) -> str:
+def url_ofertas(tipo: str = "todas", categoria: str | None = None, pagina: int = 1, full: bool = False) -> str:
+    """Página de ofertas; ``full`` filtra os enviados pelo Full (``shipping=fulfillment``)."""
     params = dict(TIPOS_OFERTA.get(tipo, {}))
     categoria_id = resolver_categoria(categoria)
     if categoria_id:
         params["category"] = categoria_id
+    if full:
+        params["shipping"] = "fulfillment"
     if pagina > 1:
         params["page"] = pagina
     return f"{URL_OFERTAS}?{urlencode(params)}" if params else URL_OFERTAS

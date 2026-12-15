@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 import core.agent as agent_mod
+from config.routing import SEARCH_RULES
 from core.agent import MarketingAgent
 from models.db import PriceHistory, ScheduledPost, SentProduct
 from services.shopee import ShopeeAPIError, ShopeeService
@@ -46,6 +47,10 @@ class FakeTelegram:
         return len(self.sent)
 
 
+_TECH = {("shopee", "fone bluetooth"), ("mercadolivre", "MLB1000")}
+TECH_RULES = {r.source: r for r in SEARCH_RULES if (r.source, r.query) in _TECH}
+
+
 def _make_agent(nodes, links=None):
     calls = {"links": []}
 
@@ -63,6 +68,8 @@ def _make_agent(nodes, links=None):
     shopee.generate_short_link = fake_link
 
     agent = MarketingAgent.__new__(MarketingAgent)
+    # Ciclo determinístico: as ofertas de teste são fones (grupo_tecnologia, com canal no conftest).
+    agent._pick_rule = lambda source: TECH_RULES[source]
     agent.http_client = http
     agent.shopee = shopee
     agent.caption = FakeCaption()
@@ -99,12 +106,12 @@ def test_ciclo_real_agenda_sem_enviar_e_sem_duplicar(fresh_db):
     assert "golpe.com" not in post.caption
     assert agent.telegram.sent == []  # quem envia é o scheduler
     assert len(asyncio.run(_all(PriceHistory))) == 1
-    # Atribuição: nicho, canal, preço e sub_ids com o id do post.
-    assert post.niche in agent_mod.NICHES
+    # Atribuição: grupo, canal, preço e sub_ids com o grupo (sem "grupo_") e o id do post.
+    assert post.niche == "grupo_tecnologia"
     assert post.channel_id == agent_mod.settings.telegram_channels[post.niche]
     assert post.price == 49.9
-    assert json.loads(post.sub_ids) == ["tg", post.niche, f"p{post.id}"]
-    assert calls["sub_ids"] == [["tg", post.niche, f"p{post.id}"]]
+    assert json.loads(post.sub_ids) == ["tg", "tecnologia", f"p{post.id}"]
+    assert calls["sub_ids"] == [["tg", "tecnologia", f"p{post.id}"]]
     # O cooldown só é gravado quando o post sai (scheduler), não no agendamento.
     assert asyncio.run(_all(SentProduct)) == []
 

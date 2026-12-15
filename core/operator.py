@@ -20,7 +20,7 @@ from sqlalchemy import case, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from config.niches import NICHES
+from config.routing import GROUPS, resolve_group
 from config.settings import engine, settings
 from core import wa_state
 from core.health import marketplace_errors, problems, published_since
@@ -288,8 +288,12 @@ async def add_coupon(
     except ValueError as exc:
         raise OperatorError(str(exc)) from None
     until = _parse_dt(valid_until)
-    if niche is not None and niche not in NICHES:
-        raise OperatorError(f"nicho desconhecido: {niche!r}; válidos: {sorted(NICHES)}")
+    if niche is not None:
+        # O escopo do cupom é o grupo de destino ("pet" vale como "grupo_pet").
+        group = resolve_group(niche) if isinstance(niche, str) else None
+        if group is None:
+            raise OperatorError(f"grupo desconhecido: {niche!r}; válidos: {sorted(GROUPS)}")
+        niche = group
     if item_id is not None and not _ITEM_ID_RE.match(str(item_id)):
         raise OperatorError("item_id inválido")
     if min_value is not None and (not isinstance(min_value, (int, float)) or not 0 <= min_value <= 100_000):
@@ -313,10 +317,11 @@ async def add_coupon(
 
 # --- 6. pause_channel ---
 async def pause_channel(niche: str, hours: float, reason: str = "", now: datetime | None = None) -> dict[str, Any]:
-    """Pausa o canal do nicho por ``hours`` horas (0 = retomar agora; máx. 720)."""
+    """Pausa o canal do grupo por ``hours`` horas (0 = retomar agora; máx. 720)."""
     now = now or datetime.now(UTC)
+    niche = (resolve_group(niche) if isinstance(niche, str) else None) or niche
     if niche not in settings.telegram_channels:
-        raise OperatorError(f"nicho sem canal configurado: {niche!r}; com canal: {sorted(settings.telegram_channels)}")
+        raise OperatorError(f"grupo sem canal configurado: {niche!r}; com canal: {sorted(settings.telegram_channels)}")
     if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 <= hours <= 720:
         raise OperatorError("hours deve ser um número entre 0 (retomar) e 720")
     if not isinstance(reason, str) or len(reason) > MAX_REASON:

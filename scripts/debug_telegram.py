@@ -62,7 +62,7 @@ async def main() -> int:
         if args.test:
             for niche, chat_id in channels.items():
                 r = (await client.post(f"{base}/sendMessage", json={
-                    "chat_id": chat_id, "text": f"🤖 Teste do agente: canal do nicho '{niche}'",
+                    "chat_id": chat_id, "text": f"🤖 Teste do agente: canal do grupo '{niche}'",
                 })).json()
                 print(f"  {niche} → {chat_id}: {'ok' if r.get('ok') else r.get('description')}")
     return 0

@@ -178,7 +178,7 @@ def test_list_pending_posts(fresh_db):
 def test_add_coupon_valida_e_grava(fresh_db):
     future = (datetime.now(UTC) + timedelta(days=2)).isoformat()
     out = run(op.add_coupon("fone10", future, niche="pet", min_value=50))
-    assert out["code"] == "FONE10" and out["niche"] == "pet"
+    assert out["code"] == "FONE10" and out["niche"] == "grupo_pet"  # "pet" vale como o grupo
 
     async def coupons():
         async with AsyncSession(engine) as s:
@@ -190,7 +190,7 @@ def test_add_coupon_valida_e_grava(fresh_db):
         (("FONE10", "amanhã"), "ISO 8601"),
         (("FONE10", "2030-01-01T10:00:00"), "fuso"),
         (("FONE10", "2020-01-01T10:00:00+00:00"), "futuro"),
-        (("FONE10", future, "jardim"), "nicho desconhecido"),
+        (("FONE10", future, "jardim"), "grupo desconhecido"),
         (("FONE10", future, None, "1; DROP TABLE"), "item_id"),
         (("FONE10", future, None, None, -5), "min_value"),
     ]

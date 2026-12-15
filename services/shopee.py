@@ -411,16 +411,18 @@ class ShopeeService:
     async def search_products(
         self, keyword: str, limit: int = 20, sort_type: int | None = None
     ) -> list[dict[str, Any]]:
-        """Busca ofertas de produtos por keyword (nichos) via productOfferV2.
+        """Busca ofertas de produtos por keyword (config/routing.py) via productOfferV2.
 
         ``sort_type`` (padrão: SHOPEE_SORT_TYPE; 2 = mais vendidos) ordena o
-        resultado; 0 desliga a ordenação e usa a relevância da Shopee.
+        resultado; 0 desliga a ordenação e usa a relevância da Shopee. Com
+        SHOPEE_AMS_ONLY, só ofertas AMS (``isAMSOffer: true``).
         """
         sort = settings.shopee_sort_type if sort_type is None else sort_type
         sort_arg = f", sortType: {_int_literal(sort)}" if sort else ""
+        ams_arg = ", isAMSOffer: true" if settings.shopee_ams_only else ""
         query = (
             "query ProductSearch($keyword: String) {"
-            f" productOfferV2(keyword: $keyword, limit: {_int_literal(limit)}{sort_arg}) {{ nodes {{"
+            f" productOfferV2(keyword: $keyword, limit: {_int_literal(limit)}{sort_arg}{ams_arg}) {{ nodes {{"
             + _OFFER_FIELDS
             + "} } }"
         )

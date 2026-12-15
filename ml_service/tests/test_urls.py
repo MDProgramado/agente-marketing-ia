@@ -55,6 +55,15 @@ def test_url_ofertas():
     )
 
 
+def test_url_ofertas_full_por_id_de_categoria():
+    assert url_ofertas("todas", "MLB264586", full=True) == (
+        "https://www.mercadolivre.com.br/ofertas?category=MLB264586&shipping=fulfillment"
+    )
+    assert url_ofertas("todas", "MLB1648", pagina=2, full=True) == (
+        "https://www.mercadolivre.com.br/ofertas?category=MLB1648&shipping=fulfillment&page=2"
+    )
+
+
 def test_validar_url_produto_valida():
     url = (
         "https://produto.mercadolivre.com.br/MLB-1234567890-fone-teste"

@@ -17,8 +17,8 @@ mcp_servers:
     env:
       # Banco do agente (volume "data" montado em /app/data). Não é segredo.
       DATABASE_URL: "sqlite+aiosqlite:////app/data/marketing_agent.db"
-      # O mesmo JSON do .env do agente (nichos -> chat_id; não é segredo).
-      TELEGRAM_CHANNELS: '{"pet":"-1001111111111","tecnologia":"-1002222222222"}'
+      # O mesmo JSON do .env do agente (grupos -> chat_id; não é segredo).
+      TELEGRAM_CHANNELS: '{"grupo_pet":"-1001111111111","grupo_tecnologia":"-1002222222222"}'
       TIMEZONE: "America/Sao_Paulo"
       OPERATOR_ACTOR: "hermes"
       HEARTBEAT_PATH: "/app/data/agent_heartbeat"
