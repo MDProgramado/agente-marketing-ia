@@ -95,7 +95,7 @@ def test_get_stats_traz_enviados_por_grupo_e_kill_switch(waha):  # noqa: F811
     add(PET, status="unknown", sending_at=NOW)  # não é sucesso
     published("wa:pet")  # fila assistida
     stats = run(op.get_stats(NOW))
-    assert stats["whatsapp_sent_last_24h_by_group"] == {"pet": 2, "tecnologia": 1}
+    assert stats["whatsapp_sent_last_24h_by_group"] == {"grupo_pet": 2, "grupo_tecnologia": 1}
     assert stats["whatsapp_kill_switch"] == {"on": False, "reason": None, "since": None}
     run(wa_state.set_kill("teste", by="admin", now=NOW))
     assert run(op.get_stats(NOW))["whatsapp_kill_switch"] == {
@@ -106,7 +106,7 @@ def test_get_stats_traz_enviados_por_grupo_e_kill_switch(waha):  # noqa: F811
 def test_dashboard_mostra_o_nicho_no_lugar_do_id_do_grupo(waha):  # noqa: F811
     from dashboard.app import _channel_names
 
-    assert _channel_names()[PET] == "wa:pet"
+    assert _channel_names()[PET] == "wa:grupo_pet"
 
 
 # --- imagem do Hermes ---

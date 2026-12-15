@@ -86,6 +86,8 @@ class ShopeeAdapter(MarketplaceAdapter):
         return offers
 
     async def search_offers(self, keyword: str, limit: int = 20) -> list[Offer]:
+        # O desconto mínimo (SHOPEE_MIN_DISCOUNT_PCT) é aplicado pelo agente, depois
+        # de gravar o histórico de preço de todos os resultados.
         return self._to_offers(await self.service.search_products(keyword, limit=limit))
 
     async def get_offer(self, item_id: str, shop_id: str | None = None) -> Offer:

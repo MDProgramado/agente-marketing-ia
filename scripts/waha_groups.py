@@ -47,8 +47,9 @@ async def main(client: WahaClient | None = None) -> int:
     print("\nGrupos:")
     for group_id, name in groups:
         print(f"  {group_id}  {name}")
-    model = json.dumps({"nicho": groups[0][0]}, ensure_ascii=False)
-    print(f"\nNo .env, troque 'nicho' pelo nicho de cada grupo:\nWHATSAPP_GROUPS={model}")
+    model = json.dumps({"grupo_pet": groups[0][0]}, ensure_ascii=False)
+    print(f"\nNo .env, use o grupo de destino de cada um (grupo_mulher, grupo_pet... ver docs/GRUPOS.md):"
+          f"\nWHATSAPP_GROUPS={model}")
     return 0
 
 

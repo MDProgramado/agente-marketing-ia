@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from config.routing import CATEGORIES, GROUPS
 from config.settings import engine, settings
 from core.coupon_job import CouponJob, niche_from_category
 from core.scheduler import SchedulerService
@@ -184,8 +185,7 @@ def test_legendas_antigas_nao_mudam():
 # --- categoria -> nicho -----------------------------------------------------
 
 
-ALL_CHANNELS = {niche: f"-100{niche}" for niche in (
-    "tecnologia", "pet", "beleza", "moda", "saude", "automotivo", "eletrodomesticos", "casa", "infantil")}
+ALL_CHANNELS = {group: f"-100{group}" for group in GROUPS}
 
 
 @pytest.mark.parametrize(
@@ -318,7 +318,7 @@ def test_fluxo_inteiro_cria_posts_com_cupom_para_aprovacao(fresh_db, coupons_on)
     assert len(created) == 2
     assert {p.status for p in created} == {"awaiting_approval"}
     assert {p.coupon_code for p in created} == {"TECHMELI"}
-    assert {p.niche for p in created} == {"tecnologia"}
+    assert {p.niche for p in created} == {"grupo_tecnologia"}
     assert [p.item_id for p in created] == ["MLB1003", "MLB1001"]  # maior desconto efetivo primeiro
     assert all("~R$" in p.caption and "(R$ 250 OFF)" in p.caption for p in created)
     assert "MLB1004" not in {p.item_id for p in created}  # compra mínima não atingida
@@ -364,7 +364,7 @@ def test_llm_classifica_nicho_quando_titulo_nao_atinge(fresh_db, coupons_on, mon
     _instalar_llm_fake(agent, fake, monkeypatch)
     run(add_coupon(category="Pet Shop"))
     assert run(CouponJob(agent).run(now=NOW)) == 1
-    assert run(posts())[0].niche == "pet"
+    assert run(posts())[0].niche == "grupo_pet"  # categoria pet → grupo_pet (o grupo_casa não tem canal)
     assert "Pet Shop" in fake.ultimo_prompt  # categoria viaja só como dica
     assert "Kit Organizador Multiuso Alfa" in fake.ultimo_prompt
 
@@ -413,7 +413,7 @@ def test_timeout_na_primeira_rodada_pergunta_de_novo_e_cria_post(fresh_db, coupo
     # Nada em cache e cupom ainda pendente: a segunda rodada chama o LLM de novo e cria o post.
     assert run(job.run(now=NOW + timedelta(minutes=11))) == 1
     assert fake.chamadas == 2
-    assert [p.niche for p in run(posts())] == ["pet"]
+    assert [p.niche for p in run(posts())] == ["grupo_pet"]
 
 
 def test_llm_lento_estoura_o_tempo_e_fica_fora_do_cache(fresh_db, coupons_on, monkeypatch, caplog_loguru):
@@ -447,8 +447,8 @@ def test_llm_lento_estoura_o_tempo_e_fica_fora_do_cache(fresh_db, coupons_on, mo
 @pytest.mark.parametrize(
     ("canais", "esperado"),
     [
-        (["pet", "casa", "automotivo"], {"1": "automotivo", "2": "casa", "3": "nenhum"}),
-        (["pet"], {"1": "pet", "2": "nenhum"}),
+        (["grupo_casa"], {"1": "automotivo", "2": "casa", "3": "nenhum"}),
+        (["grupo_pet"], {"1": "pet", "2": "nenhum"}),
     ],
 )
 def test_exemplo_do_prompt_so_cita_nichos_validos(monkeypatch, canais, esperado):
@@ -456,7 +456,7 @@ def test_exemplo_do_prompt_so_cita_nichos_validos(monkeypatch, canais, esperado)
     prompt = CouponJob(SimpleNamespace())._prompt_nicho([ml_offer()], "Pet Shop")
     exemplo = json.loads(prompt[prompt.index("{"):prompt.index("}") + 1])
     assert exemplo == esperado
-    assert set(exemplo.values()) <= {*settings.telegram_channels, "nenhum"}
+    assert set(exemplo.values()) <= {*CATEGORIES, "nenhum"}
 
 
 def test_llm_com_cerca_markdown_e_aceito(fresh_db, coupons_on, monkeypatch):
@@ -466,7 +466,7 @@ def test_llm_com_cerca_markdown_e_aceito(fresh_db, coupons_on, monkeypatch):
     _instalar_llm_fake(agent, fake, monkeypatch)
     run(add_coupon(category="Pet Shop"))
     assert run(CouponJob(agent).run(now=NOW)) == 1
-    assert [p.niche for p in run(posts())] == ["pet"]
+    assert [p.niche for p in run(posts())] == ["grupo_pet"]
 
 
 def test_llm_nicho_com_maiuscula_normaliza(fresh_db, coupons_on, monkeypatch):
@@ -476,7 +476,7 @@ def test_llm_nicho_com_maiuscula_normaliza(fresh_db, coupons_on, monkeypatch):
     _instalar_llm_fake(agent, fake, monkeypatch)
     run(add_coupon(category="Pet Shop"))
     assert run(CouponJob(agent).run(now=NOW)) == 1
-    assert [p.niche for p in run(posts())] == ["pet"]
+    assert [p.niche for p in run(posts())] == ["grupo_pet"]
 
 
 def test_llm_json_parcial_so_cacheia_os_validos(fresh_db, coupons_on, monkeypatch):

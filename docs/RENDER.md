@@ -70,7 +70,7 @@ ficarem dois.
 ## Como saber se funcionou
 
 1. No log do deploy aparecem `Migração ...`, depois
-   `render_start: AGENT_MODE=dry-run` e o ciclo simulado: `🎲 Nicho: ...`,
+   `render_start: AGENT_MODE=dry-run` e o ciclo simulado: `🎲 Categoria: ...`,
    `🔎 N produtos encontrados` e as linhas `[DRY-RUN] Postaria em ...`.
 2. `https://<seu-servico>.onrender.com/health` responde `{"status":"ok",...}`.
 3. `https://<seu-servico>.onrender.com/` pede usuário e senha (o

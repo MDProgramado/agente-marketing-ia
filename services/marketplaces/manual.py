@@ -3,8 +3,10 @@
 O admin gera o link na Barra de Afiliados / Central de Afiliados do ML e manda
 ao bot:
 
-    /ml <nicho> | <título> | <preço> | <link de afiliado> | <cupom opcional>
+    /ml <categoria ou grupo> | <título> | <preço> | <link de afiliado> | <cupom opcional>
 
+Categoria (ex.: ``pet``): a oferta vai para os grupos de destino dela, pelo
+título; grupo (ex.: ``grupo_pet``): só para ele (config/routing.py).
 Campos extras opcionais, em qualquer ordem depois do link:
   * código do anúncio: ``mlb MLB123456789`` (com ou sem hífen) ou a URL do
     ANÚNCIO (contendo MLB...). Dá um id estável ao produto: links meli.la
@@ -37,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
-from config.niches import NICHES
+from config.routing import CATEGORIES, GROUPS, active_categories, resolve_category
 from config.settings import settings
 from models.offer import Offer
 from services.coupons import normalize_code
@@ -208,18 +210,33 @@ def parse_validity(text: str, now: datetime) -> datetime:
     raise invalid
 
 
+def _destination(key: str) -> str:
+    """Grupo (``grupo_...``: só ele) ou categoria de config/routing.py (os grupos dela, pelo título)."""
+    if key in GROUPS:
+        if key not in settings.telegram_channels:
+            raise ManualEntryError(f"o grupo {key!r} não tem canal no TELEGRAM_CHANNELS")
+        return key
+    category = resolve_category(key)
+    if category is None:
+        raise ManualEntryError(
+            f"categoria ou grupo desconhecido: {key!r}; categorias: {', '.join(CATEGORIES)}; "
+            f"grupos: {', '.join(GROUPS)}"
+        )
+    if category not in active_categories(settings.telegram_channels):
+        raise ManualEntryError(f"a categoria {key!r} não tem grupo de destino com canal no TELEGRAM_CHANNELS")
+    return key
+
+
 def parse_ml_command(arg: str, photo_file_id: str | None = None, now: datetime | None = None) -> ManualEntry:
     """Interpreta o texto depois de /ml. Levanta ManualEntryError com mensagem clara."""
     now = now or datetime.now(UTC)
     fields = [f.strip() for f in (arg or "").split("|")]
     if len(fields) < 4 or not all(fields[:4]):
-        raise ManualEntryError("formato: /ml <nicho> | <título> | <preço> | <link de afiliado> | <cupom opcional>")
+        raise ManualEntryError(
+            "formato: /ml <categoria ou grupo> | <título> | <preço> | <link de afiliado> | <cupom opcional>"
+        )
     niche, title, price_text, link = fields[:4]
-    niche = niche.lower()
-    if niche not in NICHES:
-        raise ManualEntryError(f"nicho desconhecido: {niche!r}; válidos: {', '.join(sorted(NICHES))}")
-    if niche not in settings.telegram_channels:
-        raise ManualEntryError(f"o nicho {niche!r} não tem canal no TELEGRAM_CHANNELS")
+    niche = _destination(niche.lower())
     if len(title) > 200:
         raise ManualEntryError("título muito longo (máximo 200 caracteres)")
     price = parse_price(price_text)

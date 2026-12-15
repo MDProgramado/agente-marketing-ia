@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from config.routing import group_label
 from config.settings import engine, settings
 from models.db import ScheduledPost, WhatsAppBatch
 from services.sinks.base import Sink
@@ -53,7 +54,7 @@ def digest_slot(now: datetime) -> str | None:
 
 def digest_title(niche: str, now: datetime) -> str:
     local = now.astimezone(ZoneInfo(settings.timezone))
-    return settings.whatsapp_digest_title.format(nicho=niche.capitalize(), data=local.strftime("%d/%m"))
+    return settings.whatsapp_digest_title.format(nicho=group_label(niche), data=local.strftime("%d/%m"))
 
 
 class WhatsAppQueueSink(Sink):

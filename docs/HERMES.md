@@ -17,7 +17,7 @@ As seis ferramentas do servidor MCP:
 | `approve_post` | `awaiting_approval` → fila de publicação |
 | `reject_post` | descarta um post aguardando ou na fila |
 | `add_coupon` | cadastra cupom **pendente de revisão** (código validado, validade futura com fuso, `source` shopee/mercadolivre/amazon); só vale nos posts depois de `/cupom_ok <id>` no bot do agente |
-| `pause_channel` | pausa o canal de um nicho por N horas (0 = retomar) |
+| `pause_channel` | pausa o canal de um grupo (ex.: `grupo_pet`) por N horas (0 = retomar) |
 
 Toda chamada valida a entrada e grava uma linha em `audit_log` (ferramenta,
 argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
@@ -26,7 +26,7 @@ argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
 | Variável | Para quê |
 |---|---|
 | `DATABASE_URL` | banco do agente (volume montado em `/app/data`) |
-| `TELEGRAM_CHANNELS` | o mesmo JSON do agente: nicho → chat_id (não é segredo) |
+| `TELEGRAM_CHANNELS` | o mesmo JSON do agente: grupo → chat_id (não é segredo) |
 | `TIMEZONE` | fuso das datas (padrão `America/Sao_Paulo`) |
 | `OPERATOR_ACTOR` | nome gravado no `audit_log` (padrão `hermes`) |
 | `HEARTBEAT_PATH` | arquivo de heartbeat do agente, usado no `get_stats`/saúde |
@@ -91,7 +91,7 @@ mcp_servers:
     cwd: "/opt/agente"
     env:
       DATABASE_URL: "sqlite+aiosqlite:////app/data/marketing_agent.db"
-      TELEGRAM_CHANNELS: '{"pet":"-100...","tecnologia":"-100..."}'   # o mesmo do agente
+      TELEGRAM_CHANNELS: '{"grupo_pet":"-100...","grupo_casa":"-100..."}'   # o mesmo do agente
       TIMEZONE: "America/Sao_Paulo"
     tools:
       include: [get_stats, list_pending_posts, approve_post, reject_post, add_coupon, pause_channel]
@@ -258,7 +258,7 @@ No Telegram, com o bot do Hermes:
 - "quantos posts saíram hoje e quanto de comissão pendente?" → `get_stats`
 - "mostra os posts aguardando aprovação" → `list_pending_posts`
 - "aprova o 42 e rejeita o 43, foto ruim" → `approve_post` / `reject_post`
-- "cadastra o cupom PET10 para o nicho pet até domingo 23h59" → `add_coupon`
+- "cadastra o cupom PET10 para o grupo_pet até domingo 23h59" → `add_coupon`
 - "pausa o canal de moda por 6 horas" → `pause_channel`
 
 Auditoria (no servidor):
