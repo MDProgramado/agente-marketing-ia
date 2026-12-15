@@ -98,6 +98,8 @@ BEBE = ("bebe", "bebes", "infantil", "infantis", "crianca*", "cadeirinha*", "ass
 SETUP = ("gamer", "setup", "rgb")
 # Não é produto masculino: "Homem-Aranha".
 NAO_MASCULINO = ("homem aranha",)
+# Cuidado pessoal masculino: fica no grupo_homem mesmo que o título cite mulher ou criança.
+CUIDADO_MASCULINO = ("barbeador*", "barba", "aparador*", "maquina*", "perfume*")
 
 _MASCULINO = Route(MASCULINO, (HOMEM,), unless=NAO_MASCULINO)
 # Saúde e academia vão para os dois grupos, menos o que é só de um deles
@@ -116,6 +118,11 @@ CATEGORIES: dict[str, Category] = {
         "Bônus masculino: barbeadores, cortadores, perfumes, relógios, tênis e carteiras", (HOMEM,),
         shopee=("barbeador elétrico", "máquina de cortar cabelo", "aparador de pelos", "perfume masculino",
                 "kit barba", "relógio masculino", "tênis masculino", "carteira masculina"),
+        # As buscas de moda trazem também unissex, feminino e infantil: mesmos destinos da "moda".
+        routes=(
+            Route((*FEMININO, "unissex"), (MULHER,), unless=CUIDADO_MASCULINO),
+            Route(BEBE, (MATERNIDADE_AUTO,), unless=CUIDADO_MASCULINO),
+        ),
     ),
     "moda": Category(
         "Calçados, roupas e bolsas", (MULHER,), ml=("MLB1430",),
@@ -295,7 +302,9 @@ def groups_for(category: str | None, title: str) -> tuple[str, ...]:
 
 
 # Palavras que não dizem nada sobre a categoria.
-_STOPWORDS = frozenset({"para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium"})
+_STOPWORDS = frozenset({
+    "para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium", "cabo", "mesa",
+})
 
 
 def category_for_title(title: str, channels=None) -> str | None:

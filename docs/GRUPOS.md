@@ -27,7 +27,7 @@ no título dos lotes do WhatsApp.
 | Categoria | Mercado Livre | Grupos | Refino pelo título |
 |---|---|---|---|
 | `beleza` | MLB1246 | mulher | barbeador, aparador, "masculino" → só homem (não "Homem-Aranha") |
-| `masculino` | (só Shopee) | homem | |
+| `masculino` | (só Shopee) | homem | unissex/feminino → só mulher; bebê/infantil → só maternidade_auto (barbeador, aparador, máquina e perfume ficam no homem) |
 | `moda` | MLB1430 | mulher | "masculino" → só homem (unissex fica no mulher); bebê/infantil → só maternidade_auto |
 | `saude` | MLB264586 | mulher, homem | "masculino" → só homem; "feminino" → só mulher; os dois → os dois |
 | `fitness` | MLB1276 | mulher, homem | igual à saúde |

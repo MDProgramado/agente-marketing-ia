@@ -163,6 +163,13 @@ def test_refino_pelo_titulo(category, title, groups):
     ("moda", "Body Bebê Algodão", (MATERNIDADE_AUTO,)),
     ("moda", "Body Bebê Masculino", (MATERNIDADE_AUTO,)),
     ("fitness", "Whey Protein Isolado", (MULHER, HOMEM)),
+    # A busca "tênis masculino" da Shopee também traz unissex, feminino e infantil.
+    ("masculino", "Tênis Masculino Casual", (HOMEM,)),
+    ("masculino", "Tênis Unissex Masculino e Feminino Academia", (MULHER,)),
+    ("masculino", "Relógio Feminino Dourado", (MULHER,)),
+    ("masculino", "Tênis Infantil Masculino Luz de LED", (MATERNIDADE_AUTO,)),
+    ("masculino", "Barbeador Elétrico Masculino e Feminino", (HOMEM,)),  # cuidado pessoal segue no grupo_homem
+    ("masculino", "Máquina de Cortar Cabelo Infantil e Adulto", (HOMEM,)),
 ])
 def test_refino_sem_vazamento(category, title, groups):
     assert groups_for(category, title) == groups
@@ -178,6 +185,8 @@ def test_refino_sem_vazamento(category, title, groups):
     ("Kit Organizador Multiuso", None),
     ("Celular", None),  # uma palavra só não decide
     ("Capa Protetora Celular", None),
+    ("Mesa Dobrável Portátil Camping", None),  # "mesa" e "cabo" são genéricas
+    ("Mini Liquidificador Portátil Recarregável com Cabo USB C", None),  # na dúvida, não vai à tecnologia
     ("Mouse sem fio Gamer RGB", "informatica"),  # 2 palavras em comum
     ("Smartwatch Esportivo", "eletronicos"),  # keyword inteira de uma palavra
 ])
@@ -192,6 +201,9 @@ def test_categoria_pelo_titulo(title, category):
     ("Cabo USB-C Turbo 2m", "eletronicos", (TECNOLOGIA,)),
     ("Air Fryer 4L Mondial", "eletrodomesticos", (ELETRODOMESTICOS,)),
     ("Chuteira Society", "esporte", (HOMEM,)),
+    ("Relógio Masculino e Feminino Digital Casio", "masculino", (MULHER,)),
+    ("Relógio Masculino Infantil Digital", "masculino", (MATERNIDADE_AUTO,)),
+    ("Carregador Veicular com Cabo USB C", "automotivo", (MULHER, CASA)),
 ])
 def test_categoria_e_grupos_pelo_titulo(title, category, groups):
     assert routing.category_for_title(title, GROUPS) == category
