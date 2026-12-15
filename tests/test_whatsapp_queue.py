@@ -314,8 +314,9 @@ def test_agente_gera_post_tg_e_item_wa_com_links_proprios(fresh_db):
     assert (wa_item.destination, wa_item.status, wa_item.channel_id) == (
         "whatsapp", "wa_queued", f"wa:{tg_post.niche}",
     )
-    assert json.loads(tg_post.sub_ids) == ["tg", tg_post.niche, f"p{tg_post.id}"]
-    assert json.loads(wa_item.sub_ids) == ["wa", wa_item.niche, f"p{wa_item.id}"]
+    # sub_id da Shopee só aceita [A-Za-z0-9]: o grupo vai sem o "grupo_".
+    assert json.loads(tg_post.sub_ids) == ["tg", "tecnologia", f"p{tg_post.id}"]
+    assert json.loads(wa_item.sub_ids) == ["wa", "tecnologia", f"p{wa_item.id}"]
     assert calls["sub_ids"] == [json.loads(tg_post.sub_ids), json.loads(wa_item.sub_ids)]
     assert "<" not in wa_item.caption and wa_item.caption.rstrip().endswith(wa_item.affiliate_link)
 

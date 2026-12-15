@@ -2,7 +2,7 @@
 
 ## Projeto
 
-Agente Python assíncrono que descobre produtos da Shopee, gera links de afiliado e publica em canais do Telegram organizados por nicho. Também recebe ofertas do Mercado Livre por entrada manual (`/ml`) ou, opcionalmente, pelo serviço isolado `ml_service/` (Chrome logado via CDP), e leva as ofertas ao WhatsApp: fila assistida (lotes para o admin colar no Canal) ou, opcionalmente, mensagens nos grupos por nicho pelo container do WAHA (não oficial, ver `docs/WHATSAPP.md`). Opcionalmente, cria posts com os cupons do canal oficial de afiliados do ML, lidos pelo container isolado `coupon_reader/` (ver `docs/CUPONS.md`).
+Agente Python assíncrono que descobre produtos da Shopee, gera links de afiliado e publica em canais do Telegram organizados em 6 grupos de destino (mapeamento de categorias e grupos em `config/routing.py`, ver `docs/GRUPOS.md`). Também recebe ofertas do Mercado Livre por entrada manual (`/ml`) ou, opcionalmente, pelo serviço isolado `ml_service/` (Chrome logado via CDP), e leva as ofertas ao WhatsApp: fila assistida (lotes para o admin colar no Canal) ou, opcionalmente, mensagens nos grupos por nicho pelo container do WAHA (não oficial, ver `docs/WHATSAPP.md`). Opcionalmente, cria posts com os cupons do canal oficial de afiliados do ML, lidos pelo container isolado `coupon_reader/` (ver `docs/CUPONS.md`).
 
 ## Segurança
 

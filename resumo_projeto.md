@@ -18,7 +18,7 @@ Agente Python assíncrono de afiliados que:
 - decide o que postar com regras determinísticas: score, histórico de preço
   próprio, cooldown e filtro de quase duplicados. O LLM só escreve uma frase
   de copy;
-- publica foto + legenda nos canais do Telegram por nicho e leva as ofertas ao
+- publica foto + legenda nos canais do Telegram de cada grupo de destino (uma oferta pode ir a mais de um) e leva as ofertas ao
   WhatsApp: fila assistida (lotes para o admin colar no Canal) ou, com
   `WHATSAPP_MODE=waha`, mensagens nos grupos por nicho pelo WAHA (não oficial,
   ver `docs/WHATSAPP.md`);
@@ -30,7 +30,7 @@ Agente Python assíncrono de afiliados que:
 
 ```mermaid
 graph TD
-    A["Ciclo (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia nicho com canal"]
+    A["Ciclo (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia categoria com grupo de destino (config/routing.py)"]
     B --> B2{"DISCOVERY_SOURCES (rodízio)"}
     B2 -->|shopee| C["ShopeeAdapter.search_offers"]
     B2 -->|mercadolivre| C3["MercadoLivreAdapter → ml_service GET /ofertas"]
@@ -89,7 +89,7 @@ graph TD
 | `services/waha.py` | Cliente HTTP do WAHA (container `waha` do compose, motor GOWS, perfil `waha`); nunca repete um envio |
 | `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
 | `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
-| `config/` | Configuração via `.env` (validada ao iniciar) e nichos |
+| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias e grupos (`routing.py`) |
 | `dashboard/app.py` | Dashboard FastAPI com HTTP Basic |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
 | `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, grupos do WhatsApp, início no Render |

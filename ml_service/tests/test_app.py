@@ -153,6 +153,13 @@ def test_ofertas_por_tipo_e_categoria(card_base, montar_json):
     assert "category=MLB1144" in navegador.baixadas[0]
 
 
+def test_ofertas_da_categoria_so_do_full(card_base, montar_json):
+    navegador = FakeNavegador([montar_json(card_base)])
+    resposta = cliente_com(navegador).get("/ofertas?categoria=MLB1071&full=true", headers=AUTH)
+    assert resposta.status_code == 200
+    assert navegador.baixadas == ["https://www.mercadolivre.com.br/ofertas?category=MLB1071&shipping=fulfillment"]
+
+
 def test_ofertas_descarta_patrocinadas_e_duplicadas_entre_paginas(card_base, com_card, montar_json):
     patrocinado = com_card(card_base, **{"polycard.metadata.id": "MLB555", "polycard.metadata.is_pad": "true"})
     outro = com_card(card_base, **{"polycard.metadata.id": "MLB777"})

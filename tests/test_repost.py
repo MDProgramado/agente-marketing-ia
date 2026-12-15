@@ -94,7 +94,9 @@ def test_republicacao_atualiza_ultimo_envio(fresh_db):
 
     async def row():
         async with AsyncSession(engine) as s:
-            return (await s.execute(select(SentProduct).where(SentProduct.item_id == "1001"))).scalars().one()
+            # Registro por produto + grupo (o antigo, sem grupo, fica como estava).
+            key = "1001@" + post.niche
+            return (await s.execute(select(SentProduct).where(SentProduct.item_id == key))).scalars().one()
 
     r = run(row())
     assert r.last_sent_price == 80.0

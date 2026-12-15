@@ -62,8 +62,9 @@ def test_parse_price(text, valor):
 
 @pytest.mark.parametrize(("arg", "msg"), [
     ("tecnologia | Fone | 89,90", "formato"),
-    ("jardim | Fone | 89,90 | " + LINK, "nicho desconhecido"),
-    ("moda | Fone | 89,90 | " + LINK, "não tem canal"),
+    ("jardim | Fone | 89,90 | " + LINK, "categoria ou grupo desconhecido"),
+    ("moda | Fone | 89,90 | " + LINK, "não tem grupo de destino com canal"),
+    ("grupo_casa | Fone | 89,90 | " + LINK, "não tem canal"),
     ("tecnologia | Fone | grátis | " + LINK, "preço inválido"),
     ("tecnologia | Fone | 0 | " + LINK, "maior que zero"),
     ("tecnologia | Fone | 89,90 | https://amazon.com.br/x", "link não permitido"),

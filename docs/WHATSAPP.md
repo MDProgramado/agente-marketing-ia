@@ -4,7 +4,7 @@ Dois modos, escolhidos por `WHATSAPP_MODE` no `.env`:
 
 | | `fila` (padrão) | `waha` |
 |---|---|---|
-| O que faz | monta lotes e manda para **você** no Telegram; você cola no Canal | manda cada oferta, com foto, ao **grupo do nicho** |
+| O que faz | monta lotes e manda para **você** no Telegram; você cola no Canal | manda cada oferta, com foto, a **cada grupo de destino** dela ([GRUPOS.md](GRUPOS.md)) |
 | Quem posta | você | o agente, pelo WAHA |
 | Risco de ban | nenhum | **existe** (não oficial) |
 | Liga com | `WHATSAPP_ENABLED=true` | `WHATSAPP_MODE=waha` (dispensa `WHATSAPP_ENABLED`) |
@@ -85,7 +85,7 @@ continuam valendo: confira.
 
 ### Como um post sai
 
-- Nicho sem grupo em `WHATSAPP_GROUPS`: a oferta vai só para o Telegram.
+- Grupo de destino sem id em `WHATSAPP_GROUPS`: a oferta vai só para o Telegram.
 - Post esperando `/aprovar`: a mensagem do grupo espera junto. Rejeitou ou
   expirou, as duas são canceladas.
 - Cupom vencido antes do envio: a mensagem é cancelada.
@@ -133,7 +133,7 @@ agente (em texto, não o hash). Inicie a sessão **`default`** e leia o QR no
 celular do número dedicado: WhatsApp → Aparelhos conectados. O status tem que
 chegar a `WORKING`.
 
-**4. Grupos.** Crie um grupo por nicho com o número dedicado (ou coloque-o como
+**4. Grupos.** Crie um grupo do WhatsApp por grupo de destino (`grupo_pet`, …) com o número dedicado (ou coloque-o como
 admin, se só admins postam). Recrie o agente para ler a chave e liste os ids:
 
 ```bash

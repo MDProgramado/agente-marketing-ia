@@ -80,7 +80,7 @@ Preencha no mínimo:
 |---|---|
 | `OPENROUTER_API_KEY` | chave da OpenRouter |
 | `TELEGRAM_BOT_TOKEN` | token do BotFather |
-| `TELEGRAM_CHANNELS` | JSON numa linha: `{"pet":"-100…","tecnologia":"-100…"}` |
+| `TELEGRAM_CHANNELS` | JSON numa linha, por grupo: `{"grupo_pet":"-100…","grupo_casa":"-100…"}` ([GRUPOS.md](GRUPOS.md)) |
 | `SHOPEE_API_APP_ID` / `SHOPEE_API_SECRET` | painel de afiliados → Open API |
 | `DASHBOARD_PASSWORD` | senha forte (ex.: `openssl rand -base64 24`) |
 

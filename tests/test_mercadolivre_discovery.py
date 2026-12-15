@@ -243,7 +243,7 @@ def _medium_offer(source, item_id):
 
 
 def _process(agent, offer):
-    return run(agent._process_offer(offer, "tecnologia", dry_run=True, now=NOW))
+    return run(agent._process_offer(offer, "grupo_tecnologia", dry_run=True, now=NOW))
 
 
 def test_sem_ml_min_score_o_ml_usa_min_score(fresh_db, ml_settings):

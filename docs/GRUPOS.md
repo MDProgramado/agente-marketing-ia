@@ -1,0 +1,119 @@
+# Grupos de destino e categorias de busca
+
+O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estão:
+
+- **os grupos**, que são os destinos. Cada um tem um canal no Telegram
+  (`TELEGRAM_CHANNELS`) e, se quiser, um grupo no WhatsApp (`WHATSAPP_GROUPS`).
+- **as categorias**, que dizem o que buscar e para quais grupos vai cada oferta.
+  A taxonomia é a mesma no Mercado Livre e na Shopee.
+
+## Os 6 grupos
+
+| Grupo | Escopo |
+|---|---|
+| `grupo_mulher` | Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo |
+| `grupo_tecnologia` | Hardware, periféricos gamer, eletrônicos e decoração de setup |
+| `grupo_pet` | Cães, gatos e pets em geral |
+| `grupo_homem` | Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes) |
+| `grupo_maternidade_auto` | Maternidade, bebês e itens automotivos para bebês e família |
+| `grupo_casa` | Casa e decoração, pet, ferramentas, eletrodomésticos e automotivo |
+
+## Categorias e destinos
+
+| Categoria | Mercado Livre | Grupos | Refino pelo título |
+|---|---|---|---|
+| `beleza` | MLB1246 | mulher | barbeador, aparador, "masculino" → só homem (não "Homem-Aranha") |
+| `masculino` | (só Shopee) | homem | |
+| `moda` | MLB1430 | mulher | "masculino" → descartada (nenhum grupo tem moda masculina); bebê/infantil → só maternidade_auto |
+| `saude` | MLB264586 | mulher, homem | "masculino" → só homem; "feminino" → só mulher; os dois → os dois |
+| `fitness` | MLB1276 | mulher, homem | igual à saúde |
+| `esporte` | (só Shopee) | homem | |
+| `ferramentas` | MLB263532 | homem, casa | |
+| `automotivo` | MLB5672 | mulher, casa | bebê, infantil, cadeirinha → só maternidade_auto |
+| `automotivo_bebe` | MLB420409 (Passeio do Bebê), MLB271308 (Espelhos para Carros) | maternidade_auto | |
+| `maternidade` | MLB1384 | maternidade_auto | |
+| `pet` | MLB1071 | pet, casa | |
+| `casa` | MLB1574 | casa | gamer, setup, RGB → só tecnologia |
+| `eletrodomesticos` | MLB5726 | casa | |
+| `informatica` | MLB1648 | tecnologia | |
+| `eletronicos` | MLB1000, MLB196208 (Fones de Ouvido) | tecnologia | |
+| `setup` | (só Shopee) | tecnologia | |
+
+Whey e creatina aparecem nas duas categorias do ML (MLB1276 e MLB264586). O
+dedup cuida da repetição. Os ids MLB1385 e MLB3697 do pedido original não existem
+na API do ML; no lugar deles entraram MLB420409 + MLB271308 e MLB196208.
+
+As palavras do refino casam inteiras ("barba" não casa "barbante"); com `*` no
+fim, casam o começo da palavra (`masculin*` casa "masculino" e "masculina").
+Se mais de um refino casar, a oferta vai para a soma dos grupos deles.
+
+## Como uma oferta é publicada
+
+1. O ciclo sorteia uma categoria que tenha pelo menos um grupo com canal e,
+   dentro dela, uma busca:
+   - **Mercado Livre:** a página de ofertas da categoria, só Full
+     (`/ofertas?category=ID&shipping=fulfillment`, pelo `ml_service`).
+   - **Shopee:** uma keyword no `productOfferV2`, só ofertas AMS
+     (`isAMSOffer: true`, `SHOPEE_AMS_ONLY`) e com desconto de pelo menos
+     `SHOPEE_MIN_DISCOUNT_PCT` (10% por padrão).
+2. Cada oferta vai para os grupos da categoria, refinados pelo título. Grupo
+   sem canal no `TELEGRAM_CHANNELS` fica de fora. Só são sorteadas categorias
+   cujos grupos padrão têm canal. O desconto mínimo da Shopee é aplicado depois
+   de gravar o histórico de preço de todos os resultados.
+3. Dois grupos com o mesmo canal (ou o mesmo grupo do WhatsApp) recebem a
+   oferta uma vez só. O agente avisa no log ao iniciar.
+4. Cada grupo recebe um post próprio, com link de afiliado próprio (o grupo vai
+   no sub_id: `tg-pet-p42`, `tg-casa-p43`). O envio ao Telegram e ao WhatsApp
+   não mudou.
+
+## Dedup por grupo
+
+O controle de duplicidade é por **produto + grupo**:
+
+- post do item já na fila do grupo;
+- cooldown de republicação (`REPOST_COOLDOWN_DAYS`): o registro em
+  `sent_product` tem a chave `itemId@grupo` (no ML, `mercadolivre:MLB...@grupo`);
+- título quase duplicado de um post recente do grupo.
+
+Publicar um produto no `grupo_pet` não bloqueia o mesmo produto no
+`grupo_casa`.
+
+**Transição:** os registros de antes desta mudança não têm grupo e bloqueiam
+todos os grupos até o cooldown vencer. Os posts antigos guardam o nicho antigo,
+então a fila e o quase-duplicado também comparam pelo **canal**: um post antigo
+no canal que virou o `grupo_mulher` conta para o `grupo_mulher`.
+
+O `/ml` e o relâmpago não são bloqueados por título parecido (o `/ml` só avisa),
+como antes.
+
+## Configurando
+
+```env
+TELEGRAM_CHANNELS={"grupo_mulher":"-100...","grupo_tecnologia":"-100...","grupo_pet":"-100...","grupo_homem":"-100...","grupo_maternidade_auto":"-100...","grupo_casa":"-100..."}
+WHATSAPP_GROUPS={"grupo_mulher":"1203...@g.us","grupo_pet":"1203...@g.us"}
+```
+
+- A chave pode ir sem o prefixo (`"pet"` vale como `"grupo_pet"`).
+- Os **nichos antigos** (`beleza`, `moda`, `saude`, `esporte`, `automotivo`,
+  `eletrodomesticos`, `petshop`, …) não viram grupo sozinhos: são ignorados com
+  aviso no log.
+- Se `TELEGRAM_CHANNELS` só tiver nichos antigos, o agente não sobe e diz quais
+  chaves trocar. Escolha qual canal existente vira qual grupo (ou crie canais
+  novos) e troque as chaves.
+
+### `/ml`
+
+`/ml <categoria ou grupo> | <título> | <preço> | <link> | ...`
+
+- **Com uma categoria** (ex.: `pet`): a oferta vai para os grupos dela, com o
+  refino pelo título.
+- **Com um grupo** (ex.: `grupo_pet`): vai só para ele.
+
+### Cupons
+
+- **Cupom do admin com escopo:** o escopo é o grupo (`niche` no `add_coupon`
+  do MCP). Cupons antigos com escopo de nicho deixam de casar com os posts;
+  cadastre de novo por grupo se precisar.
+- **Cupom do `/ml`:** fica preso ao produto e vale em todos os grupos.
+- **Cupons do canal do ML:** o agente classifica cada produto numa categoria
+  (pelas keywords do título; senão, o LLM) e publica nos grupos dela.

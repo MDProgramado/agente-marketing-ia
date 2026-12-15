@@ -33,5 +33,5 @@ class ProductOpportunity(BaseModel):
     image: str | None = Field(None, description="URL da imagem do produto.")
     shop_id: str | None = Field(None, description="ID da loja na Shopee.")
     item_id: str | None = Field(None, description="ID do item na Shopee.")
-    niche: str | None = Field(None, description="Chave do nicho (config/niches.py).")
+    niche: str | None = Field(None, description="Grupo de destino (config/routing.py).")
 

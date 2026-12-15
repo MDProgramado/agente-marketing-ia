@@ -11,6 +11,7 @@ from sqlmodel import select
 
 import core.agent as agent_mod
 import core.operator as op
+from config.routing import SEARCH_RULES
 from config.settings import Settings, engine, settings
 from core import wa_state
 from core.admin_bot import AdminBot
@@ -83,7 +84,7 @@ class Rng:
 @pytest.fixture
 def waha(fresh_db, monkeypatch):
     for name, value in {
-        "whatsapp_mode": "waha", "whatsapp_groups": {"pet": PET, "tecnologia": TEC},
+        "whatsapp_mode": "waha", "whatsapp_groups": {"grupo_pet": PET, "grupo_tecnologia": TEC},
         "whatsapp_max_per_group_per_day": 6, "whatsapp_max_per_day": 30, "whatsapp_min_minutes_per_group": 30,
         "whatsapp_min_seconds_between": 180, "whatsapp_warmup_start": None, "whatsapp_item_ttl_hours": 24,
         "posting_hours_start": 8, "posting_hours_end": 22, "timezone": "America/Sao_Paulo",
@@ -96,7 +97,7 @@ def make_sink(client=None, tg=None, at=0.5) -> WahaGroupSink:
 
 
 async def _add(channel=PET, status="pending", when=NOW, **kw) -> int:
-    base = dict(product_name="Produto", channel_id=channel, niche="pet" if channel == PET else "tecnologia",
+    base = dict(product_name="Produto", channel_id=channel, niche="grupo_pet" if channel == PET else "grupo_tecnologia",
                 image_url=IMAGE, caption="*legenda*", scheduled_time=when, created_at=when, status=status,
                 destination="whatsapp")
     async with AsyncSession(engine) as s:
@@ -289,8 +290,11 @@ def _agent(monkeypatch, approval=False):
     from tests.test_agent_dry_run import NODE, _make_agent
 
     monkeypatch.setattr(settings, "require_approval", approval)
-    monkeypatch.setattr(agent_mod.random, "choice", lambda seq: "pet" if "pet" in seq else seq[0])
-    return _make_agent([NODE])
+    agent, calls = _make_agent([NODE])
+    # Busca de pet: grupo_pet (com canal e grupo do WhatsApp) e grupo_casa (sem canal no conftest).
+    [rule] = [r for r in SEARCH_RULES if r.source == "shopee" and r.query == "cama pet"]
+    agent._pick_rule = lambda source: rule
+    return agent, calls
 
 
 async def _by_destination():
@@ -304,7 +308,7 @@ def test_oferta_vira_post_pendente_do_grupo_com_link_proprio(waha, monkeypatch):
     assert run(agent.run()) == 1
     posts = run(_by_destination())
     wa = posts["whatsapp"]
-    assert (wa.status, wa.channel_id, wa.niche) == ("pending", PET, "pet")
+    assert (wa.status, wa.channel_id, wa.niche) == ("pending", PET, "grupo_pet")
     assert wa.parent_post_id == posts["telegram"].id
     assert wa.image_url == posts["telegram"].image_url == "https://cdn/img.jpg"
     assert wa.caption.startswith("*Fone de Ouvido Bluetooth*") and "<" not in wa.caption
@@ -312,7 +316,7 @@ def test_oferta_vira_post_pendente_do_grupo_com_link_proprio(waha, monkeypatch):
 
 
 def test_nicho_sem_grupo_nao_cria_nada(waha, monkeypatch):
-    monkeypatch.setattr(settings, "whatsapp_groups", {"tecnologia": TEC})
+    monkeypatch.setattr(settings, "whatsapp_groups", {"grupo_tecnologia": TEC})
     agent, calls = _agent(monkeypatch)
     assert run(agent.run()) == 1
     assert set(run(_by_destination())) == {"telegram"}
@@ -575,7 +579,7 @@ def test_comandos_wa_off_on_status(waha, monkeypatch):
     status = run(bot.handle_update(_update("/wa_status")))
     assert "número em revisão" in status and "Sessão: WORKING" in status
     assert "aquecimento" in status and "2 por grupo, 8 no total" in status
-    assert "pet: 1/2" in status and "tecnologia: 0/2" in status and "Fila pendente: 1" in status
+    assert "grupo_pet: 1/2" in status and "grupo_tecnologia: 0/2" in status and "Fila pendente: 1" in status
     assert "LIGADO" in run(bot.handle_update(_update("/wa_on")))
     assert run(wa_state.get_kill()) is None
     assert run(bot.handle_update(_update("/wa_off", chat="999"))) is None  # outro chat: ignorado
@@ -611,7 +615,7 @@ def test_configuracao_do_env(monkeypatch):
     monkeypatch.setenv("WHATSAPP_GROUPS", f'{{"pet": "{PET}", "casa": "5511999999999-1600000000@g.us"}}')
     monkeypatch.setenv("WHATSAPP_WARMUP_START", "2026-12-08")
     s = _settings()
-    assert s.whatsapp_mode == "waha" and s.whatsapp_groups["pet"] == PET
+    assert s.whatsapp_mode == "waha" and s.whatsapp_groups["grupo_pet"] == PET  # "pet" vale como o grupo
     assert s.whatsapp_warmup_start == date(2026, 12, 8)
     for name in ("WHATSAPP_MODE", "WHATSAPP_GROUPS", "WHATSAPP_WARMUP_START"):
         monkeypatch.setenv(name, "")
@@ -620,7 +624,7 @@ def test_configuracao_do_env(monkeypatch):
 
 
 @pytest.mark.parametrize("kw, match", [
-    ({"whatsapp_groups": '{"naoexiste": "1@g.us"}'}, "nichos desconhecidos"),
+    ({"whatsapp_groups": '{"naoexiste": "1@g.us"}'}, "não é um grupo"),
     ({"whatsapp_groups": '{"pet": "-1001234"}'}, "id de grupo inválido"),
     ({"whatsapp_groups": '{"pet": "123@newsletter"}'}, "id de grupo inválido"),
     ({"whatsapp_groups": '{"pet": "1203...@g.us"}'}, "texto de exemplo"),

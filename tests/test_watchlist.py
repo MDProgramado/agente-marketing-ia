@@ -92,7 +92,7 @@ def test_posta_so_queda_real_e_grava_observacoes(fresh_db):
     result = run(WatchlistJob(_agent(shopee)).run_once(now=NIGHT))
     assert result.posted == 1
     (post,) = run(_posts())
-    assert (post.item_id, post.niche, post.status) == ("1", "tecnologia", "pending")
+    assert (post.item_id, post.niche, post.status) == ("1", "grupo_tecnologia", "pending")
     assert "PROMOÇÃO" in post.caption
 
     async def today_obs():

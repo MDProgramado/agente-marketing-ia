@@ -291,12 +291,12 @@ def test_shopee_adapter_busca_link_e_descarta_invalidos():
 def test_agente_anexa_cupom_do_banco_no_post(fresh_db):
     from tests.test_agent_dry_run import NODE, _all, _make_agent
 
-    asyncio.run(add_coupon("TEC10", datetime.now(UTC) + timedelta(days=1), niche="tecnologia"))
-    asyncio.run(add_coupon("PET10", datetime.now(UTC) + timedelta(days=1), niche="pet"))
+    asyncio.run(add_coupon("TEC10", datetime.now(UTC) + timedelta(days=1), niche="grupo_tecnologia"))
+    asyncio.run(add_coupon("PET10", datetime.now(UTC) + timedelta(days=1), niche="grupo_pet"))
     agent, _ = _make_agent([NODE])
     assert asyncio.run(agent.run()) == 1
     post = asyncio.run(_all(ScheduledPost))[0]
-    esperado = {"tecnologia": "TEC10", "pet": "PET10"}[post.niche]
+    esperado = {"grupo_tecnologia": "TEC10", "grupo_pet": "PET10"}[post.niche]
     assert post.coupon_code == esperado
     assert f"<code>{esperado}</code>" in post.caption
     assert post.source == "shopee" and post.deal_kind == "regular"

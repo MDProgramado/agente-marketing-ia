@@ -130,6 +130,11 @@ class MercadoLivreAdapter(MarketplaceAdapter):
         params = {"termo": keyword, "limite": max(1, min(int(limit), MAX_LIMIT))}
         return self._offers(await self._request("GET", "/ofertas", params=params))
 
+    async def search_category(self, category_id: str, limit: int = 20) -> list[Offer]:
+        """Ofertas de uma categoria do ML (id MLB...), só as enviadas pelo Full."""
+        params = {"categoria": category_id, "full": "true", "limite": max(1, min(int(limit), MAX_LIMIT))}
+        return self._offers(await self._request("GET", "/ofertas", params=params))
+
     async def list_offers(self, url: str, limit: int = 40) -> list[Offer]:
         """Produtos de uma lista do ML (ex.: o bit.ly de um cupom): cliente do ``GET /lista``."""
         params = {"url": url, "limite": max(1, min(int(limit), MAX_LIMIT))}

@@ -31,7 +31,7 @@ def _published():
 def test_canal_pausado_ha_muito_tempo(fresh_db):
     run(_add(_published(), ChannelPause(channel_id="-100pet", paused_until=NOW + timedelta(days=5),
                                         updated_at=NOW - timedelta(hours=30))))
-    assert any("Canal pet pausado" in p for p in run(problems(NOW)))
+    assert any("Canal grupo_pet pausado" in p for p in run(problems(NOW)))
 
 
 def test_pausa_recente_nao_alerta(fresh_db):

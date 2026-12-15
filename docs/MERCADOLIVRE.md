@@ -44,8 +44,11 @@ Regras do link (o bot recusa o que não seguir):
 ## 2. Mande ao bot (só o ADMIN_CHAT_ID é aceito)
 
 ```
-/ml <nicho> | <título> | <preço> | <link de afiliado> | <cupom opcional>
+/ml <categoria ou grupo> | <título> | <preço> | <link de afiliado> | <cupom opcional>
 ```
+
+Com uma categoria (ex.: `pet`), a oferta vai para os grupos dela; com um grupo
+(ex.: `grupo_pet`), só para ele ([GRUPOS.md](GRUPOS.md)).
 
 Exemplos:
 
@@ -134,7 +137,8 @@ código MLB vem de você.
 
 Com o `ml_service` instalado na VPS ([ML_SERVICE.md](ML_SERVICE.md)) e
 `DISCOVERY_SOURCES=shopee,mercadolivre`, o agente alterna a fonte a cada
-ciclo. Nos ciclos do ML ele busca ofertas pela palavra-chave do nicho e, para
+ciclo. Nos ciclos do ML ele abre a página de ofertas de uma categoria do ML, só
+Full (`shipping=fulfillment`, categorias em [GRUPOS.md](GRUPOS.md)), e, para
 as que passam nos filtros, pede ao serviço o link `meli.la` gerado pela Barra
 de Afiliados oficial, no Chrome logado na sua conta.
 

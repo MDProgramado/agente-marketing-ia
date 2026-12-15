@@ -156,6 +156,7 @@ def criar_app(
         tipo: Literal["todas", "relampago", "imbativeis"] = "todas",
         paginas: int = Query(default=1, ge=1, le=3),
         limite: int = Query(default=20, ge=1, le=100),
+        full: bool = False,
         navegador: Any = Depends(obter_navegador),
     ) -> dict[str, list[dict[str, Any]]]:
         if termo is not None:
@@ -169,7 +170,7 @@ def criar_app(
         encontradas: list[dict[str, Any]] = []
         vistos: set[str] = set()
         for pagina in range(1, paginas + 1):
-            url = url_busca(termo, pagina) if termo else url_ofertas(tipo, categoria, pagina)
+            url = url_busca(termo, pagina) if termo else url_ofertas(tipo, categoria, pagina, full)
             try:
                 html = await navegador.baixar(url)
             except Bloqueado:

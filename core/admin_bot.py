@@ -148,7 +148,7 @@ async def _cmd_cupons(_: str) -> str:
         return "Nenhum cupom pendente de revisão."
     lines = []
     for c in rows:
-        scope = c.item_id and f"item {c.item_id}" or c.niche and f"nicho {c.niche}" or "todos"
+        scope = c.item_id and f"item {c.item_id}" or c.niche and f"grupo {c.niche}" or "todos"
         minimo = f", mín. R$ {c.min_value:.2f}" if c.min_value else ""
         lines.append(f"#{c.id} · {c.code} · {c.source} · {scope}{minimo} · até {c.valid_until:%d/%m %H:%M} UTC")
     return "Cupons para revisar (/cupom_ok <id> ou /cupom_no <id>):\n" + "\n".join(lines)

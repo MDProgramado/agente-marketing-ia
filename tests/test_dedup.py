@@ -66,10 +66,9 @@ def test_ciclo_pula_quase_duplicado_de_post_recente_do_nicho(fresh_db):
                                 scheduled_time=datetime.now(UTC)))
             await s.commit()
 
-    for niche in ("tecnologia", "pet"):  # o nicho é sorteado; semeia os dois do teste
-        asyncio.run(seed(niche))
+    asyncio.run(seed("grupo_tecnologia"))  # o grupo da regra de busca fixada em _make_agent
     assert asyncio.run(agent.run()) == 0
-    assert len(asyncio.run(_all(ScheduledPost))) == 2
+    assert len(asyncio.run(_all(ScheduledPost))) == 1
 
 
 def test_variantes_e_modelos_diferentes_nao_sao_duplicados():
