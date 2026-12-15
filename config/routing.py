@@ -35,7 +35,7 @@ GROUPS: dict[str, str] = {
     MULHER: "Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo",
     TECNOLOGIA: "Hardware, periféricos gamer, eletrônicos e decoração de setup",
     PET: "Cães, gatos e pets em geral",
-    HOMEM: "Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes)",
+    HOMEM: "Esporte, ferramentas, saúde, academia, moda masculina e bônus masculino (barbeadores, perfumes)",
     MATERNIDADE_AUTO: "Maternidade, bebês e itens automotivos para bebês e família",
     CASA: "Casa e decoração, pet, ferramentas e automotivo",
     ELETRODOMESTICOS: "Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores",
@@ -109,18 +109,18 @@ CATEGORIES: dict[str, Category] = {
         routes=(_MASCULINO,),
     ),
     "masculino": Category(
-        "Bônus masculino: barbeadores, cortadores e perfumes", (HOMEM,),
+        "Bônus masculino: barbeadores, cortadores, perfumes, relógios, tênis e carteiras", (HOMEM,),
         shopee=("barbeador elétrico", "máquina de cortar cabelo", "aparador de pelos", "perfume masculino",
-                "kit barba"),
+                "kit barba", "relógio masculino", "tênis masculino", "carteira masculina"),
     ),
     "moda": Category(
         "Calçados, roupas e bolsas", (MULHER,), ml=("MLB1430",),
         shopee=("tênis feminino", "bolsa feminina", "óculos de sol", "vestido feminino", "sandália feminina",
                 "relógio feminino"),
-        # Moda masculina não está no escopo de nenhum grupo (unissex fica no grupo_mulher);
-        # roupa e calçado de bebê vão para o grupo_maternidade_auto.
+        # Moda masculina vai só para o grupo_homem; unissex fica no grupo_mulher e roupa e
+        # calçado de bebê, no grupo_maternidade_auto (mesmo que o título diga "masculino").
         routes=(
-            Route(MASCULINO, (), unless=NAO_MASCULINO),
+            Route(MASCULINO, (HOMEM,), unless=(*NAO_MASCULINO, *FEMININO, *BEBE, "unissex")),
             Route(FEMININO, (MULHER,)),
             Route(BEBE, (MATERNIDADE_AUTO,)),
         ),

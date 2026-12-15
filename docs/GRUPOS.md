@@ -14,7 +14,7 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 | `grupo_mulher` | Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo |
 | `grupo_tecnologia` | Hardware, periféricos gamer, eletrônicos e decoração de setup |
 | `grupo_pet` | Cães, gatos e pets em geral |
-| `grupo_homem` | Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes) |
+| `grupo_homem` | Esporte, ferramentas, saúde, academia, moda masculina e bônus masculino (barbeadores, perfumes) |
 | `grupo_maternidade_auto` | Maternidade, bebês e itens automotivos para bebês e família |
 | `grupo_casa` | Casa e decoração, pet, ferramentas e automotivo |
 | `grupo_eletrodomesticos` | Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores |
@@ -25,7 +25,7 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 |---|---|---|---|
 | `beleza` | MLB1246 | mulher | barbeador, aparador, "masculino" → só homem (não "Homem-Aranha") |
 | `masculino` | (só Shopee) | homem | |
-| `moda` | MLB1430 | mulher | "masculino" → descartada (nenhum grupo tem moda masculina); bebê/infantil → só maternidade_auto |
+| `moda` | MLB1430 | mulher | "masculino" → só homem (unissex fica no mulher); bebê/infantil → só maternidade_auto |
 | `saude` | MLB264586 | mulher, homem | "masculino" → só homem; "feminino" → só mulher; os dois → os dois |
 | `fitness` | MLB1276 | mulher, homem | igual à saúde |
 | `esporte` | (só Shopee) | homem | |
