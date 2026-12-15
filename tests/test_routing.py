@@ -176,9 +176,26 @@ def test_refino_sem_vazamento(category, title, groups):
     ("Cadeirinha para Carro Isofix", "automotivo_bebe"),
     ("Barra de apoio para banheiro", None),  # "para" não conta; sem categoria clara
     ("Kit Organizador Multiuso", None),
+    ("Celular", None),  # uma palavra só não decide
+    ("Capa Protetora Celular", None),
+    ("Mouse sem fio Gamer RGB", "informatica"),  # 2 palavras em comum
+    ("Smartwatch Esportivo", "eletronicos"),  # keyword inteira de uma palavra
 ])
 def test_categoria_pelo_titulo(title, category):
     assert routing.category_for_title(title, GROUPS) == category
+
+
+@pytest.mark.parametrize(("title", "category", "groups"), [
+    ("Cordão Para Celular Ajustável Alça", "eletronicos", (TECNOLOGIA,)),
+    ("Suporte Celular Carro Magnético", "automotivo", (MULHER, CASA)),
+    ("Suporte Celular Mesa Articulado", "eletronicos", (TECNOLOGIA,)),
+    ("Cabo USB-C Turbo 2m", "eletronicos", (TECNOLOGIA,)),
+    ("Air Fryer 4L Mondial", "eletrodomesticos", (ELETRODOMESTICOS,)),
+    ("Chuteira Society", "esporte", (HOMEM,)),
+])
+def test_categoria_e_grupos_pelo_titulo(title, category, groups):
+    assert routing.category_for_title(title, GROUPS) == category
+    assert groups_for(category, title) == groups
 
 
 def test_categoria_pelo_titulo_so_com_grupo_que_tem_canal():

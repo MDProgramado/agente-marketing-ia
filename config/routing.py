@@ -188,7 +188,9 @@ CATEGORIES: dict[str, Category] = {
     ),
     "eletronicos": Category(
         "Eletrônicos, áudio e vídeo", (TECNOLOGIA,), ml=("MLB1000", "MLB196208"),  # MLB196208: Áudio > Fones de Ouvido
-        shopee=("headset gamer", "fone bluetooth", "caixa de som bluetooth", "smartwatch", "carregador portátil"),
+        shopee=("headset gamer", "fone bluetooth", "caixa de som bluetooth", "smartwatch", "carregador portátil",
+                # Acessórios de celular são do grupo_tecnologia (o suporte de carro é do automotivo).
+                "capinha celular", "película celular", "cabo usb c", "cordão para celular", "suporte celular mesa"),
     ),
     "setup": Category(
         "Decoração de setup", (TECNOLOGIA,),
@@ -296,8 +298,10 @@ def category_for_title(title: str, channels=None) -> str | None:
     """Categoria cujas keywords da Shopee mais aparecem no título (ou None).
 
     Para ofertas que chegam sem categoria (relâmpago, watchlist, cupom do ML).
-    Conta palavras com mais de 3 letras (fora as genéricas) e vale o dobro a
-    keyword inteira no título. Com ``channels`` (grupos com canal), só entram
+    A categoria só vale com uma keyword INTEIRA no título ou pelo menos 2 palavras
+    em comum com as keywords dela (uma palavra só, como "celular", não decide).
+    Conta palavras com mais de 3 letras (fora as genéricas), e cada keyword
+    inteira soma 2 pontos. Com ``channels`` (grupos com canal), só entram
     categorias que, para ESTE título, levam a um desses grupos. Empate = None:
     na dúvida não adivinha (o cupom pergunta ao LLM).
     """
@@ -310,9 +314,9 @@ def category_for_title(title: str, channels=None) -> str | None:
             continue
         keywords = {w for kw in cat.shopee for w in _normalize(kw).split() if len(w) > 3} - _STOPWORDS
         phrases = sum(2 for kw in cat.shopee if _normalize(kw) in normalized)
-        score = len(words & keywords) + phrases
-        if score:
-            scores[key] = score
+        common = len(words & keywords)
+        if phrases or common >= 2:
+            scores[key] = common + phrases
     if not scores:
         return None
     best = max(scores.values())

@@ -48,6 +48,15 @@ As palavras do refino casam inteiras ("barba" não casa "barbante"); com `*` no
 fim, casam o começo da palavra (`masculin*` casa "masculino" e "masculina").
 Se mais de um refino casar, a oferta vai para a soma dos grupos deles.
 
+### Oferta que chega sem categoria
+
+Relâmpago, watchlist e cupom do canal do ML chegam sem categoria. O agente
+compara o título com as keywords da Shopee (`category_for_title`). A categoria
+só vale se o título tiver uma keyword **inteira** dela ou pelo menos **2 palavras**
+em comum com as keywords. Uma palavra solta ("celular") não decide, e empate
+também não. Sem categoria, o cupom pergunta ao LLM e as outras fontes pulam a
+oferta.
+
 ## Como uma oferta é publicada
 
 1. O ciclo sorteia uma categoria que tenha pelo menos um grupo com canal e,
@@ -119,4 +128,4 @@ WHATSAPP_GROUPS={"grupo_mulher":"1203...@g.us","grupo_pet":"1203...@g.us"}
   cadastre de novo por grupo se precisar.
 - **Cupom do `/ml`:** fica preso ao produto e vale em todos os grupos.
 - **Cupons do canal do ML:** o agente classifica cada produto numa categoria
-  (pelas keywords do título; senão, o LLM) e publica nos grupos dela.
+  (pelas keywords do título; na dúvida, pelo LLM) e publica nos grupos dela.
