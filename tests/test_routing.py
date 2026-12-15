@@ -232,6 +232,12 @@ BABA = "Suporte de Babá Eletrônica Para Berço Universal Ajustável Flexível 
     ("moda", "Chuteira Society", "esporte"),
     # 2 palavras em comum com a busca vencem uma keyword de uma palavra só ("ventilador").
     ("informatica", "Cooler Ventilador para Processador AM4", "informatica"),
+    # O cabo USB C costuma ser só um acessório do produto: sozinho, não troca.
+    ("casa", "Luminária de Mesa com Cabo USB C", "casa"),
+    ("beleza", "Escova Alisadora sem Fio Cabo USB C", "beleza"),
+    ("automotivo", "Mini Compressor de Ar Portátil Cabo USB-C", "automotivo"),
+    ("casa", "Fone Bluetooth com Cabo USB C", "eletronicos"),  # a outra keyword ainda troca
+    ("eletronicos", "Cabo USB C Turbo 2m", "eletronicos"),
 ])
 def test_reclassifica_pelo_titulo(category, title, final):
     assert routing.reclassify(category, title) == final
