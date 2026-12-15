@@ -7,24 +7,28 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 - **as categorias**, que dizem o que buscar e para quais grupos vai cada oferta.
   A taxonomia é a mesma no Mercado Livre e na Shopee.
 
-## Os 6 grupos
+## Os 7 grupos
 
-| Grupo | Escopo |
-|---|---|
-| `grupo_mulher` | Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo |
-| `grupo_tecnologia` | Hardware, periféricos gamer, eletrônicos e decoração de setup |
-| `grupo_pet` | Cães, gatos e pets em geral |
-| `grupo_homem` | Esporte, ferramentas, saúde, academia e bônus masculino (barbeadores, perfumes) |
-| `grupo_maternidade_auto` | Maternidade, bebês e itens automotivos para bebês e família |
-| `grupo_casa` | Casa e decoração, pet, ferramentas, eletrodomésticos e automotivo |
+| Grupo | Nome público | Escopo |
+|---|---|---|
+| `grupo_mulher` | Promo Delas | Promo Delas (beleza e cuidado pessoal), moda, saúde, academia e automotivo |
+| `grupo_tecnologia` | Achadinhos do Mundo Tec | Hardware, periféricos gamer, eletrônicos e decoração de setup |
+| `grupo_pet` | Promo dos Pets | Cães, gatos e pets em geral |
+| `grupo_homem` | Promo Deles | Esporte, ferramentas, saúde, academia, moda masculina e bônus masculino (barbeadores, perfumes) |
+| `grupo_maternidade_auto` | Promo dos Babys | Maternidade, bebês e itens automotivos para bebês e família |
+| `grupo_casa` | Promo da Casa | Casa e decoração, pet, ferramentas e automotivo |
+| `grupo_eletrodomesticos` | Promo dos Eletrodomésticos | Eletrodomésticos: air fryer, aspiradores, cafeteiras, liquidificadores, ventiladores |
+
+O nome público é o dos grupos no Telegram e no WhatsApp (`GROUP_LABELS`). Ele sai
+no título dos lotes do WhatsApp.
 
 ## Categorias e destinos
 
 | Categoria | Mercado Livre | Grupos | Refino pelo título |
 |---|---|---|---|
 | `beleza` | MLB1246 | mulher | barbeador, aparador, "masculino" → só homem (não "Homem-Aranha") |
-| `masculino` | (só Shopee) | homem | |
-| `moda` | MLB1430 | mulher | "masculino" → descartada (nenhum grupo tem moda masculina); bebê/infantil → só maternidade_auto |
+| `masculino` | (só Shopee) | homem | unissex/feminino → só mulher; bebê/infantil → só maternidade_auto (barbeador, aparador, máquina e perfume ficam no homem) |
+| `moda` | MLB1430 | mulher | "masculino" → só homem (unissex fica no mulher); bebê/infantil → só maternidade_auto |
 | `saude` | MLB264586 | mulher, homem | "masculino" → só homem; "feminino" → só mulher; os dois → os dois |
 | `fitness` | MLB1276 | mulher, homem | igual à saúde |
 | `esporte` | (só Shopee) | homem | |
@@ -34,7 +38,7 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
 | `maternidade` | MLB1384 | maternidade_auto | |
 | `pet` | MLB1071 | pet, casa | |
 | `casa` | MLB1574 | casa | gamer, setup, RGB → só tecnologia |
-| `eletrodomesticos` | MLB5726 | casa | |
+| `eletrodomesticos` | MLB5726 | eletrodomesticos | |
 | `informatica` | MLB1648 | tecnologia | |
 | `eletronicos` | MLB1000, MLB196208 (Fones de Ouvido) | tecnologia | |
 | `setup` | (só Shopee) | tecnologia | |
@@ -46,6 +50,15 @@ na API do ML; no lugar deles entraram MLB420409 + MLB271308 e MLB196208.
 As palavras do refino casam inteiras ("barba" não casa "barbante"); com `*` no
 fim, casam o começo da palavra (`masculin*` casa "masculino" e "masculina").
 Se mais de um refino casar, a oferta vai para a soma dos grupos deles.
+
+### Oferta que chega sem categoria
+
+Relâmpago, watchlist e cupom do canal do ML chegam sem categoria. O agente
+compara o título com as keywords da Shopee (`category_for_title`). A categoria
+só vale se o título tiver uma keyword **inteira** dela ou pelo menos **2 palavras**
+em comum com as keywords. Uma palavra solta ("celular") não decide, e empate
+também não. Sem categoria, o cupom pergunta ao LLM e as outras fontes pulam a
+oferta.
 
 ## Como uma oferta é publicada
 
@@ -89,14 +102,16 @@ como antes.
 ## Configurando
 
 ```env
-TELEGRAM_CHANNELS={"grupo_mulher":"-100...","grupo_tecnologia":"-100...","grupo_pet":"-100...","grupo_homem":"-100...","grupo_maternidade_auto":"-100...","grupo_casa":"-100..."}
+TELEGRAM_CHANNELS={"grupo_mulher":"-100...","grupo_tecnologia":"-100...","grupo_pet":"-100...","grupo_homem":"-100...","grupo_maternidade_auto":"-100...","grupo_casa":"-100...","grupo_eletrodomesticos":"-100..."}
 WHATSAPP_GROUPS={"grupo_mulher":"1203...@g.us","grupo_pet":"1203...@g.us"}
 ```
 
-- A chave pode ir sem o prefixo (`"pet"` vale como `"grupo_pet"`).
+- A chave pode ir sem o prefixo (`"pet"` vale como `"grupo_pet"`, e
+  `"eletrodomesticos"` como `"grupo_eletrodomesticos"`).
+- Sem canal para o `grupo_eletrodomesticos`, as ofertas dessa categoria não são
+  buscadas nem publicadas: elas não vão mais para o `grupo_casa`.
 - Os **nichos antigos** (`beleza`, `moda`, `saude`, `esporte`, `automotivo`,
-  `eletrodomesticos`, `petshop`, …) não viram grupo sozinhos: são ignorados com
-  aviso no log.
+  `petshop`, …) não viram grupo sozinhos: são ignorados com aviso no log.
 - Se `TELEGRAM_CHANNELS` só tiver nichos antigos, o agente não sobe e diz quais
   chaves trocar. Escolha qual canal existente vira qual grupo (ou crie canais
   novos) e troque as chaves.
@@ -116,4 +131,4 @@ WHATSAPP_GROUPS={"grupo_mulher":"1203...@g.us","grupo_pet":"1203...@g.us"}
   cadastre de novo por grupo se precisar.
 - **Cupom do `/ml`:** fica preso ao produto e vale em todos os grupos.
 - **Cupons do canal do ML:** o agente classifica cada produto numa categoria
-  (pelas keywords do título; senão, o LLM) e publica nos grupos dela.
+  (pelas keywords do título; na dúvida, pelo LLM) e publica nos grupos dela.
