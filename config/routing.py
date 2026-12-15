@@ -9,7 +9,7 @@
 ids de categoria do Mercado Livre (``ml``, buscados em
 ``/ofertas?category=ID&shipping=fulfillment``) e keywords da Shopee
 (``shopee``, no ``productOfferV2``). Cada categoria diz em ``groups`` para onde
-suas ofertas vão; ``routes`` refinam pelo título (a primeira que casar vale;
+suas ofertas vão; ``routes`` refinam pelo título (se várias casarem, vale a soma;
 ``groups=()`` descarta a oferta). ``SEARCH_RULES`` é a lista plana das buscas,
 cada uma com o seu ``target_groups``.
 
@@ -43,11 +43,15 @@ GROUPS: dict[str, str] = {
 
 GROUP_PREFIX = "grupo_"
 
-# Nome do grupo em texto público (título dos lotes do WhatsApp).
+# Nome real do grupo no Telegram e no WhatsApp, usado em texto público (título dos lotes do WhatsApp).
 GROUP_LABELS: dict[str, str] = {
-    MULHER: "Promo Delas", TECNOLOGIA: "Tecnologia", PET: "Pet", HOMEM: "Homem",
-    MATERNIDADE_AUTO: "Maternidade e Auto", CASA: "Casa",
-    ELETRODOMESTICOS: "Eletrodomésticos",
+    MULHER: "Promo Delas",
+    TECNOLOGIA: "Achadinhos do Mundo Tec",
+    PET: "Promo dos Pets",
+    HOMEM: "Promo Deles",
+    MATERNIDADE_AUTO: "Promo dos Babys",
+    CASA: "Promo da Casa",
+    ELETRODOMESTICOS: "Promo dos Eletrodomésticos",
 }
 
 

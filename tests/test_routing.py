@@ -559,5 +559,14 @@ def test_mesmo_grupo_do_whatsapp_recebe_a_oferta_uma_vez(fresh_db, monkeypatch):
 def test_titulo_do_lote_usa_o_nome_do_grupo():
     from services.sinks.whatsapp_queue import digest_title
 
-    assert "Maternidade e Auto" in digest_title(MATERNIDADE_AUTO, NOW)
+    assert {g: routing.group_label(g) for g in GROUPS} == {
+        MULHER: "Promo Delas",
+        HOMEM: "Promo Deles",
+        CASA: "Promo da Casa",
+        PET: "Promo dos Pets",
+        ELETRODOMESTICOS: "Promo dos Eletrodomésticos",
+        TECNOLOGIA: "Achadinhos do Mundo Tec",
+        MATERNIDADE_AUTO: "Promo dos Babys",
+    }
+    assert "Promo dos Babys" in digest_title(MATERNIDADE_AUTO, NOW)
     assert "Pet" in digest_title("pet", NOW)  # lote antigo, de antes dos grupos
