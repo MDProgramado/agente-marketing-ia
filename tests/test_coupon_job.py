@@ -735,7 +735,7 @@ def test_ordem_por_desconto_efetivo(fresh_db, coupons_on, monkeypatch):
     items = [
         ml_item("MLB4001", "Fone Bluetooth Gamer", 1000.0),  # 25%
         ml_item("MLB4002", "Caixa de Som Portátil", 1000.0, preco_anterior=1250.0),  # 40%
-        ml_item("MLB4003", "Mouse Sem Fio", 1000.0, preco_anterior=2500.0),  # 70%
+        ml_item("MLB4003", "Mouse Gamer Sem Fio", 1000.0, preco_anterior=2500.0),  # 70%
     ]
     agent = make_agent(MlService(items))
     run(add_coupon(min_purchase=1.0))
