@@ -265,3 +265,107 @@ def test_ferramentas_pelo_servidor_ficam_auditadas(setup):
 def test_oferta_sobrevive_ao_banco():
     o = offer("1", "Secador", coupon_code="X", coupon_valid_until=datetime(2026, 12, 31, tzinfo=UTC))
     assert offer_from_json(offer_to_json(o)) == o
+
+
+# --- correções da auditoria ---
+
+def test_termo_livre_usa_a_categoria_do_termo_como_reserva(setup):
+    agent, shopee, _ = setup
+    shopee.offers = [offer("1", "Fritadeira Elétrica Sem Óleo 4L Mondial"), offer("2", "Air Fryer 4L Mondial")]
+    result = run(_with_agent(agent, op.search_offers("air fryer", "shopee", 5)))
+    assert {o["title"]: o["groups"] for o in result["offers"]} == {
+        "Fritadeira Elétrica Sem Óleo 4L Mondial": ["grupo_eletrodomesticos"],
+        "Air Fryer 4L Mondial": ["grupo_eletrodomesticos"],
+    }
+    assert result["discarded"] == {}
+
+
+def test_busca_nao_oferece_o_que_nao_pode_ser_publicado(setup):
+    agent, shopee, ml = setup
+    shopee.offers = [offer("1", "Secador de Cabelo 2000W", image=None)]
+    ml.offers = [offer("MLB1", "Secador de Cabelo Taiff", source="mercadolivre", link_product=None)]
+    result = run(_with_agent(agent, op.search_offers("beleza", "ambos", 5)))
+    assert result["offers"] == []
+    assert result["discarded"] == {"sem imagem ou sem link do produto": 2}
+
+
+def test_erro_inesperado_numa_fonte_nao_derruba_a_outra(setup):
+    agent, shopee, _ = setup
+
+    async def boom(keyword, limit=20):
+        raise RuntimeError("falha qualquer")
+
+    shopee.search_offers = boom
+    result = run(_with_agent(agent, op.search_offers("beleza", "ambos", 5)))
+    assert [o["source"] for o in result["offers"]] == ["mercadolivre"]
+    assert "shopee: erro RuntimeError" in result["notes"]
+
+
+def _shopee_with_price(shopee, price):
+    async def get_offer(item_id, shop_id=None):
+        return offer(item_id, "Air Fryer 4L Mondial", shop_id=shop_id, price_now=price)
+
+    shopee.get_offer = get_offer
+
+
+def test_preco_que_subiu_nao_e_publicado(setup):
+    agent, shopee, _ = setup
+    shopee.offers = [offer("2", "Air Fryer 4L Mondial", shop_id="9", price_now=99.9)]
+    oid = run(_with_agent(agent, op.search_offers("air fryer", "shopee", 5)))["offers"][0]["id"]
+    _shopee_with_price(shopee, 199.9)
+    result = run(_with_agent(agent, op.publish_offers([oid])))["results"][oid]
+    assert result["error"] == "o preço mudou de R$ 99.90 para R$ 199.90; busque de novo"
+    assert run(_rows(ScheduledPost)) == []
+    # Nada saiu: a oferta continua disponível se o preço voltar.
+    _shopee_with_price(shopee, 89.9)
+    result = run(_with_agent(agent, op.publish_offers([oid])))["results"][oid]
+    assert result["price"] == 89.9 and result["price_note"] == "preço conferido agora"
+    [post] = run(_rows(ScheduledPost))
+    assert post.price == 89.9
+
+
+def test_o_mesmo_id_em_dois_pedidos_publica_uma_vez(setup):
+    agent, shopee, _ = setup
+    shopee.offers = [offer("2", "Air Fryer 4L Mondial")]
+    oid = run(_with_agent(agent, op.search_offers("air fryer", "shopee", 5)))["offers"][0]["id"]
+    job = OnDemandJob(agent)
+
+    async def both():
+        now = datetime.now(UTC)
+        return await asyncio.gather(job.publish({"ids": [oid]}, now), job.publish({"ids": [oid]}, now))
+
+    first, second = run(both())
+    outcomes = sorted(["error" in first["results"][oid], "error" in second["results"][oid]])
+    assert outcomes == [False, True]
+    assert len(run(_rows(ScheduledPost))) == 1
+
+
+def test_falha_na_recuperacao_nao_mata_o_laco(setup, monkeypatch):
+    import core.on_demand as od
+
+    agent, *_ = setup
+    monkeypatch.setattr(od, "POLL_SECONDS", 0.01)
+    job, calls = OnDemandJob(agent), {"recover": 0, "tick": 0}
+
+    async def recover():
+        calls["recover"] += 1
+        if calls["recover"] == 1:
+            raise RuntimeError("database is locked")
+        return 0
+
+    async def tick(now=None):
+        calls["tick"] += 1
+        return False
+
+    monkeypatch.setattr(job, "recover_interrupted", recover)
+    monkeypatch.setattr(job, "tick", tick)
+
+    async def go():
+        task = asyncio.create_task(job.run_loop())
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(go())
+    assert calls["recover"] == 2 and calls["tick"] >= 1

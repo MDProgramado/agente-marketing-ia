@@ -283,6 +283,10 @@ O admin pede uma busca, escolhe o que vale e manda publicar:
    nota, score, fonte e grupos de destino. **Nada é publicado.**
    - Os filtros são os do ciclo: desconto mínimo e AMS da Shopee e score
      mínimo. A categoria é conferida pelo título, e só entram grupos com canal.
+     No termo livre, se o título não diz a categoria ("Fritadeira Oven 12L" na
+     busca `air fryer`), vale a do próprio termo, quando ele aponta uma.
+   - Oferta sem imagem ou sem link do produto não entra (o fluxo normal a
+     recusaria).
    - Grupo com o item já na fila ou em cooldown fica de fora; oferta sem
      nenhum grupo livre é descartada. `discarded` conta os descartes por motivo.
    - Os ids valem por **2 horas**.
@@ -291,6 +295,12 @@ O admin pede uma busca, escolhe o que vale e manda publicar:
    (`REQUIRE_APPROVAL`), fila do Telegram e item do WhatsApp. A resposta traz,
    por oferta e grupo, o post criado ou o motivo. Os limites diários do
    Telegram e do WhatsApp continuam valendo na hora do envio.
+   - Na Shopee, o preço é conferido de novo antes de publicar: se subiu desde a
+     busca, a oferta não sai ("o preço mudou de R$ X para R$ Y; busque de
+     novo"). O Mercado Livre não consulta item por id: sai com o preço da
+     busca, e a resposta avisa (`price_note`).
+   - Uma oferta sai uma vez só, mesmo pedida em dois pedidos ao mesmo tempo. Se
+     nenhum grupo deu certo, ela continua disponível até vencer.
 
 **Como funciona por dentro:** o servidor MCP não tem as chaves da Shopee, do
 `ml_service` nem do bot. Ele grava o pedido no banco (`on_demand_request`) e
