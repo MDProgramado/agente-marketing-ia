@@ -1,7 +1,9 @@
 """Operações do operador (expostas pelo servidor MCP para o Hermes).
 
-Exatamente seis: get_stats, list_pending_posts, approve_post, reject_post,
-add_coupon, pause_channel. Cada uma:
+Exatamente oito: get_stats, list_pending_posts, approve_post, reject_post,
+add_coupon, pause_channel, search_offers e publish_offers. As duas últimas são
+executadas pelo agente (core/on_demand.py): aqui só gravam o pedido e esperam.
+Cada uma:
   * valida a entrada e levanta ``OperatorError`` com mensagem clara;
   * grava uma linha em ``audit_log`` (ferramenta, argumentos, ok/erro);
   * nunca devolve segredos: nada vem do .env além de nomes de nicho e o
@@ -9,6 +11,7 @@ add_coupon, pause_channel. Cada uma:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -24,7 +27,7 @@ from config.routing import GROUPS, resolve_group
 from config.settings import engine, settings
 from core import wa_state
 from core.health import marketplace_errors, problems, published_since
-from models.db import AuditLog, ChannelPause, ProductPerformance, ScheduledPost, WhatsAppBatch
+from models.db import AuditLog, ChannelPause, OnDemandRequest, ProductPerformance, ScheduledPost, WhatsAppBatch
 from services.coupons import add_coupon as _add_coupon
 from services.coupons import normalize_code
 
@@ -341,3 +344,86 @@ async def pause_channel(niche: str, hours: float, reason: str = "", now: datetim
             row.paused_until, row.reason, row.updated_at = until, reason, now
         await session.commit()
     return {"niche": niche, "paused_until": until.isoformat()}
+
+
+# --- 7 e 8. busca e publicação sob demanda (executadas pelo agente: core/on_demand.py) ---
+# O MCP não tem as chaves da Shopee, do ml_service nem do bot: grava o pedido e
+# espera o agente gravar o resultado no banco.
+OFFER_TTL = timedelta(hours=2)
+SEARCHES_PER_HOUR = 10
+MAX_OFFERS = 10
+WAIT_SECONDS = 100.0
+POLL_SECONDS = 1.0
+SEARCH_SOURCES = frozenset({"shopee", "mercadolivre", "ambos"})
+_PUBLIC_ID_RE = re.compile(r"^b([1-9]\d{0,9})$")
+
+
+def public_offer_id(row_id: int) -> str:
+    return f"b{row_id}"
+
+
+async def _request_and_wait(kind: str, args: dict[str, Any]) -> dict[str, Any]:
+    async with AsyncSession(engine) as session:
+        request = OnDemandRequest(kind=kind, args=json.dumps(args, ensure_ascii=False), actor=_actor())
+        session.add(request)
+        await session.commit()
+        await session.refresh(request)
+        request_id = request.id
+    deadline = asyncio.get_running_loop().time() + WAIT_SECONDS
+    while True:
+        async with AsyncSession(engine) as session:
+            row = await session.get(OnDemandRequest, request_id)
+            if row.status == "done":
+                return json.loads(row.result or "{}")
+            if row.status == "error":
+                raise OperatorError(f"o agente não conseguiu concluir o pedido: {row.error}")
+        if asyncio.get_running_loop().time() >= deadline:
+            break
+        await asyncio.sleep(POLL_SECONDS)
+    async with AsyncSession(engine) as session:
+        gave_up = await session.execute(
+            update(OnDemandRequest)
+            .where(OnDemandRequest.id == request_id, OnDemandRequest.status == "queued")
+            .values(status="expired", finished_at=datetime.now(UTC))
+        )
+        await session.commit()
+    if gave_up.rowcount:
+        raise OperatorError(f"o agente não respondeu em {WAIT_SECONDS:.0f} s; ele está rodando? Nada foi feito")
+    raise OperatorError(
+        f"o agente ainda está processando o pedido {request_id} (mais de {WAIT_SECONDS:.0f} s); "
+        "o resultado fica registrado, tente de novo em instantes"
+    )
+
+
+async def search_offers(query: str, source: str = "ambos", limit: int = 5,
+                        now: datetime | None = None) -> dict[str, Any]:
+    """Busca ofertas sem publicar: categoria (ex.: "beleza") ou termo livre (ex.: "air fryer")."""
+    now = now or datetime.now(UTC)
+    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 80:
+        raise OperatorError("query deve ter de 2 a 80 caracteres (categoria ou termo de busca)")
+    if source not in SEARCH_SOURCES:
+        raise OperatorError(f"source deve ser um de {sorted(SEARCH_SOURCES)}")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_OFFERS:
+        raise OperatorError(f"limit deve ser um inteiro entre 1 e {MAX_OFFERS}")
+    async with AsyncSession(engine) as session:
+        recent = (await session.execute(
+            select(func.count(OnDemandRequest.id)).where(
+                OnDemandRequest.kind == "search", OnDemandRequest.created_at >= now - timedelta(hours=1),
+            )
+        )).scalar() or 0
+    if recent >= SEARCHES_PER_HOUR:
+        raise OperatorError(f"limite de {SEARCHES_PER_HOUR} buscas por hora atingido; tente mais tarde")
+    return await _request_and_wait("search", {"query": query.strip(), "source": source, "limit": limit})
+
+
+async def publish_offers(ids: list[str]) -> dict[str, Any]:
+    """Publica, pelo fluxo normal do agente, ofertas de uma busca recente (ids "b1", "b2"...)."""
+    if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_OFFERS:
+        raise OperatorError(f"ids deve ser uma lista de 1 a {MAX_OFFERS} ids (ex.: [\"b1\", \"b3\"])")
+    clean: list[str] = []
+    for value in ids:
+        if not isinstance(value, str) or not _PUBLIC_ID_RE.match(value.strip().lower()):
+            raise OperatorError(f"id inválido: {value!r}; use os ids devolvidos por search_offers (ex.: b1)")
+        if value.strip().lower() not in clean:
+            clean.append(value.strip().lower())
+    return await _request_and_wait("publish", {"ids": clean})
