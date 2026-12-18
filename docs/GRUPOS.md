@@ -73,11 +73,13 @@ oferta.
    quando o título aponta claramente para outra: tem uma keyword inteira da
    outra categoria e nenhuma da categoria da busca. Exemplo: a busca "suporte
    monitor" (`setup`) traz "Suporte de Babá Eletrônica…", que vai como
-   `maternidade`. Não troca quando o título é de bebê ou feminino e a busca já
+   `maternidade`. Não troca quando o título é de bebê, feminino ou pet e a busca já
    leva ao grupo desse público, nem quando o título tem 2 palavras em comum com
    a busca e a outra categoria só tem keyword de uma palavra ("Cooler Ventilador
    para Processador" continua em `informatica`). "Cabo USB C" sozinho também não
-   troca: costuma ser só um acessório do produto. Na dúvida, ou se a outra categoria não leva a um grupo com
+   troca: costuma ser só um acessório do produto. "Shampoo" e "condicionador"
+   sozinhos também não: existem para pet, carro e roupa ("Shampoo Automotivo",
+   "Condicionador de Tecidos" ficam na busca de origem). Na dúvida, ou se a outra categoria não leva a um grupo com
    canal, vale a da busca. O histórico de preço fica com a categoria da busca.
 3. Cada oferta vai para os grupos da categoria, refinados pelo título. Grupo
    sem canal no `TELEGRAM_CHANNELS` fica de fora. Só entram no rodízio categorias

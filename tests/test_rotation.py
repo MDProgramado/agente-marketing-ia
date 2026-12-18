@@ -111,6 +111,19 @@ def test_dry_run_nao_grava_e_registra_no_log(fresh_db, all_groups, monkeypatch, 
     assert f"🔁 Rodízio: {rule.category} / {rule.query} (última vez: 09/11 12:00)" in caplog_loguru.text
 
 
+def test_data_no_futuro_nao_tira_a_categoria_do_rodizio(fresh_db, all_groups, monkeypatch):
+    # Relógio adiantado gravou datas de daqui a um ano; depois de corrigido, o pet
+    # tem de voltar ao rodízio em vez de ficar um ano esperando.
+    for rule in SEARCH_RULES:
+        if rule.source == "shopee" and rule.category == "pet":
+            run(rotation.mark("shopee", rule.query, NOW + timedelta(days=365)))
+    agent, searched = _agent(monkeypatch, "shopee")
+    categories = _categories("shopee")
+    for i in range(2 * len(categories)):
+        run(agent.run(now=NOW + timedelta(minutes=i)))
+    assert "pet" in {r.category for r in searched}
+
+
 def test_busca_que_falha_tambem_passa_a_vez(fresh_db, all_groups, monkeypatch):
     from services.marketplaces.base import MarketplaceError
 

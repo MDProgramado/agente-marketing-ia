@@ -686,3 +686,28 @@ def test_keywords_novas_da_shopee(category, query, groups):
 def test_keywords_novas_no_titulo(category, title, final, groups):
     assert routing.reclassify(category, title, GROUPS) == final
     assert groups_for(final, title) == groups
+
+
+@pytest.mark.parametrize(("category", "title"), [
+    ("pet", "Shampoo Para Cães e Gatos Pelos Claros 500ml"),
+    ("pet", "Shampoo Pet Clean Neutro 700ml"),
+    ("pet", "Shampoo Sanol Dog Neutro 500ml"),
+    ("pet", "Shampoo e Condicionador Pet Society Cães"),
+    ("pet", "Condicionador Para Cachorro Pelos Longos"),
+    ("pet", "Capa de Banco Carro Pet Impermeável Cachorro"),
+    ("automotivo", "Shampoo Automotivo Concentrado Vonixx"),
+    ("automotivo", "Condicionador de Plásticos Automotivo"),
+    ("casa", "Condicionador de Tecidos Amaciante"),
+])
+def test_shampoo_e_condicionador_nao_levam_outra_busca_a_beleza(category, title):
+    assert routing.reclassify(category, title, GROUPS) == category
+
+
+@pytest.mark.parametrize(("title", "category"), [
+    ("Shampoo Para Cães Pelos Brancos 500ml", "pet"),
+    ("Shampoo Para Gatos Neutro", "pet"),
+    ("Shampoo Automotivo Lava Auto 1,5L", "automotivo"),
+    ("Shampoo Elseve Hidra Hialurônico 400ml", "beleza"),
+])
+def test_shampoo_pelo_titulo(title, category):
+    assert routing.category_for_title(title, GROUPS) == category

@@ -785,7 +785,7 @@ class MarketingAgent:
         adapter = self._next_discovery_adapter()
         now = now or datetime.now(UTC)
         self._last_used = getattr(self, "_last_used", {})
-        self._last_used[adapter.source] = await rotation.load(adapter.source)
+        self._last_used[adapter.source] = await rotation.load(adapter.source, now)
         self._pick_now, self._picked_last = now, None
         rule = self._pick_rule(adapter.source)
         if rule is None:
