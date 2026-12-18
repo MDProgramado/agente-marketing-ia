@@ -29,12 +29,20 @@ def _parse(value: str) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-async def load(source: str) -> dict[str, datetime]:
-    """Último uso de cada busca da fonte (só as que já rodaram)."""
+async def load(source: str, now: datetime | None = None) -> dict[str, datetime]:
+    """Último uso de cada busca da fonte (só as que já rodaram).
+
+    Com ``now``, uma data no futuro (relógio que voltou) é descartada, como um
+    valor inválido: senão a categoria sairia do rodízio até o relógio alcançar a
+    data gravada. A próxima busca dela grava a data certa.
+    """
     prefix = f"{PREFIX}{source}:"
     async with AsyncSession(engine) as session:
         rows = (await session.execute(select(AppState).where(AppState.key.startswith(prefix)))).scalars().all()
     used = {row.key[len(prefix):]: _parse(row.value) for row in rows}
+    if now is not None:
+        now = now if now.tzinfo else now.replace(tzinfo=UTC)
+        used = {query: dt if dt is not None and dt <= now else None for query, dt in used.items()}
     return {query: dt for query, dt in used.items() if dt is not None}
 
 
