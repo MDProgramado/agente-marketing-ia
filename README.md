@@ -102,7 +102,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Sorteia uma categoria<br/>que tenha grupo com canal"]
+    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Escolhe em rodízio a categoria<br/>há mais tempo sem busca"]
     B --> C["Busca: keyword na Shopee<br/>ou categoria no ML"]
     C --> D["Grava o preço do dia<br/>no histórico próprio"]
     D --> E["Ordena pelo score"]

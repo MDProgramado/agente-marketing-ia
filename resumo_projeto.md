@@ -31,7 +31,7 @@ Agente Python assíncrono de afiliados que:
 
 ```mermaid
 graph TD
-    A["Ciclo (a cada CYCLE_INTERVAL_HOURS)"] --> B["Sorteia categoria com grupo de destino (config/routing.py)"]
+    A["Ciclo (a cada CYCLE_INTERVAL_HOURS)"] --> B["Rodízio: categoria e busca há mais tempo sem uso (core/rotation.py)"]
     B --> B2{"DISCOVERY_SOURCES (rodízio)"}
     B2 -->|shopee| C["ShopeeAdapter.search_offers"]
     B2 -->|mercadolivre| C3["MercadoLivreAdapter → ml_service GET /ofertas"]
