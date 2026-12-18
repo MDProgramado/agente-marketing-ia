@@ -74,9 +74,12 @@ class OnDemandJob:
 
     # --- laço ---
     async def run_loop(self) -> None:
-        await self.recover_interrupted()
+        recovered = False
         while True:
             try:
+                if not recovered:
+                    await self.recover_interrupted()
+                    recovered = True
                 while await self.tick():
                     pass
             except asyncio.CancelledError:
@@ -162,6 +165,9 @@ class OnDemandJob:
         sources = SOURCES if args["source"] == "ambos" else (args["source"],)
         category = resolve_category(query)
         channels = settings.telegram_channels
+        # Termo livre: se o título não diz a categoria ("Fritadeira Oven 12L" na
+        # busca "air fryer"), vale a do próprio termo, quando ele aponta uma.
+        query_category = None if category else category_for_title(query, channels)
         discarded: dict[str, int] = {}
         notes: list[str] = []
 
@@ -176,6 +182,10 @@ class OnDemandJob:
             except MarketplaceError as exc:
                 notes.append(f"{source}: {exc}")
                 continue
+            except Exception as exc:  # noqa: BLE001 - uma fonte com erro não derruba a outra
+                logger.error(f"Busca sob demanda: {source} falhou: {type(exc).__name__}: {exc}")
+                notes.append(f"{source}: erro {type(exc).__name__}")
+                continue
             # Como no ciclo: todo resultado vira observação de preço antes dos filtros.
             niches = {(o.source, o.item_id): category or category_for_title(o.title, channels) for o in offers}
             await record_observations(offers, now=now, niches=niches)
@@ -185,12 +195,16 @@ class OnDemandJob:
                 if key in seen:
                     continue
                 seen.add(key)
+                # 5) O fluxo normal recusaria: não oferecer o que não pode ser publicado.
+                if not offer.image or not offer.link_product:
+                    drop("sem imagem ou sem link do produto")
+                    continue
                 score = score_offer(offer)
                 if score < min_score_for(offer):
                     drop("score abaixo do mínimo")
                     continue
                 final = (reclassify(category, offer.title, channels) if category
-                         else category_for_title(offer.title, channels))
+                         else category_for_title(offer.title, channels) or query_category)
                 if final is None:
                     drop("sem categoria pelo título")
                     continue
@@ -240,17 +254,58 @@ class OnDemandJob:
                     out[public_id] = {"error": "oferta já publicada por outro pedido"}
                     continue
                 offer, category = offer_from_json(row.offer), row.category
-            results = await self.agent._process_for_groups(offer, category, now=now, curated=False)
-            if any(r.ok for r in results):
-                async with AsyncSession(engine) as session:
-                    await session.execute(
-                        update(OnDemandOffer).where(OnDemandOffer.id == row_id).values(published_at=now)
-                    )
-                    await session.commit()
+                # Reserva a oferta antes de publicar: dois pedidos com o mesmo id
+                # (mesmo em dois processos) não publicam duas vezes.
+                claimed = await session.execute(
+                    update(OnDemandOffer)
+                    .where(OnDemandOffer.id == row_id, OnDemandOffer.published_at.is_(None))
+                    .values(published_at=now)
+                )
+                await session.commit()
+                if claimed.rowcount != 1:
+                    out[public_id] = {"error": "oferta já publicada por outro pedido"}
+                    continue
+            results = []
+            try:
+                current, note = await self._current(offer)
+                if current is None:
+                    out[public_id] = {"title": offer.title[:120], "error": note}
+                    continue
+                results = await self.agent._process_for_groups(current, category, now=now, curated=False)
+            finally:
+                if not any(r.ok for r in results):  # nada saiu: a oferta continua disponível
+                    async with AsyncSession(engine) as session:
+                        await session.execute(
+                            update(OnDemandOffer).where(OnDemandOffer.id == row_id).values(published_at=None)
+                        )
+                        await session.commit()
             out[public_id] = {
                 "title": offer.title[:120],
+                "price": current.price_now,
+                "price_note": note,
                 "groups": [{"group": r.group, "post_id": r.post_id, "reason": r.reason} for r in results]
                 or [{"group": None, "post_id": None, "reason": self.agent.last_skip_reason or "sem grupo"}],
             }
         logger.info(f"📤 Publicação sob demanda: {', '.join(args['ids'])}")
         return {"results": out}
+
+    async def _current(self, offer: Offer) -> tuple[Offer | None, str]:
+        """A oferta com o preço de agora, ou (None, motivo) para não publicar.
+
+        A busca pode ter até 2 horas. Na Shopee o item é consultado de novo; se o
+        preço subiu, não publica (o operador escolheu por aquele preço). O ML não
+        consulta item por id: publica o preço da busca e avisa.
+        """
+        adapter = self.agent.adapters.get(offer.source)
+        if offer.source != "shopee" or not offer.shop_id or adapter is None:
+            return offer, "preço da busca, não reconferido"
+        try:
+            fresh = await adapter.get_offer(offer.item_id, offer.shop_id)
+        except Exception as exc:  # noqa: BLE001 - sem conferir, não publica
+            logger.warning(f"Publicação sob demanda: não conferi o preço de {offer.item_id}: {type(exc).__name__}")
+            return None, f"não consegui conferir o preço atual ({type(exc).__name__}); tente de novo"
+        if fresh.price_now is None or (offer.price_now is not None and fresh.price_now > offer.price_now + 0.005):
+            was = f"R$ {offer.price_now:.2f}" if offer.price_now is not None else "?"
+            now_ = f"R$ {fresh.price_now:.2f}" if fresh.price_now is not None else "sem preço"
+            return None, f"o preço mudou de {was} para {now_}; busque de novo"
+        return fresh, "preço conferido agora"
