@@ -79,7 +79,7 @@ flowchart LR
     CR -->|"arquivos JSON"| AG
     AG <--> DB
     DB --> DA
-    HE <-->|"6 ferramentas"| DB
+    HE <-->|"8 ferramentas"| DB
     AG --> LLM["LLM (OpenRouter)"]
     AG --> TG["Canais do Telegram"]
     AG --> WA
@@ -203,7 +203,7 @@ stateDiagram-v2
 | **Roteamento declarativo.** Categorias, grupos e refinos num só arquivo; o LLM só classifica produto de cupom sem categoria clara | previsível, testável e revisável em PR | títulos ambíguos às vezes vão para o grupo errado |
 | **Um link por grupo e destino.** O `sub_id` leva destino, grupo e post | mede qual grupo vende | mais chamadas à API de links |
 | **WhatsApp assistido por padrão.** O modo automático (WAHA) é opcional, com limites, aquecimento e kill switch | automação não oficial viola os termos do WhatsApp e pode banir o número | o modo padrão exige colar os lotes à mão |
-| **Operador com poucas ferramentas.** O servidor MCP expõe 6 ações validadas e auditadas | um LLM operador não recebe acesso livre pelo MCP | ações novas exigem código |
+| **Operador com poucas ferramentas.** O servidor MCP expõe 8 ações validadas e auditadas; as que buscam e publicam são executadas pelo agente | um LLM operador não recebe acesso livre pelo MCP | ações novas exigem código |
 | **Dependências travadas com hash.** A imagem instala só do `requirements.lock` | build reproduzível; pacote adulterado é recusado | atualizar exige regenerar o lock |
 
 ## Componentes
