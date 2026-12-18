@@ -185,6 +185,7 @@ def test_refino_sem_vazamento(category, title, groups):
     ("Kit Organizador Multiuso", None),
     ("Celular", None),  # uma palavra só não decide
     ("Capa Protetora Celular", None),
+    ("Capa de Banco Carro Couro", "automotivo"),  # "capa" é genérica, a keyword inteira vale
     ("Mesa Dobrável Portátil Camping", None),  # "mesa" e "cabo" são genéricas
     ("Mini Liquidificador Portátil Recarregável com Cabo USB C", None),  # na dúvida, não vai à tecnologia
     ("Mouse sem fio Gamer RGB", "informatica"),  # 2 palavras em comum
@@ -661,3 +662,27 @@ def test_titulo_do_lote_usa_o_nome_do_grupo():
     }
     assert "Promo dos Babys" in digest_title(MATERNIDADE_AUTO, NOW)
     assert "Pet" in digest_title("pet", NOW)  # lote antigo, de antes dos grupos
+
+
+@pytest.mark.parametrize(("category", "query", "groups"), [
+    ("beleza", "shampoo", (MULHER,)),
+    ("beleza", "kit cronograma capilar", (MULHER,)),
+    ("automotivo", "câmera de ré", (MULHER, CASA)),
+    ("automotivo", "som automotivo bluetooth", (MULHER, CASA)),
+    ("pet", "shampoo para cachorro", (PET, CASA)),
+])
+def test_keywords_novas_da_shopee(category, query, groups):
+    [rule] = rules("shopee", query)
+    assert (rule.category, rule.target_groups) == (category, groups)
+
+
+@pytest.mark.parametrize(("category", "title", "final", "groups"), [
+    ("pet", "Shampoo para Cachorro Pelos Claros", "pet", (PET, CASA)),  # não vai à beleza
+    ("casa", "Kit Cronograma Capilar Completo", "beleza", (MULHER,)),
+    ("casa", "Câmera de Ré Automotiva com Sensor", "automotivo", (MULHER, CASA)),
+    ("beleza", "Shampoo Masculino Anticaspa", "beleza", (HOMEM,)),  # o refino masculino continua
+    ("automotivo", "Capa de Banco Carro Infantil", "automotivo", (MATERNIDADE_AUTO,)),
+])
+def test_keywords_novas_no_titulo(category, title, final, groups):
+    assert routing.reclassify(category, title, GROUPS) == final
+    assert groups_for(final, title) == groups

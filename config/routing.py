@@ -110,7 +110,8 @@ CATEGORIES: dict[str, Category] = {
     "beleza": Category(
         "Beleza e cuidado pessoal (Promo Delas)", (MULHER,), ml=("MLB1246",),
         shopee=("sérum facial", "protetor solar facial", "base líquida", "máscara de cílios", "perfume feminino",
-                "secador de cabelo", "chapinha", "kit pincel maquiagem"),
+                "secador de cabelo", "chapinha", "kit pincel maquiagem", "shampoo", "máscara capilar", "óleo capilar",
+                "escova secadora", "babyliss", "kit cronograma capilar", "condicionador"),
         # MLB1246 traz também barbeador e perfume masculino: esses vão para o grupo_homem.
         routes=(_MASCULINO,),
     ),
@@ -160,7 +161,8 @@ CATEGORIES: dict[str, Category] = {
     "automotivo": Category(
         "Acessórios para veículos", (MULHER, CASA), ml=("MLB5672",),
         shopee=("aspirador automotivo", "calibrador de pneu digital", "suporte celular carro",
-                "kit limpeza automotiva", "organizador banco carro", "carregador veicular"),
+                "kit limpeza automotiva", "organizador banco carro", "carregador veicular", "cera automotiva",
+                "capa de banco carro", "tapete automotivo", "câmera de ré", "som automotivo bluetooth"),
         routes=(Route(BEBE, (MATERNIDADE_AUTO,)),),
     ),
     "automotivo_bebe": Category(
@@ -178,7 +180,9 @@ CATEGORIES: dict[str, Category] = {
     "pet": Category(
         "Cães, gatos e pets em geral (Promo Pet)", (PET, CASA), ml=("MLB1071",),
         shopee=("ração", "tapete higiênico", "antipulgas", "fonte para gato", "arranhador para gato",
-                "brinquedo para cachorro", "cama pet", "comedouro automático", "coleira peitoral"),
+                "brinquedo para cachorro", "cama pet", "comedouro automático", "coleira peitoral",
+                # Sem estas, o "shampoo" da beleza levaria shampoo de pet ao grupo_mulher.
+                "shampoo para cachorro", "shampoo para gato"),
     ),
     "casa": Category(
         "Casa, móveis e decoração", (CASA,), ml=("MLB1574",),
@@ -303,7 +307,7 @@ def groups_for(category: str | None, title: str) -> tuple[str, ...]:
 
 # Palavras que não dizem nada sobre a categoria.
 _STOPWORDS = frozenset({
-    "para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium", "cabo", "mesa",
+    "para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium", "cabo", "mesa", "capa",
 })
 
 
