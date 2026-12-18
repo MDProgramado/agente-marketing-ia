@@ -59,10 +59,10 @@ async def _audit():
 
 # --- servidor ---
 
-def test_servidor_expoe_somente_as_seis_ferramentas():
+def test_servidor_expoe_somente_as_oito_ferramentas():
     tools = run(server.list_tools())
     assert sorted(t.name for t in tools) == sorted(TOOLS)
-    assert len(tools) == 6
+    assert len(tools) == 8
     list_tool = next(t for t in tools if t.name == "list_pending_posts")
     schema = list_tool.inputSchema if hasattr(list_tool, "inputSchema") else list_tool.input_schema
     assert "include_caption" not in str(schema)

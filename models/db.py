@@ -254,3 +254,38 @@ class NicheCache(SQLModel, table=True):
     item_id: str = Field(primary_key=True, index=True)
     niche: str | None = None
     expires_at: datetime = Field(index=True)
+
+
+class OnDemandRequest(SQLModel, table=True):
+    """Pedido do operador (MCP/Hermes) que o agente executa: busca ou publicação sob demanda.
+
+    O servidor MCP não tem as chaves da Shopee, do ml_service nem do bot: ele grava
+    o pedido aqui e espera; o agente (core/on_demand.py) executa e grava o resultado.
+    Status: queued → running → done | error; ``expired`` se o MCP desistiu de esperar.
+    """
+
+    __tablename__ = "on_demand_request"
+    id: int | None = Field(default=None, primary_key=True)
+    kind: str = Field(index=True)  # "search" | "publish"
+    args: str = "{}"  # JSON
+    actor: str = ""
+    status: str = Field(default="queued", index=True)
+    result: str = ""  # JSON
+    error: str = ""
+    created_at: datetime = Field(default_factory=_now, index=True)
+    finished_at: datetime | None = None
+
+
+class OnDemandOffer(SQLModel, table=True):
+    """Oferta achada por uma busca sob demanda, à espera de publish_offers (id público "b<id>")."""
+
+    __tablename__ = "on_demand_offer"
+    id: int | None = Field(default=None, primary_key=True)
+    request_id: int = Field(index=True)
+    offer: str  # JSON da models.offer.Offer
+    category: str
+    groups: str = "[]"  # JSON
+    score: int = 0
+    created_at: datetime = Field(default_factory=_now)
+    expires_at: datetime = Field(index=True)
+    published_at: datetime | None = None
