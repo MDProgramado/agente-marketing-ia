@@ -62,8 +62,8 @@ oferta.
 
 ## Como uma oferta é publicada
 
-1. O ciclo sorteia uma categoria que tenha pelo menos um grupo com canal e,
-   dentro dela, uma busca:
+1. O ciclo escolhe, em rodízio, uma categoria que tenha pelo menos um grupo
+   com canal e, dentro dela, uma busca:
    - **Mercado Livre:** a página de ofertas da categoria, só Full
      (`/ofertas?category=ID&shipping=fulfillment`, pelo `ml_service`).
    - **Shopee:** uma keyword no `productOfferV2`, só ofertas AMS
@@ -80,7 +80,7 @@ oferta.
    troca: costuma ser só um acessório do produto. Na dúvida, ou se a outra categoria não leva a um grupo com
    canal, vale a da busca. O histórico de preço fica com a categoria da busca.
 3. Cada oferta vai para os grupos da categoria, refinados pelo título. Grupo
-   sem canal no `TELEGRAM_CHANNELS` fica de fora. Só são sorteadas categorias
+   sem canal no `TELEGRAM_CHANNELS` fica de fora. Só entram no rodízio categorias
    cujos grupos padrão têm canal. O desconto mínimo da Shopee é aplicado depois
    de gravar o histórico de preço de todos os resultados.
 4. Dois grupos com o mesmo canal (ou o mesmo grupo do WhatsApp) recebem a
@@ -88,6 +88,17 @@ oferta.
 5. Cada grupo recebe um post próprio, com link de afiliado próprio (o grupo vai
    no sub_id: `tg-pet-p42`, `tg-casa-p43`). O envio ao Telegram e ao WhatsApp
    não mudou.
+
+### Rodízio das buscas
+
+Em cada fonte, o ciclo busca a categoria que está há mais tempo sem busca (a
+que nunca foi buscada vem primeiro) e, dentro dela, a keyword (ou o id do ML)
+usada há mais tempo. Empates são sorteados. Assim, com N categorias ativas, N
+ciclos buscam todas uma vez. O último uso de cada busca fica no banco
+(`app_state`, chaves `search_rotation:<fonte>:<busca>`) e sobrevive a
+reinícios. O log mostra a escolha:
+`🔁 Rodízio: beleza / shampoo (última vez: 12/12 09:00)`. O dry-run não grava o
+rodízio.
 
 ## Dedup por grupo
 

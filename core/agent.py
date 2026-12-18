@@ -23,6 +23,7 @@ import signal
 import weakref
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 from loguru import logger
@@ -43,6 +44,7 @@ from config.routing import (
     resolve_category,
 )
 from config.settings import LEGACY_KEYS, engine, settings
+from core import rotation
 from core.admin_bot import AdminBot
 from core.coupon_ingest import CouponIngestJob
 from core.coupon_job import CouponJob
@@ -124,6 +126,8 @@ def min_score_for(offer: Offer) -> int:
 # Fontes cuja oferta não informa comissão: o peso da comissão é redistribuído
 # entre os outros componentes, senão o score delas teria teto de 90.
 SOURCES_WITHOUT_COMMISSION = frozenset({SOURCE_ML})
+# Busca que nunca rodou: vem antes de todas no rodízio.
+_NEVER = datetime.min.replace(tzinfo=UTC)
 
 
 def score_offer(offer: Offer) -> int:
@@ -379,13 +383,34 @@ class MarketingAgent:
         return {k for k, cat in ROUTING_CATEGORIES.items() if set(cat.groups) & have}
 
     def _pick_rule(self, source: str) -> SearchRule | None:
-        """Regra de busca deste ciclo: categoria ativa ao acaso, depois uma busca dela."""
+        """Regra de busca deste ciclo, em rodízio (core/rotation.py).
+
+        Entre as categorias ativas, a que está há mais tempo sem busca nesta fonte
+        (o último uso da categoria é o da sua busca mais recente; nunca buscada vem
+        antes); dentro dela, a busca usada há mais tempo. Empate: sorteio. O uso é
+        marcado na memória na hora; ``run`` o grava no banco.
+        """
         active = self.active_categories()
         rules = [r for r in SEARCH_RULES if r.source == source and r.category in active]
         if not rules:
             return None
-        category = random.choice(sorted({r.category for r in rules}))
-        return random.choice([r for r in rules if r.category == category])
+        used = self.__dict__.setdefault("_last_used", {}).setdefault(source, {})
+
+        def last(rule: SearchRule) -> datetime:
+            return used.get(rule.query, _NEVER)
+
+        by_category: dict[str, list[SearchRule]] = {}
+        for rule in rules:
+            by_category.setdefault(rule.category, []).append(rule)
+        recent = {category: max(map(last, group)) for category, group in by_category.items()}
+        oldest = min(recent.values())
+        category = random.choice(sorted(c for c, when in recent.items() if when == oldest))
+        group = by_category[category]
+        first = min(map(last, group))
+        rule = random.choice([r for r in group if last(r) == first])
+        self.__dict__["_picked_last"] = used.get(rule.query)
+        used[rule.query] = self.__dict__.get("_pick_now") or datetime.now(UTC)
+        return rule
 
     async def _process_for_groups(
         self, offer: Offer, category: str | None, seen: dict[str, list[tuple[str, str, str]]] | None = None,
@@ -758,10 +783,20 @@ class MarketingAgent:
     async def run(self, dry_run: bool = False, now: datetime | None = None) -> int:
         """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda (por grupo)."""
         adapter = self._next_discovery_adapter()
+        now = now or datetime.now(UTC)
+        self._last_used = getattr(self, "_last_used", {})
+        self._last_used[adapter.source] = await rotation.load(adapter.source)
+        self._pick_now, self._picked_last = now, None
         rule = self._pick_rule(adapter.source)
         if rule is None:
             logger.warning(f"Nenhuma regra de busca de {adapter.source} tem grupo de destino com canal")
             return 0
+        previous = self._picked_last
+        when = previous.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m %H:%M") if previous else "nunca"
+        logger.info(f"🔁 Rodízio: {rule.category} / {rule.query} (última vez: {when})")
+        if not dry_run:
+            # Antes da busca: uma busca que falha também passa a vez.
+            await rotation.mark(adapter.source, rule.query, now)
         logger.info(f"🎲 Categoria: {rule.category} | busca: {rule.query} ({adapter.source}) → {rule.target_groups}")
         try:
             offers = await self._search(adapter, rule)
