@@ -60,7 +60,60 @@ em comum com as keywords. Uma palavra solta ("celular") não decide, e empate
 também não. Sem categoria, o cupom pergunta ao LLM e as outras fontes pulam a
 oferta.
 
+## Estoque por grupo: buscar em lote, publicar aos poucos
+
+Com `CICLO_MODO=estoque` (o padrão), o ciclo não publica na hora. Ele enche um
+estoque de candidatas por grupo, e um laço próprio publica aos poucos, para
+bater a meta de cada grupo ao longo do dia. Cupons e `/ml` continuam publicando
+direto.
+
+**Ciclo de busca** (a cada `CYCLE_INTERVAL_HOURS`):
+
+1. Os grupos com canal são ordenados pelo estoque em relação à meta. O mais
+   atrasado vem primeiro; no empate, o que está há mais tempo sem busca. Grupo
+   sem estoque ganha prioridade no próximo ciclo.
+2. O primeiro grupo sempre recebe até `SEARCHES_PER_CYCLE` buscas (padrão 4).
+   Os seguintes também, enquanto o estoque deles estiver abaixo da meta e o
+   ciclo não passar de `MAX_SEARCHES_PER_CYCLE` buscas (padrão 16). Assim, um
+   ciclo enche vários grupos de uma vez.
+3. As buscas usam as categorias que levam ao grupo, em rodízio (seção "Rodízio
+   das buscas"), alternando Shopee e Mercado Livre quando os dois estão em
+   `DISCOVERY_SOURCES`. Cada busca pede `SEARCH_RESULTS_PER_QUERY` resultados
+   (padrão 50, o máximo da Shopee).
+4. Cada resultado passa pelos passos 1 a 3 da próxima seção (histórico de preço,
+   filtros, `reclassify` e grupos) e pelo dedup/cooldown de cada grupo. O que
+   passa vira **candidata**: uma linha por oferta e grupo de destino, com
+   score, preço e validade (`ESTOQUE_TTL_HOURS`, padrão 24). Ainda sem link de
+   afiliado e sem legenda. A mesma oferta achada de novo renova a candidata.
+5. O log de cada grupo:
+   `📦 Grupo grupo_pet: 4 buscas, 23 candidatas novas, estoque 41`.
+
+**Publicação** (laço a cada `STOCK_TICK_SECONDS`, padrão 60):
+
+1. A meta do grupo é `TELEGRAM_TARGET_PER_GROUP_PER_DAY` (padrão 30), até o
+   teto `MAX_POSTS_PER_CHANNEL_PER_DAY`.
+2. O intervalo do grupo é o tempo que falta na janela
+   (`PUBLISH_START_HOUR`–`PUBLISH_END_HOUR`, padrão 8–23 no `TIMEZONE`)
+   dividido pelos posts que faltam para a meta. Quando chega a vez, sai a
+   melhor candidata válida, a de maior score.
+3. Na hora de publicar, a candidata passa de novo pelo dedup e pelo
+   quase-duplicado. Na Shopee, o preço também é conferido de novo: se subiu
+   desde a busca, ela é descartada e a próxima é testada. Depois segue o fluxo
+   de sempre (link de afiliado, legenda, Telegram e item do WhatsApp).
+4. Enquanto o grupo tiver post pendente no Telegram, o laço não cria outro. O
+   scheduler continua respeitando `MAX_POSTS_PER_CHANNEL_PER_DAY` e
+   `MIN_MINUTES_BETWEEN_POSTS`. Se eles não deixam bater a meta, o agente avisa
+   ao iniciar ("Meta de 30 posts por grupo por dia inalcançável…"). Com meta
+   30 numa janela de 15 h, use `MIN_MINUTES_BETWEEN_POSTS=30` ou menos.
+
+O `get_stats` (MCP) e o dashboard mostram, por grupo, as candidatas no
+estoque, as publicadas hoje contra a meta e a última busca. Com
+`CICLO_MODO=direto`, volta o ciclo antigo: uma busca por ciclo, publicada na
+hora (até `MAX_POSTS_PER_CYCLE`).
+
 ## Como uma oferta é publicada
+
+No `CICLO_MODO=direto`, e na busca do estoque até a candidata:
 
 1. O ciclo escolhe, em rodízio, uma categoria que tenha pelo menos um grupo
    com canal e, dentro dela, uma busca:
@@ -88,8 +141,8 @@ oferta.
 4. Dois grupos com o mesmo canal (ou o mesmo grupo do WhatsApp) recebem a
    oferta uma vez só. O agente avisa no log ao iniciar.
 5. Cada grupo recebe um post próprio, com link de afiliado próprio (o grupo vai
-   no sub_id: `tg-pet-p42`, `tg-casa-p43`). O envio ao Telegram e ao WhatsApp
-   não mudou.
+   no sub_id: `tg-pet-p42`, `tg-casa-p43`). No estoque, isso só acontece na
+   hora de publicar.
 
 ### Rodízio das buscas
 
@@ -100,7 +153,7 @@ ciclos buscam todas uma vez. O último uso de cada busca fica no banco
 (`app_state`, chaves `search_rotation:<fonte>:<busca>`) e sobrevive a
 reinícios. O log mostra a escolha:
 `🔁 Rodízio: beleza / shampoo (última vez: 12/12 09:00)`. O dry-run não grava o
-rodízio.
+rodízio. No estoque, o rodízio vale dentro das categorias do grupo da vez.
 
 ## Dedup por grupo
 

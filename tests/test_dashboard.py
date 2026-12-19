@@ -82,3 +82,30 @@ def test_respostas_tem_cabecalhos_de_seguranca(fresh_db):
         assert r.headers["X-Frame-Options"] == "DENY"
         assert r.headers["X-Content-Type-Options"] == "nosniff"
         assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+
+
+def test_dashboard_mostra_o_estoque_por_grupo(fresh_db, monkeypatch):
+    from datetime import timedelta
+
+    from config.settings import settings
+    from models.db import StockCandidate
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-100pet"})
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 30)
+    monkeypatch.setattr(settings, "max_posts_per_channel_per_day", 80)
+
+    async def seed():
+        now = datetime.now(UTC)
+        async with AsyncSession(engine) as s:
+            for i in range(3):
+                s.add(StockCandidate(source="shopee", item_id=str(i), group="grupo_pet", category="pet", offer="{}",
+                                     score=90, expires_at=now + timedelta(hours=1)))
+            s.add(StockCandidate(source="shopee", item_id="9", group="grupo_pet", category="pet", offer="{}",
+                                 score=90, expires_at=now - timedelta(hours=1)))  # vencida: não conta
+            await s.commit()
+
+    asyncio.run(seed())
+    r = client.get("/", auth=AUTH)
+    assert r.status_code == 200
+    assert "Estoque por grupo" in r.text and "Promo dos Pets" in r.text
+    assert '<td class="num">3</td>' in r.text and "0 / 30" in r.text and "nunca" in r.text
