@@ -795,7 +795,7 @@ class MarketingAgent:
         if settings.ciclo_modo != "estoque":
             return
         start, end = settings.posting_hours_start, settings.posting_hours_end
-        hours = 24 if start == end else (end - start) % 24
+        hours = 24 if start == end else (end - start) % 24 or 24  # 0–24 também é o dia todo
         by_interval = hours * 60 // max(settings.min_minutes_between_posts, 1)
         target = settings.telegram_target_per_group_per_day
         reachable = min(target, settings.max_posts_per_channel_per_day, by_interval)
