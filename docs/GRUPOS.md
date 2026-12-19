@@ -77,7 +77,9 @@ direto.
    **Garantia mínima:** o grupo há mais de `GROUP_MAX_HOURS_WITHOUT_SEARCH` horas
    sem busca (padrão 6), ou que nunca buscou, passa na frente de todos (do mais
    antigo para o mais novo) e busca mesmo com o estoque cheio. Assim, um grupo
-   que nunca acha nada não prende os outros. O log avisa:
+   que nunca acha nada não prende os outros. Quem buscou no ciclo anterior
+   nunca está atrasado: com `CYCLE_INTERVAL_HOURS` de 6 h ou mais, todos
+   passariam do limite em todo ciclo, e a meta deixaria de decidir. O log avisa:
    `📦 Grupo grupo_casa sem busca há mais de 6 h: passa na frente`.
 2. O primeiro grupo sempre recebe até `SEARCHES_PER_CYCLE` buscas (padrão 4).
    Os seguintes também, enquanto o estoque deles estiver abaixo da meta (ou
@@ -87,8 +89,11 @@ direto.
    (`GROUP_SEARCHES`, que começam) e as das categorias que levam a ele, cada
    lista no seu rodízio (seções "Buscas próprias dos grupos" e "Rodízio das
    buscas"). Shopee e Mercado Livre também se alternam quando os dois estão em
-   `DISCOVERY_SOURCES`. Cada busca pede `SEARCH_RESULTS_PER_QUERY` resultados
-   (padrão 50, o máximo da Shopee).
+   `DISCOVERY_SOURCES`, começando pela que o grupo usou há mais tempo. Uma
+   busca já feita no ciclo, por esse ou outro grupo, não roda de novo: a
+   oferta achada já foi para todos os grupos de destino. Se a fonte da vez não
+   tem busca nova, vai a outra; sem nenhuma, o grupo para antes. Cada busca
+   pede `SEARCH_RESULTS_PER_QUERY` resultados (padrão 50, o máximo da Shopee).
 4. Cada resultado passa pelos passos 1 a 3 da próxima seção (histórico de preço,
    filtros, `reclassify` e grupos) e pelo dedup/cooldown de cada grupo. O que
    passa vira **candidata**: uma linha por oferta e grupo de destino, com
@@ -96,7 +101,9 @@ direto.
    afiliado e sem legenda. A mesma oferta achada de novo renova a candidata. O
    grupo de destino pode não ser o da busca: o título decide.
 5. O log de cada grupo:
-   `📦 Grupo grupo_pet: 4 buscas, 23 candidatas novas, estoque 41`.
+   `📦 Grupo grupo_pet: 4 buscas, 23 candidatas novas, estoque 41; +9 para outros grupos`.
+   As candidatas novas e o estoque são do grupo; o fim conta as que as mesmas
+   buscas mandaram para outros grupos (a categoria pet também vai ao Casa).
 
 **Publicação** (laço a cada `STOCK_TICK_SECONDS`, padrão 60):
 
