@@ -268,7 +268,7 @@ class OnDemandJob:
                     continue
             results = []
             try:
-                current, note = await current_offer(self.agent.adapters, offer)
+                current, note, _ = await current_offer(self.agent.adapters, offer)
                 if current is None:
                     out[public_id] = {"title": offer.title[:120], "error": note}
                     continue

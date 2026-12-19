@@ -27,7 +27,10 @@ Publicação (``publish_tick``, laço próprio a cada STOCK_TICK_SECONDS):
   * enquanto o grupo tiver post pendente no Telegram, não cria outro (o
     scheduler ainda respeita MAX_POSTS_PER_CHANNEL_PER_DAY e
     MIN_MINUTES_BETWEEN_POSTS);
-  * na Shopee o preço é conferido de novo antes de publicar (core/price_check.py).
+  * na Shopee o preço é conferido de novo antes de publicar (core/price_check.py);
+  * falha passageira (conferência de preço, link de afiliado ou preparo do post)
+    não descarta a candidata: o grupo espera RETRY_DELAY e tenta de novo. Depois
+    de MAX_FAILURES falhas seguidas da mesma candidata, ela sai do estoque.
 """
 from __future__ import annotations
 
@@ -71,6 +74,9 @@ CANDIDATE = "candidate"
 MAX_RESULTS = {"shopee": 50, "mercadolivre": 100}
 # Candidatas testadas por grupo numa rodada (as barradas são descartadas).
 MAX_TRIES = 5
+# Falha passageira: o grupo espera RETRY_DELAY; a candidata sai depois de MAX_FAILURES seguidas.
+RETRY_DELAY = timedelta(minutes=5)
+MAX_FAILURES = 3
 # app_state: quando o estoque criou o último post do grupo.
 LAST_POST_PREFIX = "stock_last_post:"
 # app_state: início do último ciclo de busca (fora do dry-run).
@@ -125,6 +131,8 @@ async def _write_time(key: str, when: datetime) -> None:
 class StockJob:
     def __init__(self, agent: MarketingAgent):
         self.agent = agent
+        self._retry_at: dict[str, datetime] = {}  # grupo → quando tentar de novo depois de falha passageira
+        self._failures: Counter[int] = Counter()  # candidata → falhas passageiras seguidas
 
     # --- grupos e regras ---
     def categories_for(self, group: str) -> list[str]:
@@ -392,6 +400,8 @@ class StockJob:
         return sent, waiting, pending
 
     async def _publish_group(self, group: str, left: timedelta, last: datetime | None, now: datetime) -> bool:
+        if now < self._retry_at.get(group, rotation.NEVER):
+            return False  # falha passageira há pouco: espera RETRY_DELAY
         sent, waiting, pending = await self._today(settings.telegram_channels[group], now)
         if pending:
             return False  # o scheduler ainda não publicou o anterior
@@ -409,26 +419,46 @@ class StockJob:
                 .limit(MAX_TRIES)
             )).scalars().all()
         for row in rows:
-            if await self._try(row, group, now):
+            outcome = await self._try(row, group, now)
+            if outcome == "ok":
                 await _write_time(f"{LAST_POST_PREFIX}{group}", now)
                 return True
+            if outcome == "retry":
+                self._retry_at[group] = now + RETRY_DELAY
+                return False
         return False
 
-    async def _try(self, row: StockCandidate, group: str, now: datetime) -> bool:
+    async def _try(self, row: StockCandidate, group: str, now: datetime) -> str:
+        """"ok" (post criado), "next" (candidata descartada: tenta a próxima) ou "retry" (falha passageira)."""
         offer = offer_from_json(row.offer)
-        current, note = await current_offer(self.agent.adapters, offer)
+        current, note, transient = await current_offer(self.agent.adapters, offer)
         if current is None:
+            if transient:
+                return await self._failed(row, note, now)
             await self._close(row.id, "discarded", note, now)
-            return False
+            return "next"
         results = await self.agent._process_for_groups(current, row.category, groups=[group], now=now)
         result = results[0] if results else None
         if result is not None and result.ok:
+            self._failures.pop(row.id, None)
             await self._close(row.id, "scheduled", "", now, post_id=result.post_id)
             logger.info(f"📤 Estoque → post {result.post_id} em {group}: {offer.title}")
-            return True
+            return "ok"
         reason = (result.reason if result else None) or self.agent.last_skip_reason or "filtro"
+        if result is not None and result.retry:
+            return await self._failed(row, reason, now)
         await self._close(row.id, "discarded", reason, now)
-        return False
+        return "next"
+
+    async def _failed(self, row: StockCandidate, reason: str, now: datetime) -> str:
+        """Falha passageira: a candidata fica no estoque, até MAX_FAILURES seguidas."""
+        self._failures[row.id] += 1
+        if self._failures[row.id] >= MAX_FAILURES:
+            self._failures.pop(row.id)
+            await self._close(row.id, "discarded", f"{MAX_FAILURES} falhas seguidas: {reason}", now)
+        minutes = int(RETRY_DELAY.total_seconds() // 60)
+        logger.warning(f"📦 Estoque de {row.group}: falha passageira ({reason}); tento de novo em {minutes} min")
+        return "retry"
 
     @staticmethod
     async def _close(row_id: int, status: str, reason: str, now: datetime, post_id: int | None = None) -> None:
