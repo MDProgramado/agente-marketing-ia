@@ -111,6 +111,8 @@ class GroupResult:
     group: str
     post_id: int | None = None
     reason: str | None = None
+    # Falha passageira (link de afiliado ou preparo do post): vale tentar de novo depois.
+    retry: bool = False
 
     @property
     def ok(self) -> bool:
@@ -442,10 +444,11 @@ class MarketingAgent:
                     )
                     result = GroupResult(
                         group, post_id=self.last_post_id, reason=None if ok else (self.last_skip_reason or "filtro"),
+                        retry=not ok and getattr(self, "last_skip_retry", False),
                     )
             except Exception as exc:  # noqa: BLE001 - um grupo não derruba os outros
                 logger.error(f"Erro ao processar {offer.title} para {group}: {type(exc).__name__}: {exc}")
-                result = GroupResult(group, reason=f"erro ao preparar o post ({type(exc).__name__})")
+                result = GroupResult(group, reason=f"erro ao preparar o post ({type(exc).__name__})", retry=True)
             results.append(result)
             if result.ok:
                 seen[group].append((offer.source, offer.item_id, offer.title))
@@ -529,9 +532,12 @@ class MarketingAgent:
             await session.commit()
 
     # --- Processamento de uma única oferta ---
-    def _skip(self, reason: str, offer: Offer) -> bool:
-        """Registra o motivo de não agendar (lido pelo bot do admin no /ml) e retorna False."""
-        self.last_skip_reason = reason
+    def _skip(self, reason: str, offer: Offer, retry: bool = False) -> bool:
+        """Registra o motivo de não agendar (lido pelo bot do admin no /ml) e retorna False.
+
+        ``retry``: falha passageira, não da oferta (o estoque guarda a candidata e tenta depois).
+        """
+        self.last_skip_reason, self.last_skip_retry = reason, retry
         logger.info(f"[SKIP] {reason}: {offer.title}")
         return False
 
@@ -576,7 +582,7 @@ class MarketingAgent:
         Oferta que já chega com cupom (CouponJob) mantém o cupom dela.
         """
         now = now or datetime.now(UTC)
-        self.last_skip_reason, self.last_post_id = None, None
+        self.last_skip_reason, self.last_post_id, self.last_skip_retry = None, None, False
         if offer.deal_kind == "flash":
             remaining = offer.deal_ends_at - now
             if remaining < timedelta(minutes=settings.flash_min_remaining_minutes):
@@ -630,7 +636,7 @@ class MarketingAgent:
             link = await self._resolve_affiliate_link(offer, sub_ids)
             if not link:
                 await self._finish_post(post_id, offer, niche, status="link_refused", sub_ids=sub_ids, now=now)
-                return self._skip("o marketplace recusou o link de afiliado", offer)
+                return self._skip("o marketplace recusou o link de afiliado", offer, retry=True)
 
             copy = await self.caption.generate(offer, tone="entusiasmado")
             try:
@@ -648,10 +654,12 @@ class MarketingAgent:
             # Rascunho nunca fica órfão: um draft parado bloquearia o item para sempre.
             await self._finish_post(post_id, offer, niche, status="failed", sub_ids=sub_ids, now=now)
             logger.error(f"Post {post_id} ({offer.title}) falhou antes de agendar: {type(exc).__name__}: {exc}")
-            return self._skip(f"erro ao preparar o post {post_id}", offer)
+            return self._skip(f"erro ao preparar o post {post_id}", offer, retry=True)
         self.last_post_id = post_id
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
-        await self._queue_whatsapp(offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval")
+        await self._queue_whatsapp(
+            offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval", batchable=not curated,
+        )
         return True
 
     def _whatsapp_channel(self, niche: str) -> str | None:
@@ -661,13 +669,18 @@ class MarketingAgent:
         return f"wa:{niche}" if getattr(self, "whatsapp", None) is not None else None
 
     async def _queue_whatsapp(
-        self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False
+        self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False,
+        batchable: bool = True,
     ) -> int | None:
         """Item do WhatsApp (grupo ou fila assistida): link curto PRÓPRIO (sub_ids "wa").
 
         Com ``held=True`` (post do Telegram aguardando aprovação) o item fica em
         ``wa_held`` e só entra na fila quando o post for aprovado (approve_post);
         rejeição ou expiração do post cancelam o item junto.
+
+        No modo waha, só o item que pode ir em lote ganha a linha do lote
+        (``wa_line``). /ml e cupons (``batchable=False``) e relâmpago saem
+        sozinhos, com foto, sem esperar o lote, como antes do lote existir.
         """
         channel_id = self._whatsapp_channel(niche)
         if channel_id is None:
@@ -690,7 +703,7 @@ class MarketingAgent:
                 try:
                     post.caption = format_offer_whatsapp(offer, copy, link)
                     post.affiliate_link = link
-                    if settings.whatsapp_mode == "waha":
+                    if settings.whatsapp_mode == "waha" and batchable and offer.deal_kind != "flash":
                         post.wa_line = format_offer_line(offer, link)
                 except ExpiredCouponError:
                     post.status = "expired"
@@ -789,7 +802,7 @@ class MarketingAgent:
         if settings.ciclo_modo != "estoque":
             return
         start, end = settings.posting_hours_start, settings.posting_hours_end
-        hours = 24 if start == end else (end - start) % 24
+        hours = 24 if start == end else (end - start) % 24 or 24  # 0–24 também é o dia todo
         by_interval = hours * 60 // max(settings.min_minutes_between_posts, 1)
         target = settings.telegram_target_per_group_per_day
         reachable = min(target, settings.max_posts_per_channel_per_day, by_interval)

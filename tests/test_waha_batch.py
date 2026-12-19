@@ -180,3 +180,59 @@ def test_item_do_grupo_nasce_com_a_linha_do_lote_e_o_score(fresh_db, monkeypatch
     assert (tg.destination, wa.destination) == ("telegram", "whatsapp")
     assert wa.wa_line.startswith("*") and wa.wa_line.endswith(f"👉 {wa.affiliate_link}")
     assert wa.score is not None and wa.score == tg.score
+
+
+# --- /ml, cupom e relâmpago: sozinhos, como antes do lote ---
+
+def test_item_sem_linha_de_lote_sai_sozinho_e_nao_gasta_destaque(batch, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_highlights_per_day", 1)
+    item(1)
+    manual = add(PET, when=NOW - timedelta(minutes=1), score=10)  # /ml: sem linha de lote
+    client = FakeWaha()
+    assert run(make_sink(client).process(NOW)) == 1
+    assert client.images == [(PET, IMAGE, "*legenda*")] and client.texts == []  # não esperou o lote encher
+    assert status_of(manual) == "published" and run(_get(manual)).wa_batch_id is None
+    assert run(wa_state.highlights_since(PET, start_of_local_day(NOW, settings.timezone))) == 0
+
+
+@pytest.mark.parametrize(("curated", "deal_kind", "has_line"), [
+    (False, "regular", True),   # busca e estoque: vai em lote
+    (True, "regular", False),   # /ml e cupom (curated)
+    (False, "flash", False),    # relâmpago não espera o lote
+])
+def test_so_o_item_comum_ganha_a_linha_do_lote(waha, monkeypatch, curated, deal_kind, has_line):  # noqa: F811
+    from sqlmodel import select
+
+    from models.db import ScheduledPost
+    from tests.test_on_demand import offer
+    from tests.test_stock import _agent
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    extra = {"deal_kind": deal_kind, "deal_ends_at": NOW + timedelta(hours=5)} if deal_kind == "flash" else {}
+    agent, _ = _agent()
+    o = offer("1", "Fonte Para Gato Elétrica 2L", **extra)
+    [result] = run(agent._process_for_groups(o, "pet", groups=["grupo_pet"], now=NOW, curated=curated))
+    assert result.ok
+
+    async def wa_item():
+        async with AsyncSession(engine) as s:
+            query = select(ScheduledPost).where(ScheduledPost.destination == "whatsapp")
+            return (await s.execute(query)).scalars().one()
+
+    assert bool(run(wa_item()).wa_line) == has_line
+
+
+def test_destaque_conta_a_candidata_renovada_hoje(batch, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_highlights_per_day", 1)
+
+    async def stock():
+        async with AsyncSession(engine) as s:  # achada ontem, renovada hoje pela busca
+            s.add(StockCandidate(source="shopee", item_id="9", group="grupo_pet", category="pet", offer="{}",
+                                 score=99, created_at=NOW - timedelta(days=1), updated_at=NOW - timedelta(hours=1),
+                                 expires_at=NOW + timedelta(hours=20)))
+            await s.commit()
+
+    run(stock())
+    item(1, score=90)
+    client = FakeWaha()
+    assert run(make_sink(client).process(NOW)) == 0  # a 99 do estoque é a melhor do dia: a 90 não é destaque

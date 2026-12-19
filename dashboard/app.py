@@ -22,7 +22,7 @@ from sqlmodel import Session, desc, select
 
 from config.routing import group_label
 from config.settings import create_sync_engine, settings
-from core.operator import STOCK_SEARCH_PREFIX, stock_target
+from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_posts_since
 from models.db import AppState, ProductPerformance, ScheduledPost, SentProduct, StockCandidate, WhatsAppBatch
 
 if not settings.dashboard_password:
@@ -107,10 +107,9 @@ def _stock_by_group(session: Session, now: datetime) -> list[dict]:
         .group_by(StockCandidate.group)
     ).all())
     published = dict(session.exec(
-        select(ScheduledPost.channel_id, func.count(ScheduledPost.id)).where(
-            ScheduledPost.destination == "telegram", ScheduledPost.status == "published",
-            ScheduledPost.posted_at >= day_start,
-        ).group_by(ScheduledPost.channel_id)
+        select(ScheduledPost.channel_id, func.count(ScheduledPost.id))
+        .where(*target_posts_since(day_start))
+        .group_by(ScheduledPost.channel_id)
     ).all())
     searches = {
         row.key[len(STOCK_SEARCH_PREFIX):]: row.value
