@@ -6,15 +6,43 @@ fica em ``MarketingAgent._pick_rule``.
 """
 from __future__ import annotations
 
+import random
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from config.routing import SearchRule
 from config.settings import engine
 from models.db import AppState
 
 PREFIX = "search_rotation:"
+# Busca que nunca rodou: vem antes de todas no rodízio.
+NEVER = datetime.min.replace(tzinfo=UTC)
+
+
+def choose(rules: Iterable[SearchRule], used: dict[str, datetime]) -> SearchRule | None:
+    """A regra da vez: a categoria há mais tempo sem busca e, nela, a busca mais antiga.
+
+    O último uso da categoria é o da sua busca mais recente (nunca buscada vem
+    antes). Empate: sorteio. ``used`` é o último uso por busca (``load``).
+    """
+    by_category: dict[str, list[SearchRule]] = {}
+    for rule in rules:
+        by_category.setdefault(rule.category, []).append(rule)
+    if not by_category:
+        return None
+
+    def last(rule: SearchRule) -> datetime:
+        return used.get(rule.query, NEVER)
+
+    recent = {category: max(map(last, group)) for category, group in by_category.items()}
+    oldest = min(recent.values())
+    category = random.choice(sorted(c for c, when in recent.items() if when == oldest))
+    group = by_category[category]
+    first = min(map(last, group))
+    return random.choice([r for r in group if last(r) == first])
 
 
 def _key(source: str, query: str) -> str:

@@ -68,7 +68,7 @@ VPS, acessado por túnel SSH.
 | `WHATSAPP_ITEM_TTL_HOURS` | 24 | post parado há mais tempo expira |
 | `WHATSAPP_WARMUP_START` | vazio | data (AAAA-MM-DD) em que o número começou a enviar |
 
-Também valem `POSTING_HOURS_START`/`END`. Com `WHATSAPP_WARMUP_START`, vale
+Também vale a janela `PUBLISH_START_HOUR`/`PUBLISH_END_HOUR`. Com `WHATSAPP_WARMUP_START`, vale
 sempre o **menor** entre o configurado e:
 
 | Dias desde o início | Por grupo por dia | Total por dia |

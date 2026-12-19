@@ -4,7 +4,7 @@ import re
 from datetime import date
 from typing import Annotated, Any, Literal
 
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -79,9 +79,11 @@ class Settings(BaseSettings):
     # Frequência de postagem (por canal)
     max_posts_per_channel_per_day: int = 8
     min_minutes_between_posts: int = 60
-    # Janela de postagem no fuso abaixo: [início, fim) em horas (0-24).
-    posting_hours_start: int = 8
-    posting_hours_end: int = 22
+    # Janela de publicação no fuso abaixo: [início, fim) em horas (0-24). Vale
+    # para o Telegram, o estoque (core/stock.py) e o WhatsApp. No .env:
+    # PUBLISH_START_HOUR e PUBLISH_END_HOUR (POSTING_HOURS_* ainda vale, nome antigo).
+    posting_hours_start: int = Field(8, validation_alias=AliasChoices("publish_start_hour", "posting_hours_start"))
+    posting_hours_end: int = Field(23, validation_alias=AliasChoices("publish_end_hour", "posting_hours_end"))
     timezone: str = "America/Sao_Paulo"
     # Posts pendentes há mais que isso viram "expired" (preço pode ter mudado).
     pending_ttl_hours: int = 24
@@ -163,8 +165,29 @@ class Settings(BaseSettings):
     score_weight_discount: float = 0.20
     score_weight_commission: float = 0.10
 
-    # Máximo de produtos agendados por ciclo (os de maior score).
+    # Máximo de produtos agendados por ciclo (os de maior score). Só no CICLO_MODO=direto.
     max_posts_per_cycle: int = 3
+
+    # Ciclo (core/stock.py): "estoque" busca em lote e guarda candidatas por grupo,
+    # que um laço próprio publica aos poucos; "direto" é o ciclo antigo (uma busca
+    # por ciclo, publicada na hora).
+    ciclo_modo: Literal["estoque", "direto"] = "estoque"
+    # Meta de posts por grupo por dia no Telegram (o teto continua sendo
+    # MAX_POSTS_PER_CHANNEL_PER_DAY e o intervalo, MIN_MINUTES_BETWEEN_POSTS).
+    telegram_target_per_group_per_day: int = 30
+    # Buscas por grupo em cada ciclo e no ciclo inteiro (os grupos mais atrasados primeiro).
+    searches_per_cycle: int = 4
+    max_searches_per_cycle: int = 16
+    # Resultados pedidos por busca (a Shopee devolve no máximo 50; o ML, 100).
+    search_results_per_query: int = 50
+    # Candidata no estoque vence depois de N horas.
+    estoque_ttl_hours: int = 24
+    # Rodada do laço que publica o estoque.
+    stock_tick_seconds: int = 60
+
+    # Legenda: "llm" (frase de copy do LLM) ou "template" (só os dados da
+    # oferta, sem LLM: título, preço, desconto, nota e link).
+    legenda_modo: Literal["llm", "template"] = "llm"
 
     # Quase duplicados: títulos com similaridade >= limite (0-1) são pulados,
     # no mesmo ciclo e contra posts do nicho nos últimos N dias.
@@ -269,7 +292,7 @@ class Settings(BaseSettings):
     llm_model: str = "openai/gpt-4o-mini"
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True,
     )
 
     @field_validator("telegram_channels", mode="before")
@@ -287,6 +310,14 @@ class Settings(BaseSettings):
         vazios = sorted(k for k, v in value.items() if not v)
         if vazios:
             raise ValueError(f"TELEGRAM_CHANNELS sem chat_id para {vazios}")
+        return value
+
+    @field_validator("ciclo_modo", "legenda_modo", mode="before")
+    @classmethod
+    def _modo_minusculo(cls, value: Any, info) -> Any:
+        # Vazio no .env é o mesmo que não definir.
+        if isinstance(value, str):
+            return value.strip().lower() or cls.model_fields[info.field_name].default
         return value
 
     @field_validator("whatsapp_mode", mode="before")
@@ -405,7 +436,8 @@ class Settings(BaseSettings):
         "max_posts_per_cycle", "max_posts_per_channel_per_day", "pending_ttl_hours", "approval_ttl_hours",
         "repost_cooldown_days", "price_history_retention_days",
         "whatsapp_max_per_group_per_day", "whatsapp_max_per_day", "whatsapp_item_ttl_hours",
-        "whatsapp_tick_seconds",
+        "whatsapp_tick_seconds", "telegram_target_per_group_per_day", "searches_per_cycle",
+        "max_searches_per_cycle", "search_results_per_query", "estoque_ttl_hours", "stock_tick_seconds",
     )
     @classmethod
     def _positivo(cls, value: int) -> int:

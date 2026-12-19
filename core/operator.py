@@ -18,6 +18,7 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +28,16 @@ from config.routing import GROUPS, resolve_group
 from config.settings import engine, settings
 from core import wa_state
 from core.health import marketplace_errors, problems, published_since
-from models.db import AuditLog, ChannelPause, OnDemandRequest, ProductPerformance, ScheduledPost, WhatsAppBatch
+from models.db import (
+    AppState,
+    AuditLog,
+    ChannelPause,
+    OnDemandRequest,
+    ProductPerformance,
+    ScheduledPost,
+    StockCandidate,
+    WhatsAppBatch,
+)
 from services.coupons import add_coupon as _add_coupon
 from services.coupons import normalize_code
 
@@ -87,6 +97,55 @@ def _iso(dt: datetime | None) -> str | None:
     return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).isoformat()
 
 
+# --- estoque por grupo (core/stock.py grava; aqui só se lê) ---
+# app_state: última busca do estoque por grupo (ISO, UTC).
+STOCK_SEARCH_PREFIX = "stock_group_search:"
+
+
+def stock_target(group: str) -> int:
+    """Meta diária do grupo no Telegram: TELEGRAM_TARGET_PER_GROUP_PER_DAY, até o teto do canal."""
+    return min(settings.telegram_target_per_group_per_day, settings.max_posts_per_channel_per_day)
+
+
+def _local_day_start(now: datetime) -> datetime:
+    local = now.astimezone(ZoneInfo(settings.timezone))
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+
+
+async def stock_by_group(now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """Por grupo com canal: candidatas no estoque, publicadas hoje / meta e a última busca."""
+    now = now or datetime.now(UTC)
+    day_start = _local_day_start(now)
+    async with AsyncSession(engine) as session:
+        stock = dict((await session.execute(
+            select(StockCandidate.group, func.count(StockCandidate.id))
+            .where(StockCandidate.status == "candidate", StockCandidate.expires_at > now)
+            .group_by(StockCandidate.group)
+        )).all())
+        published = dict((await session.execute(
+            select(ScheduledPost.channel_id, func.count(ScheduledPost.id)).where(
+                ScheduledPost.destination == "telegram",
+                ScheduledPost.status == "published",
+                ScheduledPost.posted_at >= day_start,
+            ).group_by(ScheduledPost.channel_id)
+        )).all())
+        searches = {
+            row.key[len(STOCK_SEARCH_PREFIX):]: row.value
+            for row in (await session.execute(
+                select(AppState).where(AppState.key.startswith(STOCK_SEARCH_PREFIX))
+            )).scalars()
+        }
+    return {
+        group: {
+            "candidates": stock.get(group, 0),
+            "published_today": published.get(channel, 0),
+            "target": stock_target(group),
+            "last_search": searches.get(group),
+        }
+        for group, channel in settings.telegram_channels.items()
+    }
+
+
 # --- 1. get_stats ---
 async def get_stats(now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
@@ -135,6 +194,7 @@ async def get_stats(now: datetime | None = None) -> dict[str, Any]:
         "paused_channels": {_niche_name(p.channel_id): _iso(p.paused_until) for p in paused},
         "shopee_consecutive_errors": errors,
         "problems": await problems(now),
+        "stock_by_group": await stock_by_group(now),
     }
 
 

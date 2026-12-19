@@ -72,6 +72,8 @@ class ScheduledPost(SQLModel, table=True):
     parent_post_id: int | None = Field(default=None, index=True)
     # Id da mensagem no grupo do WhatsApp (texto; o do Telegram é inteiro).
     wa_message_id: str | None = None
+    # Score da oferta quando o post nasceu (destaques do WhatsApp, estatísticas).
+    score: int | None = None
 
 
 class WhatsAppBatch(SQLModel, table=True):
@@ -289,3 +291,28 @@ class OnDemandOffer(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now)
     expires_at: datetime = Field(index=True)
     published_at: datetime | None = None
+
+
+class StockCandidate(SQLModel, table=True):
+    """Oferta aprovada pela busca, à espera da vez de publicar no grupo (core/stock.py).
+
+    Uma linha por oferta e grupo de destino. Status: candidate → scheduled (virou
+    post) | discarded (barrada na hora de publicar) | expired (ESTOQUE_TTL_HOURS).
+    Link de afiliado e legenda só nascem na publicação.
+    """
+
+    __tablename__ = "stock_candidate"
+    id: int | None = Field(default=None, primary_key=True)
+    source: str = Field(index=True)
+    item_id: str = Field(index=True)
+    group: str = Field(index=True)
+    category: str
+    offer: str  # JSON da models.offer.Offer
+    score: int = Field(default=0, index=True)
+    price: float | None = None
+    status: str = Field(default="candidate", index=True)
+    reason: str = ""
+    post_id: int | None = None
+    created_at: datetime = Field(default_factory=_now, index=True)
+    updated_at: datetime = Field(default_factory=_now)
+    expires_at: datetime = Field(index=True)

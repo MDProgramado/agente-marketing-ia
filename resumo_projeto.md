@@ -75,6 +75,7 @@ graph TD
 | `core/admin_bot.py` | Comandos do admin no Telegram (`/ml`, `/feito`, `/lotes`, `/cupons`, `/wa_off`...) |
 | `core/wa_state.py` | Kill switch, erros, status da sessão e limites do envio aos grupos do WhatsApp (no banco) |
 | `core/operator.py`, `mcp_server/` | As 8 operações do operador e o servidor MCP (stdio) |
+| `core/stock.py` | Estoque por grupo: o ciclo busca em lote e guarda candidatas; um laço próprio publica aos poucos para bater a meta de cada grupo |
 | `core/on_demand.py` | Executa no agente as buscas e publicações sob demanda pedidas pelo MCP (pedido e resultado no banco) |
 | `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
 | `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
