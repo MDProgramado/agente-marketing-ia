@@ -23,6 +23,7 @@ from sqlmodel import Session, desc, select
 from config.routing import group_label
 from config.settings import create_sync_engine, settings
 from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_posts_since
+from core.scheduler import window_start
 from models.db import AppState, ProductPerformance, ScheduledPost, SentProduct, StockCandidate, WhatsAppBatch
 
 if not settings.dashboard_password:
@@ -97,10 +98,14 @@ def _metrics_by(session: Session, column) -> list[dict]:
 
 
 def _stock_by_group(session: Session, now: datetime) -> list[dict]:
-    """Por grupo com canal: candidatas no estoque, publicadas hoje / meta e a última busca."""
+    """Por grupo com canal: candidatas no estoque, publicadas hoje / meta e a última busca.
+
+    "Hoje" é o dia do agente (``StockJob._today``): desde o início da janela de
+    postagem, não da meia-noite. Numa janela que vira a noite, os posts de antes
+    e de depois da meia-noite somam no mesmo dia.
+    """
     # Datas com fuso (o sqlmodel novo recusa datas sem fuso nas consultas).
-    local = now.astimezone(ZoneInfo(settings.timezone))
-    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    day_start = window_start(now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone)
     stock = dict(session.exec(
         select(StockCandidate.group, func.count(StockCandidate.id))
         .where(StockCandidate.status == "candidate", StockCandidate.expires_at > now.astimezone(UTC))
