@@ -215,7 +215,11 @@ class CaptionService:
         """Retorna uma frase curta de copy. Fallback fixo se o LLM falhar.
 
         O LLM recebe só o nome do produto: nunca preço, desconto, link ou cupom.
+        Com LEGENDA_MODO=template, não chama o LLM: a copy fica vazia e a
+        legenda sai só com os dados da oferta (título, preço, desconto, nota e link).
         """
+        if settings.legenda_modo == "template":
+            return ""
         name = product.title if isinstance(product, Offer) else product.product_name
         source = product.source if isinstance(product, Offer) else "shopee"
         prompt = (
