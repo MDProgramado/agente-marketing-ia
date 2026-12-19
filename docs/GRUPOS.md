@@ -108,7 +108,10 @@ direto.
 **Publicação** (laço a cada `STOCK_TICK_SECONDS`, padrão 60):
 
 1. A meta do grupo é `TELEGRAM_TARGET_PER_GROUP_PER_DAY` (padrão 30), até o
-   teto `MAX_POSTS_PER_CHANNEL_PER_DAY`.
+   teto `MAX_POSTS_PER_CHANNEL_PER_DAY`. Contam os posts normais do Telegram
+   que saíram (ou podem ter saído) desde o início da janela; relâmpago não
+   conta. Numa janela que vira a noite (ex.: 20–02), os posts de antes e de
+   depois da meia-noite somam na mesma meta.
 2. O intervalo do grupo é o tempo que falta na janela
    (`PUBLISH_START_HOUR`–`PUBLISH_END_HOUR`, padrão 8–23 no `TIMEZONE`)
    dividido pelos posts que faltam para a meta. Quando chega a vez, sai a
@@ -127,7 +130,8 @@ direto.
    30 numa janela de 15 h, use `MIN_MINUTES_BETWEEN_POSTS=30` ou menos.
 
 O `get_stats` (MCP) e o dashboard mostram, por grupo, as candidatas no
-estoque, as publicadas hoje contra a meta e a última busca. Com
+estoque, as publicadas hoje contra a meta (contadas como a meta, mas desde a
+meia-noite) e a última busca. Com
 `CICLO_MODO=direto`, volta o ciclo antigo: uma busca por ciclo, publicada na
 hora (até `MAX_POSTS_PER_CYCLE`).
 

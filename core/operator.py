@@ -102,6 +102,23 @@ def _iso(dt: datetime | None) -> str | None:
 STOCK_SEARCH_PREFIX = "stock_group_search:"
 
 
+# O que conta para a meta do estoque: posts normais do Telegram que saíram ou podem
+# ter saído. "flash" é o core.scheduler.FLASH (o Hermes não copia o scheduler).
+TARGET_STATUSES = ("sending", "published", "unknown")
+FLASH_KIND = "flash"
+
+
+def target_posts_since(since: datetime) -> tuple:
+    """Condições dos posts que contam para a meta desde ``since`` (o canal fica com quem chama).
+
+    Usadas pelo estoque, pelo ``get_stats`` e pelo dashboard, para os três contarem igual.
+    """
+    return (
+        ScheduledPost.destination == "telegram", ScheduledPost.deal_kind != FLASH_KIND,
+        ScheduledPost.status.in_(TARGET_STATUSES), ScheduledPost.sending_at >= since,
+    )
+
+
 def stock_target(group: str) -> int:
     """Meta diária do grupo no Telegram: TELEGRAM_TARGET_PER_GROUP_PER_DAY, até o teto do canal."""
     return min(settings.telegram_target_per_group_per_day, settings.max_posts_per_channel_per_day)
@@ -123,11 +140,9 @@ async def stock_by_group(now: datetime | None = None) -> dict[str, dict[str, Any
             .group_by(StockCandidate.group)
         )).all())
         published = dict((await session.execute(
-            select(ScheduledPost.channel_id, func.count(ScheduledPost.id)).where(
-                ScheduledPost.destination == "telegram",
-                ScheduledPost.status == "published",
-                ScheduledPost.posted_at >= day_start,
-            ).group_by(ScheduledPost.channel_id)
+            select(ScheduledPost.channel_id, func.count(ScheduledPost.id))
+            .where(*target_posts_since(day_start))
+            .group_by(ScheduledPost.channel_id)
         )).all())
         searches = {
             row.key[len(STOCK_SEARCH_PREFIX):]: row.value

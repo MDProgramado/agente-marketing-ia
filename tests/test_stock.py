@@ -465,6 +465,28 @@ def test_estatisticas_por_grupo(stock_env, monkeypatch):
     assert stats["grupo_pet"]["published_today"] == 1 and stats["grupo_pet"]["target"] == 30
 
 
+def test_publicadas_hoje_conta_como_a_meta(stock_env, monkeypatch):
+    from core.scheduler import FLASH
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+
+    async def posts():
+        async with AsyncSession(engine) as s:
+            for status, kind in (("published", "regular"), ("unknown", "regular"), ("sending", "regular"),
+                                 ("published", FLASH), ("failed", "regular")):
+                s.add(ScheduledPost(product_name="x", channel_id="-1", niche="grupo_pet", status=status,
+                                    deal_kind=kind, scheduled_time=MORNING, sending_at=MORNING,
+                                    posted_at=MORNING if status == "published" else None))
+            await s.commit()
+
+    run(posts())
+    stats = run(op.get_stats(now=MORNING + timedelta(minutes=1)))["stock_by_group"]
+    # Relâmpago não conta; enviado e incerto contam (como em StockJob._today).
+    assert stats["grupo_pet"]["published_today"] == 3
+    assert run(StockJob._today("-1", MORNING + timedelta(minutes=1)))[0] == 3
+    assert op.FLASH_KIND == FLASH
+
+
 # --- janela e configuração ---
 
 def test_janela_publish_e_nome_antigo(monkeypatch):
@@ -490,6 +512,40 @@ def test_fim_da_janela(local_hour, start, end, hours_left):
     assert window_end(now, start, end, "America/Sao_Paulo") - now == timedelta(hours=hours_left)
 
 
+@pytest.mark.parametrize(("local_hour", "start", "end", "hours_since"), [
+    (8, 8, 23, 0), (22, 8, 23, 14), (23, 20, 2, 3), (1, 20, 2, 5), (5, 0, 0, 5), (5, 0, 24, 5),
+])
+def test_inicio_da_janela(local_hour, start, end, hours_since):
+    from core.scheduler import window_start
+
+    now = datetime(2026, 12, 10, local_hour + 3, 0, tzinfo=UTC) if local_hour + 3 < 24 else \
+        datetime(2026, 12, 11, local_hour + 3 - 24, 0, tzinfo=UTC)
+    assert now - window_start(now, start, end, "America/Sao_Paulo") == timedelta(hours=hours_since)
+
+
+def test_meta_conta_a_janela_que_vira_a_noite_uma_vez(stock_env, monkeypatch):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 10)
+    monkeypatch.setattr(settings, "posting_hours_start", 20)
+    monkeypatch.setattr(settings, "posting_hours_end", 2)
+    evening = MORNING + timedelta(hours=12)  # 20:00 em São Paulo
+
+    async def scenario():
+        for i in range(30):
+            await _put("grupo_pet", str(i + 1), now=evening)
+        _, job = _agent()
+        created, now = [], evening
+        while now < evening + timedelta(hours=6):  # até as 02:00
+            if await job.publish_tick(now=now):
+                created.append(now)
+            await _publish_pending(now)
+            now += timedelta(minutes=5)
+        return created
+
+    created = run(scenario())
+    assert len(created) == 10  # antes e depois da meia-noite somam na mesma meta
+
+
 def test_avisa_meta_inalcancavel(monkeypatch, caplog_loguru):
     from core.agent import MarketingAgent
 
@@ -503,6 +559,10 @@ def test_avisa_meta_inalcancavel(monkeypatch, caplog_loguru):
     assert "inalcançável: no máximo 15" in caplog_loguru.text
     caplog_loguru.stream.truncate(0)
     monkeypatch.setattr(settings, "min_minutes_between_posts", 20)
+    MarketingAgent._warn_unreachable_target()
+    assert "inalcançável" not in caplog_loguru.stream.getvalue()
+    monkeypatch.setattr(settings, "posting_hours_start", 0)
+    monkeypatch.setattr(settings, "posting_hours_end", 24)  # o dia todo, não 0 h
     MarketingAgent._warn_unreachable_target()
     assert "inalcançável" not in caplog_loguru.stream.getvalue()
 
