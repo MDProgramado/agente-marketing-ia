@@ -32,6 +32,7 @@ Publicação (``publish_tick``, laço próprio a cada STOCK_TICK_SECONDS):
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -72,6 +73,8 @@ MAX_RESULTS = {"shopee": 50, "mercadolivre": 100}
 MAX_TRIES = 5
 # app_state: quando o estoque criou o último post do grupo.
 LAST_POST_PREFIX = "stock_last_post:"
+# app_state: início do último ciclo de busca (fora do dry-run).
+LAST_CYCLE_KEY = "stock_last_cycle"
 _COUNTED = ("sending", "published", "unknown")
 
 
@@ -96,6 +99,17 @@ async def _read_times(prefix: str) -> dict[str, datetime]:
         except ValueError:
             continue
     return out
+
+
+async def _read_time(key: str) -> datetime | None:
+    async with AsyncSession(engine) as session:
+        row = await session.get(AppState, key)
+    if row is None:
+        return None
+    try:
+        return _utc(datetime.fromisoformat(row.value))
+    except ValueError:
+        return None
 
 
 async def _write_time(key: str, when: datetime) -> None:
@@ -179,11 +193,15 @@ class StockJob:
             return 0
         stock = await self.stock_counts(now)
         last = await _read_times(STOCK_SEARCH_PREFIX)
+        previous = await _read_time(LAST_CYCLE_KEY)
         order = list(GROUPS)
         limit = timedelta(hours=settings.group_max_hours_without_search)
 
         def overdue(group: str) -> bool:
-            return now - last.get(group, rotation.NEVER) > limit
+            when = last.get(group, rotation.NEVER)
+            # Quem buscou no ciclo anterior não está atrasado: com CYCLE_INTERVAL_HOURS maior ou
+            # igual ao limite, todos estariam em todo ciclo, e a meta deixaria de decidir.
+            return now - when > limit and (previous is None or when < previous)
 
         def priority(group: str) -> tuple:
             ratio, when = stock.get(group, 0) / stock_target(group), last.get(group, rotation.NEVER)
@@ -192,6 +210,7 @@ class StockJob:
 
         groups.sort(key=priority)
         used: dict[str, dict[str, datetime]] = {}
+        searched: set[tuple[str, str]] = set()  # (fonte, busca) já feitas neste ciclo, por qualquer grupo
         budget, total = settings.max_searches_per_cycle, 0
         for index, group in enumerate(groups):
             if budget <= 0:
@@ -201,37 +220,48 @@ class StockJob:
             if overdue(group) and group in last:
                 logger.info(f"📦 Grupo {group} sem busca há mais de {settings.group_max_hours_without_search} h: "
                             "passa na frente")
-            searches, added = await self._fill(group, min(settings.searches_per_cycle, budget), used, now, dry_run)
+            searches, added = await self._fill(
+                group, min(settings.searches_per_cycle, budget), used, searched, now, dry_run,
+            )
             budget -= searches
-            total += added
+            total += sum(added.values())
             stock = await self.stock_counts(now) if not dry_run else stock
-            logger.info(f"📦 Grupo {group}: {searches} buscas, {added} candidatas novas, "
-                        f"estoque {stock.get(group, 0)}")
+            elsewhere = sum(added.values()) - added[group]
+            logger.info(f"📦 Grupo {group}: {searches} buscas, {added[group]} candidatas novas, "
+                        f"estoque {stock.get(group, 0)}" + (f"; +{elsewhere} para outros grupos" if elsewhere else ""))
             if not dry_run:
                 await _write_time(f"{STOCK_SEARCH_PREFIX}{group}", now)
+        if not dry_run:
+            await _write_time(LAST_CYCLE_KEY, now)
         return total
 
     async def _fill(
-        self, group: str, searches: int, used: dict[str, dict[str, datetime]], now: datetime, dry_run: bool,
-    ) -> tuple[int, int]:
+        self, group: str, searches: int, used: dict[str, dict[str, datetime]], searched: set[tuple[str, str]],
+        now: datetime, dry_run: bool,
+    ) -> tuple[int, Counter[str]]:
+        """Até ``searches`` buscas do grupo. Retorna (buscas feitas, candidatas novas por grupo de destino)."""
         sources = self.sources_for(group)
-        pools = {s: (self.own_rules(group, s), self.category_rules(group, s)) for s in sources}
-        turns: dict[str, int] = {}  # por fonte: quantas buscas já foram, a partir da lista que começa
-        done = added = 0
-        for turn in range(searches):
-            source = sources[turn % len(sources)]
+        for source in sources:
             if source not in used:
                 used[source] = await rotation.load(source, now)
-            own, others = pools[source]
-            if source not in turns:
-                # Começa pela lista usada há mais tempo (empate: as buscas próprias). Assim a
-                # alternância continua de um ciclo para o outro mesmo com uma busca por ciclo.
-                turns[source] = 0 if _last_use(own, used[source]) <= _last_use(others, used[source]) else 1
-            use_own = bool(own) and (not others or turns[source] % 2 == 0)
-            turns[source] += 1
-            rule = rotation.oldest(own, used[source]) if use_own else rotation.choose(others, used[source])
-            if rule is None:
-                continue
+        pools = {s: (self.own_rules(group, s), self.category_rules(group, s)) for s in sources}
+        # Começa pela fonte que o grupo usou há mais tempo (empate: a ordem de DISCOVERY_SOURCES).
+        sources.sort(key=lambda s: _last_use([*pools[s][0], *pools[s][1]], used[s]))
+        turns: dict[str, int] = {}  # por fonte: quantas buscas já foram, a partir da lista que começa
+        done, added = 0, Counter()
+        for turn in range(searches):
+            # A fonte da vez; se ela não tiver busca nova neste ciclo, a seguinte.
+            picked = next(
+                ((source, rule) for k in range(len(sources))
+                 for source in (sources[(turn + k) % len(sources)],)
+                 for rule in (self._next_rule(source, pools[source], used[source], searched, turns),)
+                 if rule is not None),
+                None,
+            )
+            if picked is None:
+                break  # nada novo para buscar neste ciclo
+            source, rule = picked
+            searched.add((source, rule.query))
             previous = used[source].get(rule.query)
             used[source][rule.query] = now
             when = previous.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m %H:%M") if previous else "nunca"
@@ -243,7 +273,26 @@ class StockJob:
             added += await self._search(source, rule, now, dry_run)
         return done, added
 
-    async def _search(self, source: str, rule: SearchRule, now: datetime, dry_run: bool) -> int:
+    @staticmethod
+    def _next_rule(
+        source: str, pools: tuple[list[SearchRule], list[SearchRule]], used: dict[str, datetime],
+        searched: set[tuple[str, str]], turns: dict[str, int],
+    ) -> SearchRule | None:
+        """A próxima busca da fonte: alterna as próprias do grupo e as das categorias, sem repetir no ciclo."""
+        own_all, others_all = pools
+        if source not in turns:
+            # Começa pela lista usada há mais tempo (empate: as próprias). Assim a alternância
+            # continua de um ciclo para o outro mesmo com uma busca por ciclo.
+            turns[source] = 0 if _last_use(own_all, used) <= _last_use(others_all, used) else 1
+        own = [r for r in own_all if (source, r.query) not in searched]
+        others = [r for r in others_all if (source, r.query) not in searched]
+        if not own and not others:
+            return None
+        use_own = bool(own) and (not others or turns[source] % 2 == 0)
+        turns[source] += 1
+        return rotation.oldest(own, used) if use_own else rotation.choose(others, used)
+
+    async def _search(self, source: str, rule: SearchRule, now: datetime, dry_run: bool) -> Counter[str]:
         from core.agent import min_score_for, score_offer
 
         adapter = self._adapter(source)
@@ -256,14 +305,14 @@ class StockJob:
         except MarketplaceError as exc:
             logger.error(f"Falha ao buscar ofertas ({source}): {exc}")
             await record_marketplace_result(source, ok=False, error=str(exc), code=exc.code)
-            return 0
+            return Counter()
         await record_marketplace_result(source, ok=True)
         if not dry_run:
             # Todo resultado vira observação de preço ANTES de qualquer filtro.
             await record_observations(offers, niche=rule.category, now=now)
         logger.info(f"🔎 {len(offers)} produtos encontrados em '{rule.query}' ({source})")
         offers = self.agent._min_discount(offers, source)
-        added = 0
+        added: Counter[str] = Counter()
         channels = settings.telegram_channels
         for offer in offers:
             score = score_offer(offer)
@@ -281,7 +330,7 @@ class StockJob:
                 if await self.agent._check_memory(priced, group, now):
                     continue
                 if await self._add(offer, category, group, score, now, dry_run):
-                    added += 1
+                    added[group] += 1
         return added
 
     @staticmethod
