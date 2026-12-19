@@ -6,12 +6,16 @@ Ciclo de busca (``run_cycle``, a cada CYCLE_INTERVAL_HOURS):
   * o primeiro sempre recebe até SEARCHES_PER_CYCLE buscas; os seguintes, só
     enquanto o estoque deles estiver abaixo da meta e sobrar orçamento
     (MAX_SEARCHES_PER_CYCLE no ciclo inteiro);
-  * as buscas usam as categorias que levam ao grupo, em rodízio persistente
-    (core/rotation.py), alternando as fontes de DISCOVERY_SOURCES;
+  * as buscas do grupo alternam, em cada fonte, as buscas próprias dele
+    (GROUP_SEARCHES, que começam) e as das categorias que levam a ele, cada lista
+    no seu rodízio persistente (core/rotation.py); as fontes de DISCOVERY_SOURCES
+    também se alternam;
   * cada busca grava o histórico de preço e aplica os filtros do ciclo (desconto
     mínimo e AMS da Shopee, Full do ML, score mínimo), o reclassify pelo título
-    e o dedup/cooldown por grupo. A oferta aprovada vira candidata (uma linha por
-    oferta e grupo de destino), sem link de afiliado nem legenda.
+    (nas buscas próprias, também ``group_search_category``: título claramente de
+    pet ou de bebê vai para o grupo desse público) e o dedup/cooldown por grupo.
+    A oferta aprovada vira candidata (uma linha por oferta e grupo de destino,
+    que pode não ser o grupo da busca), sem link de afiliado nem legenda.
 
 Publicação (``publish_tick``, laço próprio a cada STOCK_TICK_SECONDS):
   * para cada grupo, o intervalo é o tempo que falta na janela dividido pelos
@@ -35,7 +39,15 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from config.routing import CATEGORIES, GROUPS, SEARCH_RULES, SearchRule, reclassify
+from config.routing import (
+    CATEGORIES,
+    GROUP_SEARCH_RULES,
+    GROUPS,
+    SEARCH_RULES,
+    SearchRule,
+    group_search_category,
+    reclassify,
+)
 from config.settings import engine, settings
 from core import rotation
 from core.health import record_marketplace_result
@@ -59,6 +71,11 @@ MAX_TRIES = 5
 # app_state: quando o estoque criou o último post do grupo.
 LAST_POST_PREFIX = "stock_last_post:"
 _COUNTED = ("sending", "published", "unknown")
+
+
+def _last_use(rules: list[SearchRule], used: dict[str, datetime]) -> datetime:
+    """Uso mais recente de uma lista de buscas (nunca usada: ``rotation.NEVER``)."""
+    return max((used.get(r.query, rotation.NEVER) for r in rules), default=rotation.NEVER)
 
 
 def _utc(dt: datetime | None) -> datetime | None:
@@ -99,9 +116,19 @@ class StockJob:
         active = self.agent.active_categories()
         return [key for key, cat in CATEGORIES.items() if group in cat.groups and key in active]
 
-    def rules_for(self, group: str, source: str) -> list[SearchRule]:
+    def own_rules(self, group: str, source: str) -> list[SearchRule]:
+        """Buscas próprias do grupo (GROUP_SEARCHES) na fonte, se a categoria-base estiver ativa."""
         categories = set(self.categories_for(group))
-        return [r for r in SEARCH_RULES if r.source == source and r.category in categories]
+        return [r for r in GROUP_SEARCH_RULES.get(group, ()) if r.source == source and r.category in categories]
+
+    def category_rules(self, group: str, source: str) -> list[SearchRule]:
+        """Buscas das categorias que levam ao grupo, menos as que já são buscas próprias dele."""
+        categories = set(self.categories_for(group))
+        own = {r.query for r in self.own_rules(group, source)}
+        return [r for r in SEARCH_RULES if r.source == source and r.category in categories and r.query not in own]
+
+    def rules_for(self, group: str, source: str) -> list[SearchRule]:
+        return self.own_rules(group, source) + self.category_rules(group, source)
 
     def sources_for(self, group: str) -> list[str]:
         """Fontes de DISCOVERY_SOURCES com busca para o grupo, na ordem configurada."""
@@ -173,18 +200,28 @@ class StockJob:
         self, group: str, searches: int, used: dict[str, dict[str, datetime]], now: datetime, dry_run: bool,
     ) -> tuple[int, int]:
         sources = self.sources_for(group)
+        pools = {s: (self.own_rules(group, s), self.category_rules(group, s)) for s in sources}
+        turns: dict[str, int] = {}  # por fonte: quantas buscas já foram, a partir da lista que começa
         done = added = 0
         for turn in range(searches):
             source = sources[turn % len(sources)]
             if source not in used:
                 used[source] = await rotation.load(source, now)
-            rule = rotation.choose(self.rules_for(group, source), used[source])
+            own, others = pools[source]
+            if source not in turns:
+                # Começa pela lista usada há mais tempo (empate: as buscas próprias). Assim a
+                # alternância continua de um ciclo para o outro mesmo com uma busca por ciclo.
+                turns[source] = 0 if _last_use(own, used[source]) <= _last_use(others, used[source]) else 1
+            use_own = bool(own) and (not others or turns[source] % 2 == 0)
+            turns[source] += 1
+            rule = rotation.oldest(own, used[source]) if use_own else rotation.choose(others, used[source])
             if rule is None:
                 continue
             previous = used[source].get(rule.query)
             used[source][rule.query] = now
             when = previous.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m %H:%M") if previous else "nunca"
-            logger.info(f"🔁 Rodízio: {rule.category} / {rule.query} (última vez: {when})")
+            label = f"busca do {group}" if rule.group else rule.category
+            logger.info(f"🔁 Rodízio: {label} / {rule.query} (última vez: {when})")
             if not dry_run:
                 await rotation.mark(source, rule.query, now)  # antes: uma busca que falha também passa a vez
             done += 1
@@ -217,7 +254,10 @@ class StockJob:
             score = score_offer(offer)
             if score < min_score_for(offer) or not offer.image or not offer.link_product:
                 continue
-            category = reclassify(rule.category, offer.title, channels)
+            if rule.group:
+                category = group_search_category(rule.group, rule.category, offer.title, channels)
+            else:
+                category = reclassify(rule.category, offer.title, channels)
             groups = self.agent.target_groups(category, offer)
             if not groups:
                 continue

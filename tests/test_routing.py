@@ -711,3 +711,57 @@ def test_shampoo_e_condicionador_nao_levam_outra_busca_a_beleza(category, title)
 ])
 def test_shampoo_pelo_titulo(title, category):
     assert routing.category_for_title(title, GROUPS) == category
+
+
+# --- buscas próprias dos grupos (GROUP_SEARCHES) ---
+
+def test_todo_grupo_tem_buscas_proprias_com_categoria_que_leva_a_ele():
+    assert set(routing.GROUP_SEARCHES) == set(GROUPS) == set(routing.GROUP_MAIN_CATEGORY)
+    for group, rules in routing.GROUP_SEARCH_RULES.items():
+        assert [r.query for r in rules if r.source == "shopee"] == list(routing.GROUP_SEARCHES[group]["shopee"])
+        for rule in rules:
+            assert rule.group == group and group in CATEGORIES[rule.category].groups, rule
+
+
+@pytest.mark.parametrize(("group", "query", "category"), [
+    (MULHER, "secador de cabelo", "beleza"),       # a mesma busca da categoria
+    (TECNOLOGIA, "ssd", "informatica"),            # contida em "ssd nvme"
+    (MULHER, "legging", "moda"),                   # refino da moda pelo título ("legging*")
+    (HOMEM, "chuteira", "esporte"),
+    (MATERNIDADE_AUTO, "fralda", "maternidade"),   # em nenhuma categoria: a principal do grupo
+    (MATERNIDADE_AUTO, "bebê conforto", "automotivo_bebe"),
+    (CASA, "toalha de banho", "casa"),
+    (ELETRODOMESTICOS, "sanduicheira", "eletrodomesticos"),
+])
+def test_categoria_base_das_buscas_do_grupo(group, query, category):
+    [rule] = [r for r in routing.GROUP_SEARCH_RULES[group] if r.query == query]
+    assert rule.category == category
+
+
+_TODOS = dict.fromkeys(GROUPS, "-1")
+
+
+@pytest.mark.parametrize(("group", "category", "title", "final"), [
+    # Título claramente de pet na busca do Babys: vai para o pet.
+    (MATERNIDADE_AUTO, "maternidade", "Fralda Descartável Higiênica para Cães Machos Tamanho M", "pet"),
+    (CASA, "casa", "Cama para Cachorro Grande Lavável", "pet"),
+    # Título de bebê na busca do Pets: vai para a maternidade.
+    (PET, "pet", "Banheira Bebê Dobrável com Termômetro", "maternidade"),
+    # Também do público do grupo da busca: fica.
+    (MATERNIDADE_AUTO, "maternidade", "Mamadeira Bebê Estampa Gatinho 240ml", "maternidade"),
+    (MATERNIDADE_AUTO, "maternidade", "Fralda Pampers Confort Sec Tamanho G 60 Unidades", "maternidade"),
+    # "pet", "dog" e "gato*" sozinhos não decidem.
+    (MULHER, "beleza", "Garrafa Pet Squeeze 2L", "beleza"),
+    (ELETRODOMESTICOS, "eletrodomesticos", "Máquina de Hot Dog Elétrica", "eletrodomesticos"),
+    (HOMEM, "fitness", "Garrafa Gatorade 1L Academia", "fitness"),
+    # O reclassify continua valendo: keyword inteira de outra categoria.
+    (MATERNIDADE_AUTO, "maternidade", "Tapete Higiênico Descartável 30 Unidades", "pet"),
+])
+def test_categoria_da_oferta_da_busca_do_grupo(group, category, title, final):
+    assert routing.group_search_category(group, category, title, _TODOS) == final
+
+
+def test_publico_sem_canal_nao_tira_a_oferta_do_grupo_da_busca():
+    title = "Fralda Descartável Higiênica para Cães Machos Tamanho M"
+    channels = {MATERNIDADE_AUTO: "-1"}
+    assert routing.group_search_category(MATERNIDADE_AUTO, "maternidade", title, channels) == "maternidade"

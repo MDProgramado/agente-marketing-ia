@@ -11,11 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 import core.operator as op
-from config.routing import CATEGORIES, GROUPS
+from config.routing import GROUP_SEARCHES, GROUPS
 from config.settings import engine, settings
 from core import rotation
 from core.on_demand import offer_to_json
-from core.stock import StockJob
+from core.stock import StockJob, _read_times
 from models.db import AppState, ScheduledPost, SentProduct, StockCandidate
 from tests.test_agent_dry_run import _make_agent
 from tests.test_on_demand import FakeML, FakeShopee, offer
@@ -99,7 +99,8 @@ def test_escolhe_o_grupo_mais_atrasado(stock_env, monkeypatch):
     _, job = _agent(shopee)
     run(job.run_cycle(now=MORNING))
     assert len(shopee.keywords) == 2
-    assert set(shopee.keywords) <= set(CATEGORIES["pet"].shopee)
+    assert set(shopee.keywords) <= {r.query for r in job.rules_for("grupo_pet", "shopee")}
+    assert set(run(_read_times(op.STOCK_SEARCH_PREFIX))) == {"grupo_pet"}
 
 
 def test_empate_vai_para_o_grupo_ha_mais_tempo_sem_busca(stock_env, monkeypatch):
@@ -117,7 +118,8 @@ def test_empate_vai_para_o_grupo_ha_mais_tempo_sem_busca(stock_env, monkeypatch)
     shopee = FakeShopee([])
     _, job = _agent(shopee)
     run(job.run_cycle(now=MORNING + timedelta(hours=1)))
-    assert shopee.keywords and shopee.keywords[0] in CATEGORIES["eletrodomesticos"].shopee
+    eletro = {r.query for r in job.rules_for("grupo_eletrodomesticos", "shopee")}
+    assert shopee.keywords and shopee.keywords[0] in eletro
 
 
 def test_busca_vira_candidata_por_grupo_sem_publicar(stock_env, caplog_loguru):
@@ -154,6 +156,9 @@ def test_rodizio_persistente_dentro_do_grupo(stock_env, monkeypatch):
         run(job.run_cycle(now=MORNING + timedelta(hours=i)))
         seen += shopee.keywords
     assert sorted(seen) == sorted(keywords)
+    # Uma busca por ciclo: a busca do grupo e a da categoria se alternam de um ciclo para o outro.
+    own = set(GROUP_SEARCHES["grupo_pet"]["shopee"])
+    assert [k in own for k in seen] == [i % 2 == 0 for i in range(len(seen))]
 
 
 def test_alterna_shopee_e_mercado_livre(stock_env, monkeypatch):
@@ -210,6 +215,54 @@ def test_filtros_e_dedup_na_busca(stock_env, monkeypatch):
     _, job = _agent(shopee)
     run(job.run_cycle(now=MORNING))
     assert [r.item_id for r in run(_rows(StockCandidate))] == ["1"]
+
+
+# --- buscas próprias dos grupos e garantia mínima ---
+
+def _searched_hours_ago(hours_by_group: dict[str, float], now=MORNING):
+    async def go():
+        async with AsyncSession(engine) as s:
+            for group, hours in hours_by_group.items():
+                s.add(AppState(key=f"{op.STOCK_SEARCH_PREFIX}{group}",
+                               value=(now - timedelta(hours=hours)).isoformat()))
+            await s.commit()
+
+    run(go())
+
+
+def test_ciclo_comeca_pelas_buscas_do_grupo_e_alterna_com_as_categorias(stock_env, monkeypatch, caplog_loguru):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    shopee = FakeShopee([])
+    _, job = _agent(shopee)
+    run(job.run_cycle(now=MORNING))
+    own = set(GROUP_SEARCHES["grupo_pet"]["shopee"])
+    assert [k in own for k in shopee.keywords] == [True, False, True, False]
+    assert not set(shopee.keywords) - {r.query for r in job.rules_for("grupo_pet", "shopee")}
+    assert f"🔁 Rodízio: busca do grupo_pet / {shopee.keywords[0]} (última vez: nunca)" in caplog_loguru.text
+
+
+def test_busca_do_grupo_repetida_na_categoria_roda_uma_vez_so():
+    job = StockJob(_make_agent([])[0])
+    own = {r.query for r in job.own_rules("grupo_pet", "shopee")}
+    others = [r.query for r in job.category_rules("grupo_pet", "shopee")]
+    assert "ração" in own and "ração" not in others and "arranhador para gato" in others
+
+
+def test_busca_do_babys_com_titulo_de_pet_vai_para_o_estoque_do_pets(stock_env, monkeypatch):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1", "grupo_maternidade_auto": "-2"})
+    monkeypatch.setattr(settings, "searches_per_cycle", 1)
+    monkeypatch.setattr(settings, "max_searches_per_cycle", 1)
+    _searched_hours_ago({"grupo_pet": 1})  # neste ciclo só o Babys busca
+    shopee = FakeShopee([
+        offer("1", "Fralda Descartável Higiênica para Cães Machos Tamanho M"),
+        offer("2", "Fralda Pampers Confort Sec Tamanho G 60 Unidades"),
+    ])
+    _, job = _agent(shopee)
+    run(job.run_cycle(now=MORNING))
+    assert shopee.keywords[0] in GROUP_SEARCHES["grupo_maternidade_auto"]["shopee"]
+    rows = run(_rows(StockCandidate))
+    assert {(r.item_id, r.group) for r in rows} == {("1", "grupo_pet"), ("2", "grupo_maternidade_auto")}
+    assert next(r.category for r in rows if r.item_id == "1") == "pet"
 
 
 # --- publicação ---

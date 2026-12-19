@@ -93,7 +93,7 @@ graph TD
 | `services/waha.py` | Cliente HTTP do WAHA (container `waha` do compose, motor GOWS, perfil `waha`); nunca repete um envio |
 | `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
 | `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
-| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias e dos 7 grupos de destino (`routing.py`) |
+| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias, dos 7 grupos de destino e das buscas próprias de cada grupo (`routing.py`) |
 | `dashboard/app.py` | Dashboard FastAPI com HTTP Basic |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
 | `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, grupos do WhatsApp, início no Render |
