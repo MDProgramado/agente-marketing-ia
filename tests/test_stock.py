@@ -248,6 +248,36 @@ def test_busca_do_grupo_repetida_na_categoria_roda_uma_vez_so():
     assert "ração" in own and "ração" not in others and "arranhador para gato" in others
 
 
+def test_cada_grupo_busca_ao_menos_uma_vez_em_7_ciclos(stock_env, monkeypatch):
+    # Um grupo por ciclo. O grupo_pet não acha nada e fica sempre o mais atrasado:
+    # sem a garantia mínima, só ele buscaria.
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 2)
+    monkeypatch.setattr(settings, "searches_per_cycle", 1)
+    monkeypatch.setattr(settings, "max_searches_per_cycle", 1)
+    run(_fill_stock([g for g in GROUPS if g != "grupo_pet"], 2))
+    for i in range(7):
+        _, job = _agent(FakeShopee([]))
+        run(job.run_cycle(now=MORNING + timedelta(hours=i)))
+    assert set(run(_read_times(op.STOCK_SEARCH_PREFIX))) == set(GROUPS)
+
+
+@pytest.mark.parametrize(("casa_hours_ago", "searched"), [(7, "grupo_casa"), (5, "grupo_pet")])
+def test_garantia_minima_vence_o_grupo_mais_atrasado(stock_env, monkeypatch, caplog_loguru, casa_hours_ago,
+                                                      searched):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1", "grupo_casa": "-2"})
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 2)
+    monkeypatch.setattr(settings, "searches_per_cycle", 1)
+    monkeypatch.setattr(settings, "max_searches_per_cycle", 1)
+    monkeypatch.setattr(settings, "group_max_hours_without_search", 6)
+    run(_fill_stock(["grupo_casa"], 2))  # casa com o estoque cheio; pet vazio (o mais atrasado)
+    _searched_hours_ago({"grupo_pet": 1, "grupo_casa": casa_hours_ago})
+    _, job = _agent(FakeShopee([]))
+    run(job.run_cycle(now=MORNING))
+    last = run(_read_times(op.STOCK_SEARCH_PREFIX))
+    assert [g for g, when in last.items() if when == MORNING] == [searched]
+    assert ("sem busca há mais de 6 h" in caplog_loguru.text) == (searched == "grupo_casa")
+
+
 def test_busca_do_babys_com_titulo_de_pet_vai_para_o_estoque_do_pets(stock_env, monkeypatch):
     monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1", "grupo_maternidade_auto": "-2"})
     monkeypatch.setattr(settings, "searches_per_cycle", 1)
