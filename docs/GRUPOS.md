@@ -74,10 +74,15 @@ direto.
 1. Os grupos com canal são ordenados pelo estoque em relação à meta. O mais
    atrasado vem primeiro; no empate, o que está há mais tempo sem busca. Grupo
    sem estoque ganha prioridade no próximo ciclo.
+   **Garantia mínima:** o grupo há mais de `GROUP_MAX_HOURS_WITHOUT_SEARCH` horas
+   sem busca (padrão 6), ou que nunca buscou, passa na frente de todos (do mais
+   antigo para o mais novo) e busca mesmo com o estoque cheio. Assim, um grupo
+   que nunca acha nada não prende os outros. O log avisa:
+   `📦 Grupo grupo_casa sem busca há mais de 6 h: passa na frente`.
 2. O primeiro grupo sempre recebe até `SEARCHES_PER_CYCLE` buscas (padrão 4).
-   Os seguintes também, enquanto o estoque deles estiver abaixo da meta e o
-   ciclo não passar de `MAX_SEARCHES_PER_CYCLE` buscas (padrão 16). Assim, um
-   ciclo enche vários grupos de uma vez.
+   Os seguintes também, enquanto o estoque deles estiver abaixo da meta (ou
+   pela garantia mínima) e o ciclo não passar de `MAX_SEARCHES_PER_CYCLE`
+   buscas (padrão 16). Assim, um ciclo enche vários grupos de uma vez.
 3. Em cada fonte, as buscas do grupo alternam as buscas próprias dele
    (`GROUP_SEARCHES`, que começam) e as das categorias que levam a ele, cada
    lista no seu rodízio (seções "Buscas próprias dos grupos" e "Rodízio das

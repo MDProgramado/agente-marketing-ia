@@ -102,7 +102,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Grupos mais atrasados na meta primeiro;<br/>buscas do grupo e das categorias dele,<br/>em rodízio"]
+    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Grupos sem busca há 6 h e os mais atrasados<br/>na meta primeiro; buscas do grupo e das<br/>categorias dele, em rodízio"]
     B --> C["Busca em lote: keyword na Shopee<br/>ou categoria no ML"]
     C --> D["Grava o preço do dia<br/>no histórico próprio"]
     D --> F["Filtros, categoria pelo título<br/>e grupos de destino"]
@@ -245,6 +245,7 @@ Todas as variáveis, comentadas, estão em [`.env.example`](.env.example). As qu
 | `CICLO_MODO` | `estoque` | `estoque` busca em lote e publica aos poucos; `direto` publica na hora (docs/GRUPOS.md) |
 | `TELEGRAM_TARGET_PER_GROUP_PER_DAY` | `30` | meta de posts por grupo por dia |
 | `SEARCHES_PER_CYCLE`, `MAX_SEARCHES_PER_CYCLE` | `4`, `16` | buscas por grupo e no ciclo inteiro (as próprias do grupo, `GROUP_SEARCHES`, alternam com as das categorias) |
+| `GROUP_MAX_HOURS_WITHOUT_SEARCH` | `6` | grupo sem busca há mais de N horas passa na frente no ciclo |
 | `REPOST_COOLDOWN_DAYS` | `14` | dias sem repetir um produto no grupo, salvo queda real |
 | `DISCOVERY_SOURCES` | `shopee` | fontes em rodízio; `mercadolivre` exige o `ml_service` |
 | `WHATSAPP_ENABLED`, `WHATSAPP_MODE` | `false`, `fila` | liga a fila assistida; o modo `waha` envia direto aos grupos |

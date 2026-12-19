@@ -2,10 +2,12 @@
 
 Ciclo de busca (``run_cycle``, a cada CYCLE_INTERVAL_HOURS):
   * os grupos com canal são ordenados pelo estoque em relação à meta do dia
-    (o mais atrasado primeiro; empate: o que está há mais tempo sem busca);
+    (o mais atrasado primeiro; empate: o que está há mais tempo sem busca). Na
+    frente de todos, os que estão há mais de GROUP_MAX_HOURS_WITHOUT_SEARCH sem
+    busca (ou nunca buscaram), do mais antigo para o mais novo;
   * o primeiro sempre recebe até SEARCHES_PER_CYCLE buscas; os seguintes, só
-    enquanto o estoque deles estiver abaixo da meta e sobrar orçamento
-    (MAX_SEARCHES_PER_CYCLE no ciclo inteiro);
+    enquanto o estoque deles estiver abaixo da meta (ou se estiverem há tempo
+    demais sem busca) e sobrar orçamento (MAX_SEARCHES_PER_CYCLE no ciclo inteiro);
   * as buscas do grupo alternam, em cada fonte, as buscas próprias dele
     (GROUP_SEARCHES, que começam) e as das categorias que levam a ele, cada lista
     no seu rodízio persistente (core/rotation.py); as fontes de DISCOVERY_SOURCES
@@ -178,14 +180,27 @@ class StockJob:
         stock = await self.stock_counts(now)
         last = await _read_times(STOCK_SEARCH_PREFIX)
         order = list(GROUPS)
-        groups.sort(key=lambda g: (stock.get(g, 0) / stock_target(g), last.get(g, rotation.NEVER), order.index(g)))
+        limit = timedelta(hours=settings.group_max_hours_without_search)
+
+        def overdue(group: str) -> bool:
+            return now - last.get(group, rotation.NEVER) > limit
+
+        def priority(group: str) -> tuple:
+            ratio, when = stock.get(group, 0) / stock_target(group), last.get(group, rotation.NEVER)
+            # Garantia mínima: os que estão há tempo demais sem busca vêm antes, do mais antigo.
+            return (0, when, ratio, order.index(group)) if overdue(group) else (1, ratio, when, order.index(group))
+
+        groups.sort(key=priority)
         used: dict[str, dict[str, datetime]] = {}
         budget, total = settings.max_searches_per_cycle, 0
         for index, group in enumerate(groups):
             if budget <= 0:
                 break
-            if index > 0 and stock.get(group, 0) >= stock_target(group):
-                continue  # o mais atrasado sempre busca; os outros, só se precisarem
+            if index > 0 and not overdue(group) and stock.get(group, 0) >= stock_target(group):
+                continue  # o primeiro sempre busca; os outros, só se precisarem
+            if overdue(group) and group in last:
+                logger.info(f"📦 Grupo {group} sem busca há mais de {settings.group_max_hours_without_search} h: "
+                            "passa na frente")
             searches, added = await self._fill(group, min(settings.searches_per_cycle, budget), used, now, dry_run)
             budget -= searches
             total += added

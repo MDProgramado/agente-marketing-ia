@@ -183,6 +183,9 @@ class Settings(BaseSettings):
     # Buscas por grupo em cada ciclo e no ciclo inteiro (os grupos mais atrasados primeiro).
     searches_per_cycle: int = 4
     max_searches_per_cycle: int = 16
+    # Garantia mínima: grupo sem busca há mais de N horas passa na frente no ciclo
+    # e busca mesmo com o estoque cheio.
+    group_max_hours_without_search: int = 6
     # Resultados pedidos por busca (a Shopee devolve no máximo 50; o ML, 100).
     search_results_per_query: int = 50
     # Candidata no estoque vence depois de N horas.
@@ -444,7 +447,7 @@ class Settings(BaseSettings):
         "whatsapp_max_per_group_per_day", "whatsapp_max_per_day", "whatsapp_item_ttl_hours",
         "whatsapp_tick_seconds", "telegram_target_per_group_per_day", "searches_per_cycle",
         "max_searches_per_cycle", "search_results_per_query", "estoque_ttl_hours", "stock_tick_seconds",
-        "whatsapp_batch_size",
+        "whatsapp_batch_size", "group_max_hours_without_search",
     )
     @classmethod
     def _positivo(cls, value: int) -> int:
