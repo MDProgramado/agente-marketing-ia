@@ -74,7 +74,7 @@ from services.sinks.waha_group import WahaGroupSink
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
 from services.telegram import TelegramService
 from services.waha import WahaClient
-from services.whatsapp_format import format_offer_whatsapp
+from services.whatsapp_format import format_offer_line, format_offer_whatsapp
 
 # Espera pelo envio ao WhatsApp em andamento no desligamento. Menor que o
 # stop_grace_period do agente no docker-compose.yml.
@@ -690,6 +690,8 @@ class MarketingAgent:
                 try:
                     post.caption = format_offer_whatsapp(offer, copy, link)
                     post.affiliate_link = link
+                    if settings.whatsapp_mode == "waha":
+                        post.wa_line = format_offer_line(offer, link)
                 except ExpiredCouponError:
                     post.status = "expired"
             await session.commit()
