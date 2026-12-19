@@ -519,3 +519,54 @@ def test_ciclo_modo_direto_usa_o_ciclo_antigo(stock_env, monkeypatch):
     monkeypatch.setattr(settings, "ciclo_modo", "direto")
     run(agent.run_cycle(now=MORNING))
     assert calls == ["direto"] and run(_rows(StockCandidate)) == []
+
+
+# --- falha passageira ---
+
+def test_falha_passageira_na_conferencia_nao_descarta_o_estoque(stock_env, monkeypatch):
+    from services.marketplaces.base import MarketplaceError
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    for i in (1, 2, 3):
+        run(_put("grupo_pet", str(i), score=90 - i, shop_id="9"))
+    shopee, calls = FakeShopee([]), []
+
+    async def down(item_id, shop_id=None):
+        calls.append(item_id)
+        raise MarketplaceError("fora do ar")
+
+    shopee.get_offer = down
+    _, job = _agent(shopee)
+    assert run(job.publish_tick(now=MORNING)) == 0
+    assert run(job.publish_tick(now=MORNING + timedelta(minutes=1))) == 0  # espera 5 min
+    assert calls == ["1"] and {r.status for r in run(_rows(StockCandidate))} == {"candidate"}
+    run(job.publish_tick(now=MORNING + timedelta(minutes=6)))
+    run(job.publish_tick(now=MORNING + timedelta(minutes=12)))  # 3ª falha seguida do item 1
+    rows = run(_rows(StockCandidate))
+    assert [r.status for r in rows] == ["discarded", "candidate", "candidate"] and "3 falhas" in rows[0].reason
+
+    async def back(item_id, shop_id=None):
+        return offer(item_id, _title(int(item_id)), shop_id=shop_id)
+
+    shopee.get_offer = back
+    assert run(job.publish_tick(now=MORNING + timedelta(minutes=18))) == 1
+    assert [r.status for r in run(_rows(StockCandidate))] == ["discarded", "scheduled", "candidate"]
+
+
+def test_falha_passageira_no_link_de_afiliado_nao_descarta(stock_env, monkeypatch):
+    from services.marketplaces.base import MarketplaceError
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    run(_put("grupo_pet", "1"))
+    shopee = FakeShopee([])
+
+    async def refused(o, sub_ids):
+        raise MarketplaceError("fora do ar")
+
+    shopee.make_affiliate_link = refused
+    _, job = _agent(shopee)
+    assert run(job.publish_tick(now=MORNING)) == 0
+    [row] = run(_rows(StockCandidate))
+    assert row.status == "candidate"
+    shopee.make_affiliate_link = FakeShopee([]).make_affiliate_link
+    assert run(job.publish_tick(now=MORNING + timedelta(minutes=6))) == 1

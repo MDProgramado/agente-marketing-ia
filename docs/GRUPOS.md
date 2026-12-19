@@ -116,7 +116,10 @@ direto.
 3. Na hora de publicar, a candidata passa de novo pelo dedup e pelo
    quase-duplicado. Na Shopee, o preço também é conferido de novo: se subiu
    desde a busca, ela é descartada e a próxima é testada. Depois segue o fluxo
-   de sempre (link de afiliado, legenda, Telegram e item do WhatsApp).
+   de sempre (link de afiliado, legenda, Telegram e item do WhatsApp). Uma
+   falha passageira (a conferência do preço, o link de afiliado ou o preparo
+   do post deram erro) não descarta a candidata: o grupo espera 5 min e tenta
+   de novo. Depois de 3 falhas seguidas, a candidata sai do estoque.
 4. Enquanto o grupo tiver post pendente no Telegram, o laço não cria outro. O
    scheduler continua respeitando `MAX_POSTS_PER_CHANNEL_PER_DAY` e
    `MIN_MINUTES_BETWEEN_POSTS`. Se eles não deixam bater a meta, o agente avisa
