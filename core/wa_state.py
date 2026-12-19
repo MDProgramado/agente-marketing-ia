@@ -189,11 +189,15 @@ async def last_by_group() -> dict[str, datetime]:
 
 
 async def highlights_since(channel_id: str, since: datetime) -> int:
-    """Ofertas que saíram sozinhas (fora de lote) no grupo desde ``since``."""
+    """Destaques do grupo desde ``since``: itens de lote (com linha) que saíram sozinhos.
+
+    /ml, cupom e relâmpago (sem linha) também saem sozinhos, mas não gastam destaque.
+    """
     async with AsyncSession(engine) as session:
         return (await session.execute(
             select(func.count(ScheduledPost.id)).where(
                 *IS_GROUP_POST, ScheduledPost.channel_id == channel_id, ScheduledPost.wa_batch_id.is_(None),
+                ScheduledPost.wa_line != "",
                 ScheduledPost.status.in_(COUNTED), ScheduledPost.sending_at >= since,
             )
         )).scalar() or 0

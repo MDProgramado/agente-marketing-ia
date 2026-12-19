@@ -15,7 +15,7 @@ from config.routing import GROUP_SEARCHES, GROUPS
 from config.settings import engine, settings
 from core import rotation
 from core.on_demand import offer_to_json
-from core.stock import StockJob, _read_times
+from core.stock import LAST_CYCLE_KEY, StockJob, _read_times
 from models.db import AppState, ScheduledPost, SentProduct, StockCandidate
 from tests.test_agent_dry_run import _make_agent
 from tests.test_on_demand import FakeML, FakeShopee, offer
@@ -108,10 +108,11 @@ def test_empate_vai_para_o_grupo_ha_mais_tempo_sem_busca(stock_env, monkeypatch)
     monkeypatch.setattr(settings, "max_searches_per_cycle", 1)
 
     async def searched_before():
+        # Ninguém atrasado (todos com busca há menos de 6 h): todos com estoque 0, decide o tempo.
         async with AsyncSession(engine) as s:
             for group in GROUPS:
-                if group != "grupo_eletrodomesticos":
-                    s.add(AppState(key=f"{op.STOCK_SEARCH_PREFIX}{group}", value=MORNING.isoformat()))
+                when = MORNING - timedelta(hours=2) if group == "grupo_eletrodomesticos" else MORNING
+                s.add(AppState(key=f"{op.STOCK_SEARCH_PREFIX}{group}", value=when.isoformat()))
             await s.commit()
 
     run(searched_before())
@@ -167,7 +168,33 @@ def test_alterna_shopee_e_mercado_livre(stock_env, monkeypatch):
     shopee, ml = FakeShopee([]), FakeML([])
     _, job = _agent(shopee, ml)
     run(job.run_cycle(now=MORNING))
-    assert len(shopee.keywords) == 2 and ml.calls == [("categoria", "MLB1071")] * 2
+    # O pet só tem uma categoria no ML: a segunda vez do ML vira busca da Shopee, sem repetir a página.
+    assert len(shopee.keywords) == 3 and ml.calls == [("categoria", "MLB1071")]
+
+
+def test_fonte_que_comeca_alterna_entre_ciclos(stock_env, monkeypatch):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    monkeypatch.setattr(settings, "discovery_sources", ["shopee", "mercadolivre"])
+    monkeypatch.setattr(settings, "searches_per_cycle", 1)
+    sources = []
+    for i in range(4):
+        shopee, ml = FakeShopee([]), FakeML([])
+        _, job = _agent(shopee, ml)
+        run(job.run_cycle(now=MORNING + timedelta(hours=i)))
+        sources += ["shopee"] * len(shopee.keywords) + ["mercadolivre"] * len(ml.calls)
+    assert sources == ["shopee", "mercadolivre", "shopee", "mercadolivre"]
+
+
+def test_a_mesma_busca_nao_roda_duas_vezes_no_ciclo(stock_env, monkeypatch):
+    # O grupo_casa recebe as buscas da categoria pet, que o grupo_pet já fez neste ciclo.
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1", "grupo_casa": "-2"})
+    monkeypatch.setattr(settings, "searches_per_cycle", 100)
+    monkeypatch.setattr(settings, "max_searches_per_cycle", 200)
+    shopee = FakeShopee([])
+    _, job = _agent(shopee)
+    run(job.run_cycle(now=MORNING))
+    every = {r.query for g in ("grupo_pet", "grupo_casa") for r in job.rules_for(g, "shopee")}
+    assert len(shopee.keywords) == len(set(shopee.keywords)) == len(every)
 
 
 def test_grupo_sem_categoria_ativa_nao_trava_o_ciclo(stock_env, monkeypatch):
@@ -276,6 +303,47 @@ def test_garantia_minima_vence_o_grupo_mais_atrasado(stock_env, monkeypatch, cap
     last = run(_read_times(op.STOCK_SEARCH_PREFIX))
     assert [g for g, when in last.items() if when == MORNING] == [searched]
     assert ("sem busca há mais de 6 h" in caplog_loguru.text) == (searched == "grupo_casa")
+
+
+@pytest.mark.parametrize(("full", "max_searches", "searched"), [
+    # Entre os atrasados, o mais antigo (o casa, cheio), não o mais vazio (o mulher).
+    (["grupo_casa", "grupo_pet"], 1, {"grupo_casa"}),
+    # Atrasado busca mesmo cheio, ainda que não seja o primeiro.
+    (["grupo_casa", "grupo_mulher", "grupo_pet"], 2, {"grupo_casa", "grupo_mulher"}),
+])
+def test_atrasados_vao_do_mais_antigo_e_buscam_mesmo_cheios(stock_env, monkeypatch, full, max_searches, searched):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_mulher": "-1", "grupo_casa": "-2", "grupo_pet": "-3"})
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 2)
+    monkeypatch.setattr(settings, "searches_per_cycle", 1)
+    monkeypatch.setattr(settings, "max_searches_per_cycle", max_searches)
+    run(_fill_stock(full, 2))
+    _searched_hours_ago({"grupo_casa": 9, "grupo_mulher": 7, "grupo_pet": 1})
+    _, job = _agent(FakeShopee([]))
+    run(job.run_cycle(now=MORNING))
+    last = run(_read_times(op.STOCK_SEARCH_PREFIX))
+    assert {g for g, when in last.items() if when == MORNING} == searched
+
+
+def test_quem_buscou_no_ciclo_anterior_nao_esta_atrasado(stock_env, monkeypatch):
+    # CYCLE_INTERVAL_HOURS=6: o ciclo anterior foi há mais de 6 h, mas quem buscou nele não
+    # passa na frente nem busca cheio; decide a meta.
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_mulher": "-1", "grupo_casa": "-2", "grupo_pet": "-3"})
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 2)
+    monkeypatch.setattr(settings, "searches_per_cycle", 1)
+    run(_fill_stock(["grupo_casa", "grupo_mulher"], 2))  # o pet está vazio
+    _searched_hours_ago({"grupo_casa": 6.1, "grupo_mulher": 6.1, "grupo_pet": 6.1})
+
+    async def previous_cycle():
+        async with AsyncSession(engine) as s:
+            s.add(AppState(key=LAST_CYCLE_KEY, value=(MORNING - timedelta(hours=6.1)).isoformat()))
+            await s.commit()
+
+    run(previous_cycle())
+    _, job = _agent(FakeShopee([]))
+    run(job.run_cycle(now=MORNING))
+    last = run(_read_times(op.STOCK_SEARCH_PREFIX))
+    assert {g for g, when in last.items() if when == MORNING} == {"grupo_pet"}
+    assert run(_read_times(LAST_CYCLE_KEY)) == {"": MORNING}
 
 
 def test_busca_do_babys_com_titulo_de_pet_vai_para_o_estoque_do_pets(stock_env, monkeypatch):
@@ -397,6 +465,28 @@ def test_estatisticas_por_grupo(stock_env, monkeypatch):
     assert stats["grupo_pet"]["published_today"] == 1 and stats["grupo_pet"]["target"] == 30
 
 
+def test_publicadas_hoje_conta_como_a_meta(stock_env, monkeypatch):
+    from core.scheduler import FLASH
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+
+    async def posts():
+        async with AsyncSession(engine) as s:
+            for status, kind in (("published", "regular"), ("unknown", "regular"), ("sending", "regular"),
+                                 ("published", FLASH), ("failed", "regular")):
+                s.add(ScheduledPost(product_name="x", channel_id="-1", niche="grupo_pet", status=status,
+                                    deal_kind=kind, scheduled_time=MORNING, sending_at=MORNING,
+                                    posted_at=MORNING if status == "published" else None))
+            await s.commit()
+
+    run(posts())
+    stats = run(op.get_stats(now=MORNING + timedelta(minutes=1)))["stock_by_group"]
+    # Relâmpago não conta; enviado e incerto contam (como em StockJob._today).
+    assert stats["grupo_pet"]["published_today"] == 3
+    assert run(StockJob._today("-1", MORNING + timedelta(minutes=1)))[0] == 3
+    assert op.FLASH_KIND == FLASH
+
+
 # --- janela e configuração ---
 
 def test_janela_publish_e_nome_antigo(monkeypatch):
@@ -422,6 +512,40 @@ def test_fim_da_janela(local_hour, start, end, hours_left):
     assert window_end(now, start, end, "America/Sao_Paulo") - now == timedelta(hours=hours_left)
 
 
+@pytest.mark.parametrize(("local_hour", "start", "end", "hours_since"), [
+    (8, 8, 23, 0), (22, 8, 23, 14), (23, 20, 2, 3), (1, 20, 2, 5), (5, 0, 0, 5), (5, 0, 24, 5),
+])
+def test_inicio_da_janela(local_hour, start, end, hours_since):
+    from core.scheduler import window_start
+
+    now = datetime(2026, 12, 10, local_hour + 3, 0, tzinfo=UTC) if local_hour + 3 < 24 else \
+        datetime(2026, 12, 11, local_hour + 3 - 24, 0, tzinfo=UTC)
+    assert now - window_start(now, start, end, "America/Sao_Paulo") == timedelta(hours=hours_since)
+
+
+def test_meta_conta_a_janela_que_vira_a_noite_uma_vez(stock_env, monkeypatch):
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    monkeypatch.setattr(settings, "telegram_target_per_group_per_day", 10)
+    monkeypatch.setattr(settings, "posting_hours_start", 20)
+    monkeypatch.setattr(settings, "posting_hours_end", 2)
+    evening = MORNING + timedelta(hours=12)  # 20:00 em São Paulo
+
+    async def scenario():
+        for i in range(30):
+            await _put("grupo_pet", str(i + 1), now=evening)
+        _, job = _agent()
+        created, now = [], evening
+        while now < evening + timedelta(hours=6):  # até as 02:00
+            if await job.publish_tick(now=now):
+                created.append(now)
+            await _publish_pending(now)
+            now += timedelta(minutes=5)
+        return created
+
+    created = run(scenario())
+    assert len(created) == 10  # antes e depois da meia-noite somam na mesma meta
+
+
 def test_avisa_meta_inalcancavel(monkeypatch, caplog_loguru):
     from core.agent import MarketingAgent
 
@@ -435,6 +559,10 @@ def test_avisa_meta_inalcancavel(monkeypatch, caplog_loguru):
     assert "inalcançável: no máximo 15" in caplog_loguru.text
     caplog_loguru.stream.truncate(0)
     monkeypatch.setattr(settings, "min_minutes_between_posts", 20)
+    MarketingAgent._warn_unreachable_target()
+    assert "inalcançável" not in caplog_loguru.stream.getvalue()
+    monkeypatch.setattr(settings, "posting_hours_start", 0)
+    monkeypatch.setattr(settings, "posting_hours_end", 24)  # o dia todo, não 0 h
     MarketingAgent._warn_unreachable_target()
     assert "inalcançável" not in caplog_loguru.stream.getvalue()
 
@@ -451,3 +579,54 @@ def test_ciclo_modo_direto_usa_o_ciclo_antigo(stock_env, monkeypatch):
     monkeypatch.setattr(settings, "ciclo_modo", "direto")
     run(agent.run_cycle(now=MORNING))
     assert calls == ["direto"] and run(_rows(StockCandidate)) == []
+
+
+# --- falha passageira ---
+
+def test_falha_passageira_na_conferencia_nao_descarta_o_estoque(stock_env, monkeypatch):
+    from services.marketplaces.base import MarketplaceError
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    for i in (1, 2, 3):
+        run(_put("grupo_pet", str(i), score=90 - i, shop_id="9"))
+    shopee, calls = FakeShopee([]), []
+
+    async def down(item_id, shop_id=None):
+        calls.append(item_id)
+        raise MarketplaceError("fora do ar")
+
+    shopee.get_offer = down
+    _, job = _agent(shopee)
+    assert run(job.publish_tick(now=MORNING)) == 0
+    assert run(job.publish_tick(now=MORNING + timedelta(minutes=1))) == 0  # espera 5 min
+    assert calls == ["1"] and {r.status for r in run(_rows(StockCandidate))} == {"candidate"}
+    run(job.publish_tick(now=MORNING + timedelta(minutes=6)))
+    run(job.publish_tick(now=MORNING + timedelta(minutes=12)))  # 3ª falha seguida do item 1
+    rows = run(_rows(StockCandidate))
+    assert [r.status for r in rows] == ["discarded", "candidate", "candidate"] and "3 falhas" in rows[0].reason
+
+    async def back(item_id, shop_id=None):
+        return offer(item_id, _title(int(item_id)), shop_id=shop_id)
+
+    shopee.get_offer = back
+    assert run(job.publish_tick(now=MORNING + timedelta(minutes=18))) == 1
+    assert [r.status for r in run(_rows(StockCandidate))] == ["discarded", "scheduled", "candidate"]
+
+
+def test_falha_passageira_no_link_de_afiliado_nao_descarta(stock_env, monkeypatch):
+    from services.marketplaces.base import MarketplaceError
+
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-1"})
+    run(_put("grupo_pet", "1"))
+    shopee = FakeShopee([])
+
+    async def refused(o, sub_ids):
+        raise MarketplaceError("fora do ar")
+
+    shopee.make_affiliate_link = refused
+    _, job = _agent(shopee)
+    assert run(job.publish_tick(now=MORNING)) == 0
+    [row] = run(_rows(StockCandidate))
+    assert row.status == "candidate"
+    shopee.make_affiliate_link = FakeShopee([]).make_affiliate_link
+    assert run(job.publish_tick(now=MORNING + timedelta(minutes=6))) == 1

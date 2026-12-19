@@ -80,6 +80,22 @@ def window_end(now: datetime, start: int, end: int, tz: str) -> datetime:
     return end_today.astimezone(UTC)
 
 
+def window_start(now: datetime, start: int, end: int, tz: str) -> datetime:
+    """Início (UTC) da janela de postagem em que ``now`` está (supõe ``now`` dentro dela).
+
+    Janela que vira a noite (start > end) começou no dia anterior quando ``now``
+    já passou da meia-noite; start == end (o dia todo) começa à meia-noite local.
+    """
+    local = now.astimezone(ZoneInfo(tz))
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if start == end:
+        return midnight.astimezone(UTC)
+    begin = midnight + timedelta(hours=start)
+    if start > end and local.hour < end:
+        begin -= timedelta(days=1)
+    return begin.astimezone(UTC)
+
+
 def start_of_local_day(now: datetime, tz: str) -> datetime:
     local = now.astimezone(ZoneInfo(tz))
     return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)

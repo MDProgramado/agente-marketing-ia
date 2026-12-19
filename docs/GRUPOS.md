@@ -77,7 +77,9 @@ direto.
    **Garantia mínima:** o grupo há mais de `GROUP_MAX_HOURS_WITHOUT_SEARCH` horas
    sem busca (padrão 6), ou que nunca buscou, passa na frente de todos (do mais
    antigo para o mais novo) e busca mesmo com o estoque cheio. Assim, um grupo
-   que nunca acha nada não prende os outros. O log avisa:
+   que nunca acha nada não prende os outros. Quem buscou no ciclo anterior
+   nunca está atrasado: com `CYCLE_INTERVAL_HOURS` de 6 h ou mais, todos
+   passariam do limite em todo ciclo, e a meta deixaria de decidir. O log avisa:
    `📦 Grupo grupo_casa sem busca há mais de 6 h: passa na frente`.
 2. O primeiro grupo sempre recebe até `SEARCHES_PER_CYCLE` buscas (padrão 4).
    Os seguintes também, enquanto o estoque deles estiver abaixo da meta (ou
@@ -87,8 +89,11 @@ direto.
    (`GROUP_SEARCHES`, que começam) e as das categorias que levam a ele, cada
    lista no seu rodízio (seções "Buscas próprias dos grupos" e "Rodízio das
    buscas"). Shopee e Mercado Livre também se alternam quando os dois estão em
-   `DISCOVERY_SOURCES`. Cada busca pede `SEARCH_RESULTS_PER_QUERY` resultados
-   (padrão 50, o máximo da Shopee).
+   `DISCOVERY_SOURCES`, começando pela que o grupo usou há mais tempo. Uma
+   busca já feita no ciclo, por esse ou outro grupo, não roda de novo: a
+   oferta achada já foi para todos os grupos de destino. Se a fonte da vez não
+   tem busca nova, vai a outra; sem nenhuma, o grupo para antes. Cada busca
+   pede `SEARCH_RESULTS_PER_QUERY` resultados (padrão 50, o máximo da Shopee).
 4. Cada resultado passa pelos passos 1 a 3 da próxima seção (histórico de preço,
    filtros, `reclassify` e grupos) e pelo dedup/cooldown de cada grupo. O que
    passa vira **candidata**: uma linha por oferta e grupo de destino, com
@@ -96,12 +101,17 @@ direto.
    afiliado e sem legenda. A mesma oferta achada de novo renova a candidata. O
    grupo de destino pode não ser o da busca: o título decide.
 5. O log de cada grupo:
-   `📦 Grupo grupo_pet: 4 buscas, 23 candidatas novas, estoque 41`.
+   `📦 Grupo grupo_pet: 4 buscas, 23 candidatas novas, estoque 41; +9 para outros grupos`.
+   As candidatas novas e o estoque são do grupo; o fim conta as que as mesmas
+   buscas mandaram para outros grupos (a categoria pet também vai ao Casa).
 
 **Publicação** (laço a cada `STOCK_TICK_SECONDS`, padrão 60):
 
 1. A meta do grupo é `TELEGRAM_TARGET_PER_GROUP_PER_DAY` (padrão 30), até o
-   teto `MAX_POSTS_PER_CHANNEL_PER_DAY`.
+   teto `MAX_POSTS_PER_CHANNEL_PER_DAY`. Contam os posts normais do Telegram
+   que saíram (ou podem ter saído) desde o início da janela; relâmpago não
+   conta. Numa janela que vira a noite (ex.: 20–02), os posts de antes e de
+   depois da meia-noite somam na mesma meta.
 2. O intervalo do grupo é o tempo que falta na janela
    (`PUBLISH_START_HOUR`–`PUBLISH_END_HOUR`, padrão 8–23 no `TIMEZONE`)
    dividido pelos posts que faltam para a meta. Quando chega a vez, sai a
@@ -109,7 +119,10 @@ direto.
 3. Na hora de publicar, a candidata passa de novo pelo dedup e pelo
    quase-duplicado. Na Shopee, o preço também é conferido de novo: se subiu
    desde a busca, ela é descartada e a próxima é testada. Depois segue o fluxo
-   de sempre (link de afiliado, legenda, Telegram e item do WhatsApp).
+   de sempre (link de afiliado, legenda, Telegram e item do WhatsApp). Uma
+   falha passageira (a conferência do preço, o link de afiliado ou o preparo
+   do post deram erro) não descarta a candidata: o grupo espera 5 min e tenta
+   de novo. Depois de 3 falhas seguidas, a candidata sai do estoque.
 4. Enquanto o grupo tiver post pendente no Telegram, o laço não cria outro. O
    scheduler continua respeitando `MAX_POSTS_PER_CHANNEL_PER_DAY` e
    `MIN_MINUTES_BETWEEN_POSTS`. Se eles não deixam bater a meta, o agente avisa
@@ -117,7 +130,8 @@ direto.
    30 numa janela de 15 h, use `MIN_MINUTES_BETWEEN_POSTS=30` ou menos.
 
 O `get_stats` (MCP) e o dashboard mostram, por grupo, as candidatas no
-estoque, as publicadas hoje contra a meta e a última busca. Com
+estoque, as publicadas hoje contra a meta (contadas como a meta, mas desde a
+meia-noite) e a última busca. Com
 `CICLO_MODO=direto`, volta o ciclo antigo: uma busca por ciclo, publicada na
 hora (até `MAX_POSTS_PER_CYCLE`).
 
@@ -148,13 +162,19 @@ entram). Elas valem só no estoque.
   (`search_rotation:<fonte>:<busca>`).
 - **Título de outro grupo.** A oferta passa pelo `reclassify` e pelos refinos,
   como nas buscas das categorias. As buscas dos grupos são mais genéricas, então
-  um título claramente de pet (cachorro, cão, gato, filhote, pets) ou de bebê
-  (bebê, recém-nascido) vai para a categoria desse público:
+  um título claramente de pet ou de bebê vai para a categoria desse público:
   "Fralda Descartável para Cães", da busca "fralda" do Babys, vai para o
-  estoque do Pets. Fica no grupo da busca se o título também for do público
-  dele ("Mamadeira Bebê Estampa Gatinho"), se a categoria já levar ao grupo do
-  público ou se esse grupo não tiver canal. "pet", "dog" e "cat" sozinhos não
-  decidem (garrafa PET, hot dog, Caterpillar).
+  estoque do Pets.
+  - Decidem: cão, cães, filhote, felino, canino, pets, "para cachorro", "para
+    gato", "cães e gatos"; bebê, recém-nascido.
+  - Não decidem: gato, gatinho e cachorro sozinhos (estampa, "Orelha de Gato"),
+    "cachorro quente", "pet" (garrafa PET), "dog" (hot dog), "cat"
+    (Caterpillar) e "infantil".
+  - Fica no grupo da busca se o título também for do público dele ("Mamadeira
+    Bebê Estampa Gatinho"), se for dos dois públicos ou se a categoria já levar
+    ao grupo do público. Se o grupo do público não tiver canal, vale o
+    roteamento normal: o pet também vai ao Casa; sem nenhum canal, a oferta fica
+    de fora.
 - O log mostra a busca do grupo:
   `🔁 Rodízio: busca do grupo_pet / ração (última vez: nunca)`.
 
