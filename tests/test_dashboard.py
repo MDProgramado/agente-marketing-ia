@@ -5,6 +5,7 @@ import asyncio
 import base64
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -109,3 +110,42 @@ def test_dashboard_mostra_o_estoque_por_grupo(fresh_db, monkeypatch):
     assert r.status_code == 200
     assert "Estoque por grupo" in r.text and "Promo dos Pets" in r.text
     assert '<td class="num">3</td>' in r.text and "0 / 30" in r.text and "nunca" in r.text
+
+
+@pytest.mark.parametrize(("now_local", "expected"), [
+    # Janela 18–02 em São Paulo. A meia-noite contaria 3, 1 e 1.
+    (datetime(2026, 12, 10, 23, 45), 2),  # 20:00 e 23:30 (17:00 é de antes da janela)
+    (datetime(2026, 12, 11, 1, 0), 3),  # a janela que vira a noite soma 20:00, 23:30 e 00:30
+    (datetime(2026, 12, 11, 10, 0), 0),  # fora da janela: a próxima começa às 18:00
+])
+def test_estoque_conta_o_mesmo_dia_do_agente(fresh_db, monkeypatch, now_local, expected):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from sqlmodel import Session
+
+    from config.settings import settings
+    from core.stock import StockJob
+    from dashboard.app import _stock_by_group, sync_engine
+
+    tz = ZoneInfo("America/Sao_Paulo")
+    monkeypatch.setattr(settings, "telegram_channels", {"grupo_pet": "-100pet"})
+    monkeypatch.setattr(settings, "timezone", "America/Sao_Paulo")
+    monkeypatch.setattr(settings, "posting_hours_start", 18)
+    monkeypatch.setattr(settings, "posting_hours_end", 2)
+    day = datetime(2026, 12, 10, tzinfo=tz)
+    now = now_local.replace(tzinfo=tz).astimezone(UTC)
+    sent = [at for h in (17, 20, 23.5, 24.5) if (at := day + timedelta(hours=h)) <= now]  # os que já saíram
+
+    async def seed():
+        async with AsyncSession(engine) as s:
+            for i, at in enumerate(sent):
+                s.add(ScheduledPost(product_name=f"P{i}", channel_id="-100pet", scheduled_time=at,
+                                    status="published", sending_at=at.astimezone(UTC)))
+            await s.commit()
+
+    asyncio.run(seed())
+    with Session(sync_engine) as session:
+        row = _stock_by_group(session, now)[0]
+    agent = asyncio.run(StockJob._today("-100pet", now))[0]
+    assert row["published"] == agent == expected
