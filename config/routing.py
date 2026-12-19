@@ -481,13 +481,16 @@ GROUP_SEARCH_RULES: dict[str, tuple[SearchRule, ...]] = {
 }
 
 # Títulos claramente de pet ou de bebê (ver ``group_search_category``). Mais estreitas
-# que PET_WORDS e BEBE: "pet" (garrafa PET), "dog" (hot dog), "cat" (Caterpillar),
-# "gato*" (Gatorade) e "infantil" não decidem sozinhas.
-_PET_CLARO = ("cachorro", "cachorros", "cachorrinho*", "cao", "caes", "gato", "gatos", "gatinho*", "filhote*",
-              "pets", "canino*", "felino*")
+# que PET_WORDS e BEBE. "Gato", "gatinho" e "cachorro" sozinhos não decidem (estampa,
+# "Orelha de Gato", "Cachorro Quente"); "para gato", "para cachorro" e "cães" decidem.
+# "pet" (garrafa PET), "dog" (hot dog), "cat" (Caterpillar) e "infantil" também não.
+_PET_CLARO = ("cao", "caes", "filhote*", "felino*", "canino*", "pets", "pet shop",
+              "para cachorro*", "para cachorrinho*", "para gato*", "para gatinho*",
+              "cachorro e gato", "cachorros e gatos", "gato e cachorro", "gatos e cachorros")
+_NAO_PET = ("cachorro quente", "cachorros quentes", "orelha de gato", "orelhas de gato", "orelhinha de gato")
 _BEBE_CLARO = ("bebe", "bebes", "recem nascido*")
-# (palavras, grupo do público, categoria para onde a oferta vai)
-_PUBLICO_CLARO = ((_PET_CLARO, PET, "pet"), (_BEBE_CLARO, MATERNIDADE_AUTO, "maternidade"))
+# (palavras, exceções, grupo do público, categoria para onde a oferta vai)
+_PUBLICO_CLARO = ((_PET_CLARO, _NAO_PET, PET, "pet"), (_BEBE_CLARO, (), MATERNIDADE_AUTO, "maternidade"))
 
 
 def group_search_category(group: str, category: str, title: str, channels=None) -> str:
@@ -496,19 +499,21 @@ def group_search_category(group: str, category: str, title: str, channels=None) 
     Passa pelo ``reclassify``, como as ofertas das buscas das categorias. Além
     disso, as buscas dos grupos são mais genéricas ("fralda", "cama pet") e trazem
     produtos de outro público: um título claramente de pet ou de bebê vai para a
-    categoria desse público ("Fralda para Cães" da busca "fralda" vai para o pet),
-    menos quando a categoria já leva ao grupo do público, quando o título também é
-    do público do grupo da busca ou quando o grupo do público não tem canal.
+    categoria desse público ("Fralda para Cães" da busca "fralda" vai para o pet).
+    Fica a categoria da busca quando ela já leva ao grupo do público, quando o
+    título também é do público do grupo da busca ou quando é dos dois públicos.
+    Se o grupo do público não tiver canal, o roteamento normal decide (o pet
+    também vai ao grupo_casa; sem nenhum canal, a oferta fica de fora).
     """
     category = reclassify(category, title, channels)
     normalized = _normalize(title)
     groups = groups_for(category, title)
-    own = [words for words, public, _ in _PUBLICO_CLARO if public == group or public in groups]
-    if any(_matches(words, normalized) for words in own):
+
+    def clear(words, unless) -> bool:
+        return _matches(words, normalized) and not _matches(unless, normalized)
+
+    if any(clear(words, unless) for words, unless, public, _ in _PUBLICO_CLARO if public == group or public in groups):
         return category
-    for words, public, target in _PUBLICO_CLARO:
-        if public in groups or (channels is not None and public not in channels):
-            continue
-        if _matches(words, normalized):
-            return target
-    return category
+    targets = [target for words, unless, public, target in _PUBLICO_CLARO
+               if public not in groups and clear(words, unless)]
+    return targets[0] if len(targets) == 1 else category

@@ -745,12 +745,25 @@ _TODOS = dict.fromkeys(GROUPS, "-1")
     # Título claramente de pet na busca do Babys: vai para o pet.
     (MATERNIDADE_AUTO, "maternidade", "Fralda Descartável Higiênica para Cães Machos Tamanho M", "pet"),
     (CASA, "casa", "Cama para Cachorro Grande Lavável", "pet"),
-    # Título de bebê na busca do Pets: vai para a maternidade.
+    (MATERNIDADE_AUTO, "maternidade", "Mamadeira para Filhotes de Cachorro e Gato", "pet"),
+    (MATERNIDADE_AUTO, "maternidade", "Lenço Umedecido para Pets 100un", "pet"),
+    # Título de bebê na busca de outro grupo: vai para a maternidade.
     (PET, "pet", "Banheira Bebê Dobrável com Termômetro", "maternidade"),
-    # Também do público do grupo da busca: fica.
+    (CASA, "casa", "Tapete Infantil Bebê Cachorrinho", "maternidade"),
+    # Também do público do grupo da busca, ou dos dois públicos: fica.
     (MATERNIDADE_AUTO, "maternidade", "Mamadeira Bebê Estampa Gatinho 240ml", "maternidade"),
     (MATERNIDADE_AUTO, "maternidade", "Fralda Pampers Confort Sec Tamanho G 60 Unidades", "maternidade"),
-    # "pet", "dog" e "gato*" sozinhos não decidem.
+    (CASA, "casa", "Banheira Dobrável para Bebês e para Cães", "casa"),
+    # Estampa e formato de bicho, "cachorro quente", "pet", "dog" e "gato*" sozinhos não decidem.
+    (TECNOLOGIA, "eletronicos", "Headset Gamer Orelha de Gato RGB", "eletronicos"),
+    (TECNOLOGIA, "eletronicos", "Fone Bluetooth Orelha de Gatinho LED", "eletronicos"),
+    (ELETRODOMESTICOS, "eletrodomesticos", "Máquina de Cachorro Quente Elétrica", "eletrodomesticos"),
+    (ELETRODOMESTICOS, "eletrodomesticos", "Forma para Cachorro Quente Antiaderente", "eletrodomesticos"),
+    (MULHER, "moda", "Bolsa Feminina Transversal Gatinho", "moda"),
+    (MULHER, "beleza", "Kit Maquiagem Infantil Gatinho", "beleza"),
+    (MATERNIDADE_AUTO, "maternidade", "Mamadeira Anticólica Gatinho 260ml", "maternidade"),
+    (CASA, "casa", "Luminária LED Gatinho", "casa"),
+    (CASA, "casa", "Jogo de Cama Estampa Cachorro", "casa"),
     (MULHER, "beleza", "Garrafa Pet Squeeze 2L", "beleza"),
     (ELETRODOMESTICOS, "eletrodomesticos", "Máquina de Hot Dog Elétrica", "eletrodomesticos"),
     (HOMEM, "fitness", "Garrafa Gatorade 1L Academia", "fitness"),
@@ -761,7 +774,11 @@ def test_categoria_da_oferta_da_busca_do_grupo(group, category, title, final):
     assert routing.group_search_category(group, category, title, _TODOS) == final
 
 
-def test_publico_sem_canal_nao_tira_a_oferta_do_grupo_da_busca():
+@pytest.mark.parametrize(("channels", "groups"), [
+    ({MATERNIDADE_AUTO: "-1"}, set()),               # sem canal do pet nem da casa: fica de fora
+    ({MATERNIDADE_AUTO: "-1", CASA: "-2"}, {CASA}),  # o pet também vai ao grupo_casa
+])
+def test_publico_sem_canal_segue_o_roteamento_normal(channels, groups):
     title = "Fralda Descartável Higiênica para Cães Machos Tamanho M"
-    channels = {MATERNIDADE_AUTO: "-1"}
-    assert routing.group_search_category(MATERNIDADE_AUTO, "maternidade", title, channels) == "maternidade"
+    category = routing.group_search_category(MATERNIDADE_AUTO, "maternidade", title, channels)
+    assert category == "pet" and set(groups_for(category, title)) & set(channels) == groups
