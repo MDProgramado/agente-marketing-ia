@@ -358,6 +358,8 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     # 13: cache de nicho por item_id é tabela nova (create_all); nada a migrar.
     (13, "cache de classificacao de nicho por item_id", lambda conn: None),
     (14, "id da mensagem no grupo do WhatsApp", _m014_mensagem_do_whatsapp),
+    # 15: on_demand_request e on_demand_offer são tabelas novas (create_all); nada a migrar.
+    (15, "busca e publicação sob demanda pelo operador", lambda conn: None),
 ]
 
 

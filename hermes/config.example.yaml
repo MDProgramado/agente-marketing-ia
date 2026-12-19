@@ -26,7 +26,8 @@ mcp_servers:
       HEARTBEAT_PATH: "/app/data/agent_heartbeat"
       # O mesmo do .env do agente ("fila" ou "waha"): liga os alertas do WhatsApp no get_stats.
       WHATSAPP_MODE: "fila"
-    timeout: 60
+    # search_offers e publish_offers esperam o agente por até 100 s.
+    timeout: 120
     connect_timeout: 30
     # Allowlist das ferramentas DESTE servidor MCP (não afeta as nativas do Hermes).
     tools:
@@ -37,6 +38,8 @@ mcp_servers:
         - reject_post
         - add_coupon
         - pause_channel
+        - search_offers
+        - publish_offers
       # O servidor não expõe resources nem prompts; desligados por garantia.
       resources: false
       prompts: false

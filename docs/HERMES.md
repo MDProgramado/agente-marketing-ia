@@ -2,13 +2,13 @@
 
 Use **depois** que o agente estiver estável em produção. O Hermes Agent
 (Nous Research) conversa com você no Telegram e opera o agente por um servidor
-MCP. **O que é garantido:** o servidor MCP do agente expõe exatamente seis
+MCP. **O que é garantido:** o servidor MCP do agente expõe exatamente oito
 ferramentas (testado). **O que não é garantido só pelo MCP:** o Hermes tem
 ferramentas próprias (terminal, arquivos, navegador) que o `tools.include` não
 filtra; elas precisam ser desligadas na config do Hermes (seção
 "Isolamento", abaixo).
 
-As seis ferramentas do servidor MCP:
+As oito ferramentas do servidor MCP:
 
 | Ferramenta | O que faz |
 |---|---|
@@ -18,6 +18,8 @@ As seis ferramentas do servidor MCP:
 | `reject_post` | descarta um post aguardando ou na fila |
 | `add_coupon` | cadastra cupom **pendente de revisão** (código validado, validade futura com fuso, `source` shopee/mercadolivre/amazon); só vale nos posts depois de `/cupom_ok <id>` no bot do agente |
 | `pause_channel` | pausa o canal de um grupo (ex.: `grupo_pet`) por N horas (0 = retomar) |
+| `search_offers` | busca ofertas **sem publicar**, por categoria ou termo livre, e devolve ids (`b1`, `b2`…) válidos por 2 horas (seção 5b) |
+| `publish_offers` | publica pelo fluxo normal as ofertas escolhidas de uma busca (seção 5b) |
 
 Toda chamada valida a entrada e grava uma linha em `audit_log` (ferramenta,
 argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
@@ -94,18 +96,20 @@ mcp_servers:
       TELEGRAM_CHANNELS: '{"grupo_pet":"-100...","grupo_casa":"-100..."}'   # o mesmo do agente
       TIMEZONE: "America/Sao_Paulo"
     tools:
-      include: [get_stats, list_pending_posts, approve_post, reject_post, add_coupon, pause_channel]
+      include: [get_stats, list_pending_posts, approve_post, reject_post, add_coupon, pause_channel,
+                search_offers, publish_offers]
+    timeout: 120   # search_offers e publish_offers esperam o agente por até 100 s
 
 approvals:
   mode: smart
 ```
 
-- `tools.include` é a allowlist: só essas seis ficam visíveis para o modelo
+- `tools.include` é a allowlist: só essas oito ficam visíveis para o modelo
   (no Hermes elas aparecem como `mcp_agente_<ferramenta>`).
 - `approvals.mode: smart`: um LLM auxiliar avalia o risco dos **comandos de
   shell**; os perigosos são negados e os duvidosos pedem sua confirmação. Não
   use `off`. **Atenção:** ele não avalia chamadas MCP. Com o servidor em
-  `trust: full` (padrão), as seis ferramentas rodam sem pedir confirmação; a
+  `trust: full` (padrão), as oito ferramentas rodam sem pedir confirmação; a
   proteção delas é a validação e a auditoria do próprio servidor.
 
 Teste a conexão:
@@ -260,6 +264,54 @@ No Telegram, com o bot do Hermes:
 - "aprova o 42 e rejeita o 43, foto ruim" → `approve_post` / `reject_post`
 - "cadastra o cupom PET10 para o grupo_pet até domingo 23h59" → `add_coupon`
 - "pausa o canal de moda por 6 horas" → `pause_channel`
+- "traz ofertas de cabelo" → `search_offers`
+- "publica b1 e b3" → `publish_offers`
+
+## 5b. Busca sob demanda
+
+O admin pede uma busca, escolhe o que vale e manda publicar:
+
+1. **"traz ofertas de cabelo"** → `search_offers(query="cabelo")`.
+   - `query` é uma categoria de `config/routing.py` (`beleza`, `automotivo`,
+     `pet`…) ou um termo livre (`secador de cabelo`, `air fryer`).
+   - Com categoria: na Shopee, uma keyword da categoria; no Mercado Livre, o
+     id da categoria (só Full). Com termo livre: a busca por palavra nos dois.
+   - `source`: `shopee`, `mercadolivre` ou `ambos` (padrão). O Mercado Livre
+     exige o `ml_service`; sem ele, a resposta traz uma nota e só a Shopee.
+   - `limit`: de 1 a 10 (padrão 5).
+2. A resposta lista, por oferta: id (`b1`, `b2`…), título, preço, desconto,
+   nota, score, fonte e grupos de destino. **Nada é publicado.**
+   - Os filtros são os do ciclo: desconto mínimo e AMS da Shopee e score
+     mínimo. A categoria é conferida pelo título, e só entram grupos com canal.
+     No termo livre, se o título não diz a categoria ("Fritadeira Oven 12L" na
+     busca `air fryer`), vale a do próprio termo, quando ele aponta uma.
+   - Oferta sem imagem ou sem link do produto não entra (o fluxo normal a
+     recusaria).
+   - Grupo com o item já na fila ou em cooldown fica de fora; oferta sem
+     nenhum grupo livre é descartada. `discarded` conta os descartes por motivo.
+   - Os ids valem por **2 horas**.
+3. **"publica b1 e b3"** → `publish_offers(ids=["b1", "b3"])`. Cada oferta
+   segue o fluxo normal: link de afiliado próprio por grupo, legenda, aprovação
+   (`REQUIRE_APPROVAL`), fila do Telegram e item do WhatsApp. A resposta traz,
+   por oferta e grupo, o post criado ou o motivo. Os limites diários do
+   Telegram e do WhatsApp continuam valendo na hora do envio.
+   - Na Shopee, o preço é conferido de novo antes de publicar: se subiu desde a
+     busca, a oferta não sai ("o preço mudou de R$ X para R$ Y; busque de
+     novo"). O Mercado Livre não consulta item por id: sai com o preço da
+     busca, e a resposta avisa (`price_note`).
+   - Uma oferta sai uma vez só, mesmo pedida em dois pedidos ao mesmo tempo. Se
+     nenhum grupo deu certo, ela continua disponível até vencer.
+
+**Como funciona por dentro:** o servidor MCP não tem as chaves da Shopee, do
+`ml_service` nem do bot. Ele grava o pedido no banco (`on_demand_request`) e
+espera. O agente confere os pedidos a cada 3 segundos, executa e grava o
+resultado. Por isso:
+
+- a resposta leva alguns segundos (a busca no ML pode levar mais) e o
+  servidor espera até 100 s; o `timeout` do servidor no `config.yaml` é 120;
+- com o agente parado, o pedido expira sem fazer nada;
+- são no máximo **10 buscas por hora** (o `ml_service` tem limite próprio);
+- cada busca e cada publicação ficam no `audit_log`, com o `OPERATOR_ACTOR`.
 
 Auditoria (no servidor):
 

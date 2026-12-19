@@ -1,7 +1,9 @@
 """Servidor MCP (stdio) do agente de afiliados, para o Hermes operar.
 
-Expõe SOMENTE seis ferramentas: get_stats, list_pending_posts, approve_post,
-reject_post, add_coupon, pause_channel. A lógica, a validação e o log de
+Expõe SOMENTE oito ferramentas: get_stats, list_pending_posts, approve_post,
+reject_post, add_coupon, pause_channel, search_offers e publish_offers. As duas
+últimas são executadas pelo processo do agente: o servidor grava o pedido no
+banco e espera o resultado. A lógica, a validação e o log de
 auditoria ficam em ``core/operator.py``; aqui só há o registro das ferramentas.
 
 Não precisa de segredos: lê o banco (DATABASE_URL), TELEGRAM_CHANNELS e
@@ -22,7 +24,10 @@ from config.settings import engine
 from core import operator as op
 from models.migrations import run_migrations
 
-TOOLS = ("get_stats", "list_pending_posts", "approve_post", "reject_post", "add_coupon", "pause_channel")
+TOOLS = (
+    "get_stats", "list_pending_posts", "approve_post", "reject_post", "add_coupon", "pause_channel",
+    "search_offers", "publish_offers",
+)
 
 async def _call(tool: str, args: dict[str, Any], fn) -> Any:
     """Audita e converte erro de validação em ToolError (a mensagem chega ao cliente)."""
@@ -36,7 +41,8 @@ server = MCPServer(
     name="agente-afiliados",
     instructions=(
         "Operação do agente de ofertas: consultar estatísticas, revisar posts pendentes, "
-        "aprovar/rejeitar, cadastrar cupons e pausar canais. Toda ação fica no log de auditoria."
+        "aprovar/rejeitar, cadastrar cupons, pausar canais e buscar ofertas sob demanda para o admin "
+        "escolher o que publicar. Toda ação fica no log de auditoria."
     ),
 )
 
@@ -94,6 +100,32 @@ async def pause_channel(niche: str, hours: float, reason: str = "") -> dict[str,
         "pause_channel", {"niche": niche, "hours": hours, "reason": reason},
         lambda: op.pause_channel(niche, hours, reason),
     )
+
+
+@server.tool(
+    description=(
+        "Busca ofertas SEM publicar. query: categoria (ex.: beleza, automotivo, pet) ou termo livre "
+        "(ex.: secador de cabelo, air fryer); source: shopee, mercadolivre ou ambos; limit 1-10. "
+        "Usa os filtros do agente (score, desconto, dedup e cooldown) e devolve ids (b1, b2...) válidos "
+        "por 2 horas para publish_offers. Máx. 10 buscas por hora; pode levar até 100 s."
+    )
+)
+async def search_offers(query: str, source: str = "ambos", limit: int = 5) -> dict[str, Any]:
+    return await _call(
+        "search_offers", {"query": query, "source": source, "limit": limit},
+        lambda: op.search_offers(query, source, limit),
+    )
+
+
+@server.tool(
+    description=(
+        "Publica ofertas escolhidas de uma busca recente (ids de search_offers, ex.: [\"b1\", \"b3\"]; até 10) "
+        "pelo fluxo normal: link de afiliado, legenda, Telegram e WhatsApp, respeitando aprovação e limites "
+        "diários. Devolve, por oferta e grupo, o post criado ou o motivo."
+    )
+)
+async def publish_offers(ids: list[str]) -> dict[str, Any]:
+    return await _call("publish_offers", {"ids": ids}, lambda: op.publish_offers(ids))
 
 
 async def _prepare_db() -> None:
