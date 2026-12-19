@@ -25,7 +25,8 @@ Agente Python assíncrono de afiliados que:
   ver `docs/WHATSAPP.md`);
 - mede pedidos e comissão por post (`conversionReport`) e mostra tudo num
   dashboard;
-- pode ser operado pelo Hermes Agent via MCP (6 ferramentas auditadas).
+- pode ser operado pelo Hermes Agent via MCP (8 ferramentas auditadas, inclusive
+  busca e publicação sob demanda, executadas pelo agente: `core/on_demand.py`).
 
 ## Fluxo
 
@@ -73,7 +74,8 @@ graph TD
 | `core/metrics.py` | Atribui pedidos/comissão a cada post pelo sub_id `p<id>` |
 | `core/admin_bot.py` | Comandos do admin no Telegram (`/ml`, `/feito`, `/lotes`, `/cupons`, `/wa_off`...) |
 | `core/wa_state.py` | Kill switch, erros, status da sessão e limites do envio aos grupos do WhatsApp (no banco) |
-| `core/operator.py`, `mcp_server/` | As 6 operações do operador e o servidor MCP (stdio) |
+| `core/operator.py`, `mcp_server/` | As 8 operações do operador e o servidor MCP (stdio) |
+| `core/on_demand.py` | Executa no agente as buscas e publicações sob demanda pedidas pelo MCP (pedido e resultado no banco) |
 | `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
 | `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
 | `services/marketplaces/` | `MarketplaceAdapter`, `ShopeeAdapter`, o adapter manual do ML e o `MercadoLivreAdapter` (cliente HTTP do `ml_service`) |

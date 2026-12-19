@@ -50,6 +50,7 @@ from core.coupon_ingest import CouponIngestJob
 from core.coupon_job import CouponJob
 from core.health import ML_LINK, record_marketplace_result
 from core.metrics import MetricsJob
+from core.on_demand import OnDemandJob
 from core.scheduler import SchedulerService
 from core.sent import sent_key
 from core.watchlist import WatchlistJob
@@ -1006,6 +1007,7 @@ class MarketingAgent:
         admin_task = asyncio.create_task(self.admin_bot.run_loop()) if self.admin_bot else None
         coupon_task = asyncio.create_task(self.coupon_ingest_job().run_loop()) if settings.coupons_enabled else None
         waha_task = asyncio.create_task(self.waha.run_loop()) if self.waha else None
+        on_demand_task = asyncio.create_task(OnDemandJob(self).run_loop())
         try:
             while True:
                 try:
@@ -1025,6 +1027,7 @@ class MarketingAgent:
             metrics_task.cancel()
             flash_task.cancel()
             watchlist_task.cancel()
+            on_demand_task.cancel()
             if admin_task:
                 admin_task.cancel()
             if coupon_task:
