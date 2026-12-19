@@ -4,7 +4,7 @@ Dois modos, escolhidos por `WHATSAPP_MODE` no `.env`:
 
 | | `fila` (padrão) | `waha` |
 |---|---|---|
-| O que faz | monta lotes e manda para **você** no Telegram; você cola no Canal | manda cada oferta, com foto, a **cada grupo de destino** dela ([GRUPOS.md](GRUPOS.md)) |
+| O que faz | monta lotes e manda para **você** no Telegram; você cola no Canal | manda as ofertas a **cada grupo de destino** delas ([GRUPOS.md](GRUPOS.md)), em lotes de texto e com os destaques do dia sozinhos, com foto |
 | Quem posta | você | o agente, pelo WAHA |
 | Risco de ban | nenhum | **existe** (não oficial) |
 | Liga com | `WHATSAPP_ENABLED=true` | `WHATSAPP_MODE=waha` (dispensa `WHATSAPP_ENABLED`) |
@@ -67,8 +67,10 @@ VPS, acessado por túnel SSH.
 | `WHATSAPP_MIN_SECONDS_BETWEEN` | 180 | intervalo entre quaisquer dois envios, com variação de ±30% |
 | `WHATSAPP_ITEM_TTL_HOURS` | 24 | post parado há mais tempo expira |
 | `WHATSAPP_WARMUP_START` | vazio | data (AAAA-MM-DD) em que o número começou a enviar |
+| `WHATSAPP_BATCH_SIZE` | 5 | ofertas por mensagem de lote (1 = uma oferta por mensagem, com foto) |
+| `WHATSAPP_HIGHLIGHTS_PER_DAY` | 3 | destaques do dia por grupo, que saem sozinhos com foto |
 
-Também valem `POSTING_HOURS_START`/`END`. Com `WHATSAPP_WARMUP_START`, vale
+Também vale a janela `PUBLISH_START_HOUR`/`PUBLISH_END_HOUR`. Com `WHATSAPP_WARMUP_START`, vale
 sempre o **menor** entre o configurado e:
 
 | Dias desde o início | Por grupo por dia | Total por dia |
@@ -82,6 +84,36 @@ O envio tem laço próprio, independente do Telegram: a cada
 deixarem. Se o seu `.env` já tinha `WHATSAPP_MIN_SECONDS_BETWEEN` ou
 `WHATSAPP_TICK_SECONDS` (do antigo envio com Baileys), os valores antigos
 continuam valendo: confira.
+
+### Lote e destaques
+
+Com `WHATSAPP_BATCH_SIZE` acima de 1 (padrão 5), as ofertas prontas do mesmo
+grupo saem juntas numa mensagem de texto:
+
+```
+🔥 *Promo dos Pets* — ofertas da tarde
+
+1️⃣ *Fonte Para Gato Elétrica 2L* · R$ 89,90 · 40% off
+👉 https://s.shopee.com.br/...
+2️⃣ ...
+
+_Links de afiliado: ..._
+```
+
+- Cada oferta tem o link curto próprio do WhatsApp (sub_id `wa`), e o rodapé
+  é o `WHATSAPP_DIGEST_FOOTER`.
+- **Um lote conta como uma mensagem** nos limites (`WHATSAPP_MAX_PER_GROUP_PER_DAY`
+  etc.). Com 6 mensagens por grupo e lotes de 5, cabem até 30 ofertas por dia.
+- Lote incompleto espera juntar N ofertas. Ele só sai incompleto na última
+  meia hora da janela (ou no último `WHATSAPP_MIN_MINUTES_PER_GROUP`, se for
+  maior) ou quando o item mais antigo está a 1 h de expirar.
+- **Destaques:** até `WHATSAPP_HIGHLIGHTS_PER_DAY` (3) por grupo por dia, a
+  oferta pronta de maior score sai sozinha, com foto, como no modo de uma
+  oferta por mensagem. Para isso, ela precisa estar entre as 3 de maior score
+  do grupo no dia até agora (fila do WhatsApp e estoque).
+- Todos os itens do lote são marcados `sending` antes do envio e terminam
+  juntos: `published`, `failed` ou `unknown`. Um lote incerto nunca é
+  reenviado, e o bot avisa com os números dos itens.
 
 ### Como um post sai
 

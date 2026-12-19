@@ -47,7 +47,8 @@ server = MCPServer(
 )
 
 
-@server.tool(description="Resumo: posts por status, publicados em 24h, comissão, WhatsApp e problemas.")
+@server.tool(description="Resumo: posts por status, publicados em 24h, comissão, WhatsApp, problemas e o estoque "
+             "por grupo (candidatas, publicadas hoje / meta, última busca).")
 async def get_stats() -> dict[str, Any]:
     return await _call("get_stats", {}, op.get_stats)
 

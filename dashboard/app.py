@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -19,8 +20,10 @@ from loguru import logger
 from sqlalchemy import func
 from sqlmodel import Session, desc, select
 
+from config.routing import group_label
 from config.settings import create_sync_engine, settings
-from models.db import ProductPerformance, ScheduledPost, SentProduct, WhatsAppBatch
+from core.operator import STOCK_SEARCH_PREFIX, stock_target
+from models.db import AppState, ProductPerformance, ScheduledPost, SentProduct, StockCandidate, WhatsAppBatch
 
 if not settings.dashboard_password:
     raise RuntimeError("DASHBOARD_PASSWORD é obrigatório para subir o dashboard (veja .env.example).")
@@ -93,6 +96,41 @@ def _metrics_by(session: Session, column) -> list[dict]:
     ]
 
 
+def _stock_by_group(session: Session, now: datetime) -> list[dict]:
+    """Por grupo com canal: candidatas no estoque, publicadas hoje / meta e a última busca."""
+    # Datas com fuso (o sqlmodel novo recusa datas sem fuso nas consultas).
+    local = now.astimezone(ZoneInfo(settings.timezone))
+    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    stock = dict(session.exec(
+        select(StockCandidate.group, func.count(StockCandidate.id))
+        .where(StockCandidate.status == "candidate", StockCandidate.expires_at > now.astimezone(UTC))
+        .group_by(StockCandidate.group)
+    ).all())
+    published = dict(session.exec(
+        select(ScheduledPost.channel_id, func.count(ScheduledPost.id)).where(
+            ScheduledPost.destination == "telegram", ScheduledPost.status == "published",
+            ScheduledPost.posted_at >= day_start,
+        ).group_by(ScheduledPost.channel_id)
+    ).all())
+    searches = {
+        row.key[len(STOCK_SEARCH_PREFIX):]: row.value
+        for row in session.exec(select(AppState).where(AppState.key.startswith(STOCK_SEARCH_PREFIX))).all()
+    }
+
+    def when(value: str | None) -> str:
+        try:
+            at = datetime.fromisoformat(value or "")
+        except ValueError:
+            return "nunca"
+        return at.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m %H:%M")
+
+    return [
+        {"group": group_label(group), "candidates": stock.get(group, 0), "published": published.get(channel, 0),
+         "target": stock_target(group), "last_search": when(searches.get(group))}
+        for group, channel in settings.telegram_channels.items()
+    ]
+
+
 def collect_stats() -> dict:
     with Session(sync_engine) as session:
         posts_by_status = dict(
@@ -115,6 +153,8 @@ def collect_stats() -> dict:
         for row in by_channel:
             row["key"] = f"{names.get(row['key'], '?')} ({row['key']})"
         return {
+            "stock_by_group": _stock_by_group(session, datetime.now(UTC)),
+            "ciclo_modo": settings.ciclo_modo,
             "total_products": session.exec(select(func.count()).select_from(SentProduct)).one(),
             "posts_by_status": posts_by_status,
             "total_clicks": totals[0],
@@ -190,6 +230,14 @@ TEMPLATE = _env.from_string("""<!DOCTYPE html>
   <div class="card"><div class="card-title">Comissão pendente</div><div class="card-value">R$ {{ "%.2f"|format(total_commission_pending) }}</div></div>
   <div class="card"><div class="card-title">Cliques</div><div class="card-value">{{ total_clicks }}</div></div>
 </div>
+<div class="section"><h2>Estoque por grupo</h2>
+{% if ciclo_modo != "estoque" %}<p class="note">CICLO_MODO={{ ciclo_modo }}: o estoque não é usado.</p>{% endif %}
+<table><thead><tr><th>Grupo</th><th class="num">Candidatas no estoque</th><th class="num">Publicadas hoje / meta</th>
+<th>Última busca</th></tr></thead><tbody>
+{% for g in stock_by_group %}<tr><td>{{ g.group }}</td><td class="num">{{ g.candidates }}</td>
+<td class="num">{{ g.published }} / {{ g.target }}</td><td>{{ g.last_search }}</td></tr>
+{% else %}<tr><td colspan="4">Nenhum grupo com canal.</td></tr>{% endfor %}
+</tbody></table></div>
 {% for title, rows in [("Por nicho", by_niche), ("Por canal", by_channel)] %}
 <div class="section"><h2>{{ title }}</h2>
 <table><thead><tr><th></th><th class="num">Posts c/ conversão</th><th class="num">Cliques</th>

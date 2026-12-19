@@ -75,6 +75,7 @@ graph TD
 | `core/admin_bot.py` | Comandos do admin no Telegram (`/ml`, `/feito`, `/lotes`, `/cupons`, `/wa_off`...) |
 | `core/wa_state.py` | Kill switch, erros, status da sessão e limites do envio aos grupos do WhatsApp (no banco) |
 | `core/operator.py`, `mcp_server/` | As 8 operações do operador e o servidor MCP (stdio) |
+| `core/stock.py` | Estoque por grupo: o ciclo busca em lote e guarda candidatas; um laço próprio publica aos poucos para bater a meta de cada grupo |
 | `core/on_demand.py` | Executa no agente as buscas e publicações sob demanda pedidas pelo MCP (pedido e resultado no banco) |
 | `core/health.py`, `scripts/health_check.py` | Problemas de saúde (imprime só quando há problema) |
 | `services/shopee.py` | Cliente GraphQL da Shopee (assinatura, retry em 10030/429/5xx/rede) |
@@ -92,7 +93,7 @@ graph TD
 | `services/waha.py` | Cliente HTTP do WAHA (container `waha` do compose, motor GOWS, perfil `waha`); nunca repete um envio |
 | `services/telegram.py` | `sendPhoto`/`sendMessage` com retry que não duplica posts |
 | `models/` | Tabelas SQLModel, `Offer` e migrações versionadas (`schema_version`) |
-| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias e dos 7 grupos de destino (`routing.py`) |
+| `config/` | Configuração via `.env` (validada ao iniciar) e mapeamento de categorias, dos 7 grupos de destino e das buscas próprias de cada grupo (`routing.py`) |
 | `dashboard/app.py` | Dashboard FastAPI com HTTP Basic |
 | `hermes/` | Imagem e config de exemplo do Hermes como operador |
 | `scripts/` | Smoke test da Shopee, simulação do histórico, diagnóstico do Telegram, grupos do WhatsApp, início no Render |

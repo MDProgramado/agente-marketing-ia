@@ -88,6 +88,7 @@ def waha(fresh_db, monkeypatch):
         "whatsapp_max_per_group_per_day": 6, "whatsapp_max_per_day": 30, "whatsapp_min_minutes_per_group": 30,
         "whatsapp_min_seconds_between": 180, "whatsapp_warmup_start": None, "whatsapp_item_ttl_hours": 24,
         "posting_hours_start": 8, "posting_hours_end": 22, "timezone": "America/Sao_Paulo",
+        "whatsapp_batch_size": 1,  # uma oferta por mensagem (o lote tem testes próprios)
     }.items():
         monkeypatch.setattr(settings, name, value)
 

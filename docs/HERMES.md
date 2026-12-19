@@ -12,7 +12,7 @@ As oito ferramentas do servidor MCP:
 
 | Ferramenta | O que faz |
 |---|---|
-| `get_stats` | posts por status, publicados em 24h por nicho, comissão concluída/pendente, WhatsApp (lotes a postar, enviados aos grupos em 24h e kill switch), canais pausados, problemas |
+| `get_stats` | posts por status, publicados em 24h por nicho, comissão concluída/pendente, WhatsApp (lotes a postar, mensagens enviadas aos grupos em 24h e kill switch), canais pausados, problemas e o estoque por grupo (`stock_by_group`: candidatas, publicadas hoje / meta e última busca) |
 | `list_pending_posts` | posts do Telegram aguardando aprovação ou na fila |
 | `approve_post` | `awaiting_approval` → fila de publicação |
 | `reject_post` | descarta um post aguardando ou na fila |
@@ -260,6 +260,7 @@ entregar o cron num canal público (o LLM só escreve a frase de copy dos posts)
 No Telegram, com o bot do Hermes:
 
 - "quantos posts saíram hoje e quanto de comissão pendente?" → `get_stats`
+- "como está o estoque dos grupos?" → `get_stats` (`stock_by_group`)
 - "mostra os posts aguardando aprovação" → `list_pending_posts`
 - "aprova o 42 e rejeita o 43, foto ruim" → `approve_post` / `reject_post`
 - "cadastra o cupom PET10 para o grupo_pet até domingo 23h59" → `add_coupon`

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 import signal
 import weakref
 from dataclasses import dataclass, replace
@@ -53,6 +52,7 @@ from core.metrics import MetricsJob
 from core.on_demand import OnDemandJob
 from core.scheduler import SchedulerService
 from core.sent import sent_key
+from core.stock import StockJob
 from core.watchlist import WatchlistJob
 from models.db import ScheduledPost, SentProduct
 from models.migrations import run_migrations
@@ -74,7 +74,7 @@ from services.sinks.waha_group import WahaGroupSink
 from services.sinks.whatsapp_queue import WhatsAppQueueSink
 from services.telegram import TelegramService
 from services.waha import WahaClient
-from services.whatsapp_format import format_offer_whatsapp
+from services.whatsapp_format import format_offer_line, format_offer_whatsapp
 
 # Espera pelo envio ao WhatsApp em andamento no desligamento. Menor que o
 # stop_grace_period do agente no docker-compose.yml.
@@ -127,9 +127,6 @@ def min_score_for(offer: Offer) -> int:
 # Fontes cuja oferta não informa comissão: o peso da comissão é redistribuído
 # entre os outros componentes, senão o score delas teria teto de 90.
 SOURCES_WITHOUT_COMMISSION = frozenset({SOURCE_ML})
-# Busca que nunca rodou: vem antes de todas no rodízio.
-_NEVER = datetime.min.replace(tzinfo=UTC)
-
 
 def score_offer(offer: Offer) -> int:
     if offer.source in SOURCES_WITHOUT_COMMISSION:
@@ -393,22 +390,10 @@ class MarketingAgent:
         """
         active = self.active_categories()
         rules = [r for r in SEARCH_RULES if r.source == source and r.category in active]
-        if not rules:
-            return None
         used = self.__dict__.setdefault("_last_used", {}).setdefault(source, {})
-
-        def last(rule: SearchRule) -> datetime:
-            return used.get(rule.query, _NEVER)
-
-        by_category: dict[str, list[SearchRule]] = {}
-        for rule in rules:
-            by_category.setdefault(rule.category, []).append(rule)
-        recent = {category: max(map(last, group)) for category, group in by_category.items()}
-        oldest = min(recent.values())
-        category = random.choice(sorted(c for c, when in recent.items() if when == oldest))
-        group = by_category[category]
-        first = min(map(last, group))
-        rule = random.choice([r for r in group if last(r) == first])
+        rule = rotation.choose(rules, used)
+        if rule is None:
+            return None
         self.__dict__["_picked_last"] = used.get(rule.query)
         used[rule.query] = self.__dict__.get("_pick_now") or datetime.now(UTC)
         return rule
@@ -512,6 +497,7 @@ class MarketingAgent:
                 coupon_valid_until=_to_utc(offer.coupon_valid_until),
                 deal_kind=offer.deal_kind,
                 deal_ends_at=_to_utc(offer.deal_ends_at),
+                score=score_offer(offer),
             )
             session.add(post)
             await session.commit()
@@ -704,6 +690,8 @@ class MarketingAgent:
                 try:
                     post.caption = format_offer_whatsapp(offer, copy, link)
                     post.affiliate_link = link
+                    if settings.whatsapp_mode == "waha":
+                        post.wa_line = format_offer_line(offer, link)
                 except ExpiredCouponError:
                     post.status = "expired"
             await session.commit()
@@ -781,8 +769,39 @@ class MarketingAgent:
             return await adapter.search_category(rule.query)
         return await adapter.search_offers(rule.query)
 
+    @property
+    def stock(self) -> StockJob:
+        """Estoque por grupo (core/stock.py), um por agente."""
+        job = self.__dict__.get("_stock")
+        if job is None:
+            job = self.__dict__["_stock"] = StockJob(self)
+        return job
+
+    async def run_cycle(self, dry_run: bool = False, now: datetime | None = None) -> int:
+        """Ciclo de busca: enche o estoque (CICLO_MODO=estoque) ou publica direto (direto)."""
+        if settings.ciclo_modo == "estoque":
+            return await self.stock.run_cycle(dry_run=dry_run, now=now)
+        return await self.run(dry_run=dry_run, now=now)
+
+    @staticmethod
+    def _warn_unreachable_target() -> None:
+        """Avisa quando os limites do Telegram não deixam bater a meta do estoque."""
+        if settings.ciclo_modo != "estoque":
+            return
+        start, end = settings.posting_hours_start, settings.posting_hours_end
+        hours = 24 if start == end else (end - start) % 24
+        by_interval = hours * 60 // max(settings.min_minutes_between_posts, 1)
+        target = settings.telegram_target_per_group_per_day
+        reachable = min(target, settings.max_posts_per_channel_per_day, by_interval)
+        if reachable < target:
+            logger.warning(
+                f"📦 Meta de {target} posts por grupo por dia inalcançável: no máximo {reachable} "
+                f"(MAX_POSTS_PER_CHANNEL_PER_DAY={settings.max_posts_per_channel_per_day}, "
+                f"MIN_MINUTES_BETWEEN_POSTS={settings.min_minutes_between_posts} em {hours} h de janela)"
+            )
+
     async def run(self, dry_run: bool = False, now: datetime | None = None) -> int:
-        """Um ciclo: descobre → score → promoção → cupom → link → copy → agenda (por grupo)."""
+        """Ciclo direto: uma busca → score → promoção → cupom → link → copy → agenda (por grupo)."""
         adapter = self._next_discovery_adapter()
         now = now or datetime.now(UTC)
         self._last_used = getattr(self, "_last_used", {})
@@ -992,7 +1011,7 @@ class MarketingAgent:
 
         if dry_run:
             try:
-                await self.run(dry_run=True)
+                await self.run_cycle(dry_run=True)
             finally:
                 await self.aclose()
             logger.info("✅ Dry-run concluído.")
@@ -1008,10 +1027,12 @@ class MarketingAgent:
         coupon_task = asyncio.create_task(self.coupon_ingest_job().run_loop()) if settings.coupons_enabled else None
         waha_task = asyncio.create_task(self.waha.run_loop()) if self.waha else None
         on_demand_task = asyncio.create_task(OnDemandJob(self).run_loop())
+        self._warn_unreachable_target()
+        stock_task = asyncio.create_task(self.stock.run_loop()) if settings.ciclo_modo == "estoque" else None
         try:
             while True:
                 try:
-                    await self.run()
+                    await self.run_cycle()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -1028,6 +1049,8 @@ class MarketingAgent:
             flash_task.cancel()
             watchlist_task.cancel()
             on_demand_task.cancel()
+            if stock_task:
+                stock_task.cancel()
             if admin_task:
                 admin_task.cancel()
             if coupon_task:
