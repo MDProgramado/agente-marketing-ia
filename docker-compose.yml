@@ -74,6 +74,14 @@ services:
       # Alertas e nomes dos grupos do WhatsApp (o status da sessão vem do banco).
       WHATSAPP_MODE: ${WHATSAPP_MODE:-fila}
       WHATSAPP_GROUPS: ${WHATSAPP_GROUPS:-}
+      # "Estoque por grupo": a mesma meta e o mesmo dia (janela no fuso) do agente.
+      # A janela aceita os dois nomes, na prioridade do agente: PUBLISH_* e
+      # depois POSTING_HOURS_* (nome antigo).
+      TELEGRAM_TARGET_PER_GROUP_PER_DAY: ${TELEGRAM_TARGET_PER_GROUP_PER_DAY:-30}
+      MAX_POSTS_PER_CHANNEL_PER_DAY: ${MAX_POSTS_PER_CHANNEL_PER_DAY:-8}
+      TIMEZONE: ${TIMEZONE:-America/Sao_Paulo}
+      PUBLISH_START_HOUR: ${PUBLISH_START_HOUR:-${POSTING_HOURS_START:-8}}
+      PUBLISH_END_HOUR: ${PUBLISH_END_HOUR:-${POSTING_HOURS_END:-23}}
     volumes:
       - data:/app/data
       - coupons:/app/data/coupons:ro

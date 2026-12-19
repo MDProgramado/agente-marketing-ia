@@ -130,8 +130,13 @@ direto.
    30 numa janela de 15 h, use `MIN_MINUTES_BETWEEN_POSTS=30` ou menos.
 
 O `get_stats` (MCP) e o dashboard mostram, por grupo, as candidatas no
-estoque, as publicadas hoje contra a meta (contadas como a meta, mas desde a
-meia-noite) e a última busca. Com
+estoque, as publicadas hoje contra a meta e a última busca. O dashboard conta
+como o agente: desde o início da janela. O `get_stats` conta desde a
+meia-noite. O `docker-compose.yml` passa ao dashboard a meta e a janela do
+`.env` (`TELEGRAM_TARGET_PER_GROUP_PER_DAY`, `MAX_POSTS_PER_CHANNEL_PER_DAY`,
+`TIMEZONE` e `PUBLISH_START_HOUR`/`PUBLISH_END_HOUR`, ou o nome antigo
+`POSTING_HOURS_*`). Depois de mudar uma delas, rode `docker compose up -d`
+para o dashboard pegar o valor novo. Com
 `CICLO_MODO=direto`, volta o ciclo antigo: uma busca por ciclo, publicada na
 hora (até `MAX_POSTS_PER_CYCLE`).
 
