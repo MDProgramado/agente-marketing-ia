@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from models.offer import Offer
 from services.caption import (
@@ -73,6 +74,38 @@ def format_offer_whatsapp(offer: Offer, copy: str, link: str, *, now: datetime |
         lines.append(f"⭐ {offer.rating:.1f}/5")
     lines.append(f"👉 {link}")
     return "\n".join(lines)
+
+
+LINE_TITLE_CHARS = 60
+
+
+def format_offer_line(offer: Offer, link: str, *, now: datetime | None = None) -> str:
+    """Linha curta da oferta num lote do grupo: título, preço, desconto, cupom e o link curto."""
+    now = now or datetime.now(UTC)
+    if offer.has_coupon and not offer.coupon_is_valid(now):
+        raise ExpiredCouponError(f"cupom {offer.coupon_code} sem validade futura")
+    title = clean_text(offer.title)
+    if len(title) > LINE_TITLE_CHARS:
+        title = title[:LINE_TITLE_CHARS - 1].rstrip() + "…"
+    parts = [f"*{title}*"]
+    if offer.price_now is not None:
+        parts.append(format_brl(float(offer.price_now)))
+    if offer.discount_pct and offer.price_ref_type != "list":
+        parts.append(f"{int(round(offer.discount_pct))}% off")
+    if offer.coupon_code:
+        parts.append(f"cupom {clean_text(offer.coupon_code)}")
+    head = ("🔻 " if offer.price_ref_type == "own_history" else "") + " · ".join(parts)
+    return f"{head}\n👉 {link}"
+
+
+def day_period(now: datetime, tz: str) -> str:
+    hour = now.astimezone(ZoneInfo(tz)).hour
+    return "manhã" if hour < 12 else "tarde" if hour < 18 else "noite"
+
+
+def build_group_batch(label: str, period: str, footer: str, lines: list[str]) -> str:
+    """Mensagem de lote no grupo: título com o nome do grupo e o período, as ofertas e o rodapé."""
+    return build_digest(f"🔥 *{clean_text(label)}* — ofertas da {period}", footer, lines)
 
 
 def build_digest(title: str, footer: str, items: list[str]) -> str:

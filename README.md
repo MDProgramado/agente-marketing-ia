@@ -238,6 +238,7 @@ Todas as variáveis, comentadas, estão em [`.env.example`](.env.example). As qu
 | `MIN_SCORE` | `75` | nota mínima, de 0 a 100 |
 | `MAX_POSTS_PER_CHANNEL_PER_DAY` | `8` | cota diária por canal |
 | `PUBLISH_START_HOUR`, `PUBLISH_END_HOUR` | `8`, `23` | janela de publicação (Telegram, estoque e WhatsApp; `POSTING_HOURS_*` ainda vale) |
+| `WHATSAPP_BATCH_SIZE`, `WHATSAPP_HIGHLIGHTS_PER_DAY` | `5`, `3` | ofertas por mensagem de lote no grupo do WhatsApp e destaques do dia com foto (docs/WHATSAPP.md) |
 | `LEGENDA_MODO` | `llm` | `template` monta a legenda sem LLM (título, preço, desconto, nota e link) |
 | `CICLO_MODO` | `estoque` | `estoque` busca em lote e publica aos poucos; `direto` publica na hora (docs/GRUPOS.md) |
 | `TELEGRAM_TARGET_PER_GROUP_PER_DAY` | `30` | meta de posts por grupo por dia |

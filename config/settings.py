@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     )
 
     # Modo do WhatsApp: "fila" (assistida, acima; liga com WHATSAPP_ENABLED) ou
-    # "waha" (cada oferta vira uma mensagem no grupo do nicho, NÃO OFICIAL).
+    # "waha" (as ofertas vão em mensagens ao grupo do nicho, em lotes; NÃO OFICIAL).
     whatsapp_mode: Literal["fila", "waha"] = "fila"
     # Grupos por grupo de destino (config/routing.py): JSON {"grupo_pet": "1203...@g.us"}
     # (scripts/waha_groups.py). Grupo sem id aqui não vai para o WhatsApp.
@@ -134,6 +134,11 @@ class Settings(BaseSettings):
     whatsapp_tick_seconds: int = 30
     # Início do aquecimento do número (AAAA-MM-DD); vazio = sem aquecimento.
     whatsapp_warmup_start: date | None = None
+    # Lote: até N ofertas prontas do mesmo grupo numa mensagem de texto (1 = uma
+    # oferta por mensagem, com foto). Cada lote conta como 1 mensagem nos limites.
+    whatsapp_batch_size: int = 5
+    # Com lote: as ofertas de maior score do dia em cada grupo saem sozinhas, com foto.
+    whatsapp_highlights_per_day: int = 3
 
     # WAHA (API HTTP do WhatsApp, container próprio; docs/WHATSAPP.md). O agente
     # só tem a chave da API: a sessão do WhatsApp fica no container do WAHA.
@@ -355,11 +360,12 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("whatsapp_min_minutes_per_group", "whatsapp_min_seconds_between")
+    @field_validator("whatsapp_min_minutes_per_group", "whatsapp_min_seconds_between", "whatsapp_highlights_per_day")
     @classmethod
     def _intervalo_whatsapp(cls, value: int) -> int:
         if value < 0:
-            raise ValueError("WHATSAPP_MIN_MINUTES_PER_GROUP e WHATSAPP_MIN_SECONDS_BETWEEN não podem ser negativos")
+            raise ValueError("WHATSAPP_MIN_MINUTES_PER_GROUP, WHATSAPP_MIN_SECONDS_BETWEEN e "
+                             "WHATSAPP_HIGHLIGHTS_PER_DAY não podem ser negativos")
         return value
 
     @field_validator("posting_hours_start", "posting_hours_end")
@@ -438,6 +444,7 @@ class Settings(BaseSettings):
         "whatsapp_max_per_group_per_day", "whatsapp_max_per_day", "whatsapp_item_ttl_hours",
         "whatsapp_tick_seconds", "telegram_target_per_group_per_day", "searches_per_cycle",
         "max_searches_per_cycle", "search_results_per_query", "estoque_ttl_hours", "stock_tick_seconds",
+        "whatsapp_batch_size",
     )
     @classmethod
     def _positivo(cls, value: int) -> int:

@@ -162,11 +162,15 @@ def current_limits(now: datetime) -> Limits:
 
 
 # --- contagens ---
+# Um lote (WHATSAPP_BATCH_SIZE) é UMA mensagem: os itens dele têm o mesmo wa_batch_id.
+MESSAGES = func.count(func.distinct(func.coalesce(ScheduledPost.wa_batch_id, ScheduledPost.id)))
+
+
 async def count_by_group(since: datetime) -> dict[str, int]:
     """Mensagens que saíram (ou podem ter saído) por grupo desde ``since``."""
     async with AsyncSession(engine) as session:
         rows = (await session.execute(
-            select(ScheduledPost.channel_id, func.count(ScheduledPost.id))
+            select(ScheduledPost.channel_id, MESSAGES)
             .where(*IS_GROUP_POST, ScheduledPost.status.in_(COUNTED), ScheduledPost.sending_at >= since)
             .group_by(ScheduledPost.channel_id)
         )).all()
@@ -184,6 +188,17 @@ async def last_by_group() -> dict[str, datetime]:
     return {channel_id: _utc(at) for channel_id, at in rows}
 
 
+async def highlights_since(channel_id: str, since: datetime) -> int:
+    """Ofertas que saíram sozinhas (fora de lote) no grupo desde ``since``."""
+    async with AsyncSession(engine) as session:
+        return (await session.execute(
+            select(func.count(ScheduledPost.id)).where(
+                *IS_GROUP_POST, ScheduledPost.channel_id == channel_id, ScheduledPost.wa_batch_id.is_(None),
+                ScheduledPost.status.in_(COUNTED), ScheduledPost.sending_at >= since,
+            )
+        )).scalar() or 0
+
+
 async def last_attempt() -> datetime | None:
     """Horário da última tentativa de envio a qualquer grupo, mesmo que tenha falhado."""
     async with AsyncSession(engine) as session:
@@ -195,7 +210,7 @@ async def published_by_group(since: datetime) -> dict[str, int]:
     """Mensagens enviadas com sucesso desde ``since``, pelo nicho do grupo."""
     async with AsyncSession(engine) as session:
         rows = (await session.execute(
-            select(ScheduledPost.channel_id, func.min(ScheduledPost.niche), func.count(ScheduledPost.id))
+            select(ScheduledPost.channel_id, func.min(ScheduledPost.niche), MESSAGES)
             .where(*IS_GROUP_POST, ScheduledPost.status == "published", ScheduledPost.posted_at >= since)
             .group_by(ScheduledPost.channel_id)
         )).all()

@@ -74,6 +74,10 @@ class ScheduledPost(SQLModel, table=True):
     wa_message_id: str | None = None
     # Score da oferta quando o post nasceu (destaques do WhatsApp, estatísticas).
     score: int | None = None
+    # Grupo do WhatsApp em lote: id do primeiro item da mensagem (todos os itens
+    # dela têm o mesmo; None = saiu sozinho) e a linha da oferta no lote.
+    wa_batch_id: int | None = Field(default=None, index=True)
+    wa_line: str = ""
 
 
 class WhatsAppBatch(SQLModel, table=True):
