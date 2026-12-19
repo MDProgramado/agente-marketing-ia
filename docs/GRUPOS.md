@@ -6,6 +6,8 @@ O mapeamento fica todo em [`config/routing.py`](../config/routing.py). Lá estã
   (`TELEGRAM_CHANNELS`) e, se quiser, um grupo no WhatsApp (`WHATSAPP_GROUPS`).
 - **as categorias**, que dizem o que buscar e para quais grupos vai cada oferta.
   A taxonomia é a mesma no Mercado Livre e na Shopee.
+- **as buscas próprias de cada grupo** (`GROUP_SEARCHES`), além das categorias
+  que levam a ele (seção "Buscas próprias dos grupos").
 
 ## Os 7 grupos
 
@@ -76,15 +78,18 @@ direto.
    Os seguintes também, enquanto o estoque deles estiver abaixo da meta e o
    ciclo não passar de `MAX_SEARCHES_PER_CYCLE` buscas (padrão 16). Assim, um
    ciclo enche vários grupos de uma vez.
-3. As buscas usam as categorias que levam ao grupo, em rodízio (seção "Rodízio
-   das buscas"), alternando Shopee e Mercado Livre quando os dois estão em
+3. Em cada fonte, as buscas do grupo alternam as buscas próprias dele
+   (`GROUP_SEARCHES`, que começam) e as das categorias que levam a ele, cada
+   lista no seu rodízio (seções "Buscas próprias dos grupos" e "Rodízio das
+   buscas"). Shopee e Mercado Livre também se alternam quando os dois estão em
    `DISCOVERY_SOURCES`. Cada busca pede `SEARCH_RESULTS_PER_QUERY` resultados
    (padrão 50, o máximo da Shopee).
 4. Cada resultado passa pelos passos 1 a 3 da próxima seção (histórico de preço,
    filtros, `reclassify` e grupos) e pelo dedup/cooldown de cada grupo. O que
    passa vira **candidata**: uma linha por oferta e grupo de destino, com
    score, preço e validade (`ESTOQUE_TTL_HOURS`, padrão 24). Ainda sem link de
-   afiliado e sem legenda. A mesma oferta achada de novo renova a candidata.
+   afiliado e sem legenda. A mesma oferta achada de novo renova a candidata. O
+   grupo de destino pode não ser o da busca: o título decide.
 5. O log de cada grupo:
    `📦 Grupo grupo_pet: 4 buscas, 23 candidatas novas, estoque 41`.
 
@@ -110,6 +115,43 @@ O `get_stats` (MCP) e o dashboard mostram, por grupo, as candidatas no
 estoque, as publicadas hoje contra a meta e a última busca. Com
 `CICLO_MODO=direto`, volta o ciclo antigo: uma busca por ciclo, publicada na
 hora (até `MAX_POSTS_PER_CYCLE`).
+
+### Buscas próprias dos grupos
+
+`GROUP_SEARCHES` dá a cada grupo as keywords da Shopee (`shopee`) e, se quiser,
+ids de categoria do ML (`ml`, vazio por enquanto: os ids das categorias já
+entram). Elas valem só no estoque.
+
+| Grupo | Buscas próprias (Shopee) |
+|---|---|
+| `grupo_mulher` | secador de cabelo, chapinha, escova secadora, máscara capilar, perfume feminino, bolsa feminina, legging, tênis feminino, kit maquiagem, sérum facial |
+| `grupo_homem` | perfume masculino, barbeador elétrico, máquina de cortar cabelo, relógio masculino, tênis masculino, chuteira, whey protein, creatina, parafusadeira, jogo de chaves |
+| `grupo_casa` | organizador de cozinha, jogo de cama, panela antiaderente, potes herméticos, cortina blackout, luminária led, tapete sala, toalha de banho |
+| `grupo_eletrodomesticos` | air fryer, robô aspirador, aspirador vertical, cafeteira, liquidificador, ventilador, sanduicheira, purificador de água |
+| `grupo_tecnologia` | fone bluetooth, smartwatch, ssd, mouse gamer, teclado mecânico, carregador portátil, caixa de som bluetooth, headset gamer |
+| `grupo_pet` | ração, tapete higiênico, antipulgas, arranhador, cama pet, fonte para gato, brinquedo para cachorro, coleira peitoral |
+| `grupo_maternidade_auto` | fralda, lenço umedecido, mamadeira, babá eletrônica, bolsa maternidade, cadeirinha para carro, bebê conforto, kit higiene bebê |
+
+- **Categoria-base.** Cada busca do grupo ganha uma categoria, para o
+  `reclassify` e os refinos pelo título. É a categoria do grupo com a mesma
+  busca; senão, a que tem uma busca que a contém ("ssd" → `informatica`, por
+  "ssd nvme"); senão, a que tem um refino pelo título que leva ao grupo
+  ("legging" → `moda`); senão, a principal do grupo (`GROUP_MAIN_CATEGORY`:
+  "fralda" → `maternidade`).
+- **Sem repetir.** Uma keyword que é busca do grupo e também de uma categoria
+  dele ("ração") roda só como busca do grupo. O rodízio é o mesmo
+  (`search_rotation:<fonte>:<busca>`).
+- **Título de outro grupo.** A oferta passa pelo `reclassify` e pelos refinos,
+  como nas buscas das categorias. As buscas dos grupos são mais genéricas, então
+  um título claramente de pet (cachorro, cão, gato, filhote, pets) ou de bebê
+  (bebê, recém-nascido) vai para a categoria desse público:
+  "Fralda Descartável para Cães", da busca "fralda" do Babys, vai para o
+  estoque do Pets. Fica no grupo da busca se o título também for do público
+  dele ("Mamadeira Bebê Estampa Gatinho"), se a categoria já levar ao grupo do
+  público ou se esse grupo não tiver canal. "pet", "dog" e "cat" sozinhos não
+  decidem (garrafa PET, hot dog, Caterpillar).
+- O log mostra a busca do grupo:
+  `🔁 Rodízio: busca do grupo_pet / ração (última vez: nunca)`.
 
 ## Como uma oferta é publicada
 
@@ -153,7 +195,11 @@ ciclos buscam todas uma vez. O último uso de cada busca fica no banco
 (`app_state`, chaves `search_rotation:<fonte>:<busca>`) e sobrevive a
 reinícios. O log mostra a escolha:
 `🔁 Rodízio: beleza / shampoo (última vez: 12/12 09:00)`. O dry-run não grava o
-rodízio. No estoque, o rodízio vale dentro das categorias do grupo da vez.
+rodízio. No estoque, o rodízio vale dentro das categorias do grupo da vez, e as
+buscas próprias do grupo têm um rodízio só delas: a usada há mais tempo, sem
+olhar a categoria. Em cada fonte, a lista que começa é a usada há mais tempo
+(empate: as buscas próprias). Assim, a alternância continua de um ciclo para o
+outro, mesmo com uma busca por ciclo.
 
 ## Dedup por grupo
 

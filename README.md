@@ -102,7 +102,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Grupos mais atrasados na meta primeiro;<br/>categorias do grupo em rodízio"]
+    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Grupos mais atrasados na meta primeiro;<br/>buscas do grupo e das categorias dele,<br/>em rodízio"]
     B --> C["Busca em lote: keyword na Shopee<br/>ou categoria no ML"]
     C --> D["Grava o preço do dia<br/>no histórico próprio"]
     D --> F["Filtros, categoria pelo título<br/>e grupos de destino"]
@@ -135,7 +135,9 @@ Todas passam pelo mesmo caminho de link, legenda, aprovação e fila.
 ### 3. Roteamento por grupo
 
 O mapa fica em [`config/routing.py`](config/routing.py). Uma **categoria** diz o que buscar; um **grupo** é o destino. O
-título refina o destino: um tênis masculino achado na categoria de moda vai para o Promo Deles.
+título refina o destino: um tênis masculino achado na categoria de moda vai para o Promo Deles. Cada grupo também tem
+buscas próprias (`GROUP_SEARCHES`), que o estoque alterna com as das categorias; um título claramente de pet ou de bebê
+achado nelas vai para o grupo desse público (docs/GRUPOS.md).
 
 | Grupo | Nome público |
 |---|---|
@@ -242,7 +244,7 @@ Todas as variáveis, comentadas, estão em [`.env.example`](.env.example). As qu
 | `LEGENDA_MODO` | `llm` | `template` monta a legenda sem LLM (título, preço, desconto, nota e link) |
 | `CICLO_MODO` | `estoque` | `estoque` busca em lote e publica aos poucos; `direto` publica na hora (docs/GRUPOS.md) |
 | `TELEGRAM_TARGET_PER_GROUP_PER_DAY` | `30` | meta de posts por grupo por dia |
-| `SEARCHES_PER_CYCLE`, `MAX_SEARCHES_PER_CYCLE` | `4`, `16` | buscas por grupo e no ciclo inteiro |
+| `SEARCHES_PER_CYCLE`, `MAX_SEARCHES_PER_CYCLE` | `4`, `16` | buscas por grupo e no ciclo inteiro (as próprias do grupo, `GROUP_SEARCHES`, alternam com as das categorias) |
 | `REPOST_COOLDOWN_DAYS` | `14` | dias sem repetir um produto no grupo, salvo queda real |
 | `DISCOVERY_SOURCES` | `shopee` | fontes em rodízio; `mercadolivre` exige o `ml_service` |
 | `WHATSAPP_ENABLED`, `WHATSAPP_MODE` | `false`, `fila` | liga a fila assistida; o modo `waha` envia direto aos grupos |

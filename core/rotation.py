@@ -38,11 +38,18 @@ def choose(rules: Iterable[SearchRule], used: dict[str, datetime]) -> SearchRule
         return used.get(rule.query, NEVER)
 
     recent = {category: max(map(last, group)) for category, group in by_category.items()}
-    oldest = min(recent.values())
-    category = random.choice(sorted(c for c, when in recent.items() if when == oldest))
-    group = by_category[category]
-    first = min(map(last, group))
-    return random.choice([r for r in group if last(r) == first])
+    oldest_use = min(recent.values())
+    category = random.choice(sorted(c for c, when in recent.items() if when == oldest_use))
+    return oldest(by_category[category], used)
+
+
+def oldest(rules: Iterable[SearchRule], used: dict[str, datetime]) -> SearchRule | None:
+    """A busca usada há mais tempo, sem olhar a categoria (empate: sorteio)."""
+    rules = list(rules)
+    if not rules:
+        return None
+    first = min(used.get(r.query, NEVER) for r in rules)
+    return random.choice([r for r in rules if used.get(r.query, NEVER) == first])
 
 
 def _key(source: str, query: str) -> str:

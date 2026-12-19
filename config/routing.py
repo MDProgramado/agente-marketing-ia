@@ -13,6 +13,9 @@ suas ofertas vão; ``routes`` refinam pelo título (se várias casarem, vale a s
 ``groups=()`` descarta a oferta). ``SEARCH_RULES`` é a lista plana das buscas,
 cada uma com o seu ``target_groups``.
 
+**Buscas dos grupos** (``GROUP_SEARCHES``) são keywords próprias de cada grupo,
+além das categorias que levam a ele; o ciclo do estoque alterna as duas.
+
 Keywords da Shopee: use o NOME DO PRODUTO, curto, como um comprador digitaria.
 Palavras como "viral", "tiktok", "review", "barato" ou "shopee" trazem
 anúncios fracos que quase nunca passam no MIN_SCORE.
@@ -235,11 +238,16 @@ LEGACY_NICHES = frozenset({
 
 @dataclass(frozen=True)
 class SearchRule:
-    """Uma busca: ``query`` é keyword (Shopee) ou id de categoria (Mercado Livre)."""
+    """Uma busca: ``query`` é keyword (Shopee) ou id de categoria (Mercado Livre).
+
+    ``group`` só nas buscas próprias de um grupo (``GROUP_SEARCHES``); nelas,
+    ``category`` é a categoria-base das ofertas achadas (ver ``group_search_category``).
+    """
     source: str
     query: str
     category: str
     target_groups: tuple[str, ...]
+    group: str = ""
 
 
 SEARCH_RULES: tuple[SearchRule, ...] = tuple(
@@ -248,6 +256,59 @@ SEARCH_RULES: tuple[SearchRule, ...] = tuple(
     for source, queries in (("mercadolivre", category.ml), ("shopee", category.shopee))
     for query in queries
 )
+
+# Buscas próprias de cada grupo, além das categorias que levam a ele: o ciclo do
+# estoque (core/stock.py) alterna estas com as das categorias. "ml" leva ids de
+# categoria do Mercado Livre (as das categorias já entram pelo CATEGORIES).
+GROUP_SEARCHES: dict[str, dict[str, tuple[str, ...]]] = {
+    MULHER: {
+        "shopee": ("secador de cabelo", "chapinha", "escova secadora", "máscara capilar", "perfume feminino",
+                   "bolsa feminina", "legging", "tênis feminino", "kit maquiagem", "sérum facial"),
+        "ml": (),
+    },
+    HOMEM: {
+        "shopee": ("perfume masculino", "barbeador elétrico", "máquina de cortar cabelo", "relógio masculino",
+                   "tênis masculino", "chuteira", "whey protein", "creatina", "parafusadeira", "jogo de chaves"),
+        "ml": (),
+    },
+    CASA: {
+        "shopee": ("organizador de cozinha", "jogo de cama", "panela antiaderente", "potes herméticos",
+                   "cortina blackout", "luminária led", "tapete sala", "toalha de banho"),
+        "ml": (),
+    },
+    ELETRODOMESTICOS: {
+        "shopee": ("air fryer", "robô aspirador", "aspirador vertical", "cafeteira", "liquidificador", "ventilador",
+                   "sanduicheira", "purificador de água"),
+        "ml": (),
+    },
+    TECNOLOGIA: {
+        "shopee": ("fone bluetooth", "smartwatch", "ssd", "mouse gamer", "teclado mecânico", "carregador portátil",
+                   "caixa de som bluetooth", "headset gamer"),
+        "ml": (),
+    },
+    PET: {
+        "shopee": ("ração", "tapete higiênico", "antipulgas", "arranhador", "cama pet", "fonte para gato",
+                   "brinquedo para cachorro", "coleira peitoral"),
+        "ml": (),
+    },
+    MATERNIDADE_AUTO: {
+        "shopee": ("fralda", "lenço umedecido", "mamadeira", "babá eletrônica", "bolsa maternidade",
+                   "cadeirinha para carro", "bebê conforto", "kit higiene bebê"),
+        "ml": (),
+    },
+}
+
+# Categoria-base de uma busca do grupo que não está em nenhuma categoria dele
+# ("fralda", "toalha de banho", "sanduicheira").
+GROUP_MAIN_CATEGORY: dict[str, str] = {
+    MULHER: "beleza",
+    HOMEM: "masculino",
+    CASA: "casa",
+    ELETRODOMESTICOS: "eletrodomesticos",
+    TECNOLOGIA: "eletronicos",
+    PET: "pet",
+    MATERNIDADE_AUTO: "maternidade",
+}
 
 
 def resolve_category(key: str | None) -> str | None:
@@ -385,3 +446,69 @@ def reclassify(category: str, title: str, channels=None) -> str:
     if _common_words(CATEGORIES[current], normalized) >= 2 and all(len(_normalize(kw).split()) == 1 for kw in found):
         return category
     return title_cat
+
+
+# --- buscas próprias dos grupos ---
+
+def _base_category(group: str, source: str, query: str) -> str:
+    """Categoria-base de uma busca do grupo: entre as categorias cujos grupos padrão incluem o grupo,
+    a que tem a mesma busca, depois a que tem uma busca que a contém ("ssd" → "ssd nvme"), depois a
+    que tem um refino pelo título que leva ao grupo ("legging" → moda); senão, ``GROUP_MAIN_CATEGORY``."""
+    keys = [key for key, cat in CATEGORIES.items() if group in cat.groups]
+    if source == "mercadolivre":
+        return next((key for key in keys if query in CATEGORIES[key].ml), GROUP_MAIN_CATEGORY[group])
+    norm = _normalize(query)
+    checks = (
+        lambda cat: any(_normalize(kw) == norm for kw in cat.shopee),
+        lambda cat: any(norm in _normalize(kw) for kw in cat.shopee),
+        lambda cat: any(group in route.groups and _matches(route.words, norm) for route in cat.routes),
+    )
+    for check in checks:
+        found = next((key for key in keys if check(CATEGORIES[key])), None)
+        if found is not None:
+            return found
+    return GROUP_MAIN_CATEGORY[group]
+
+
+GROUP_SEARCH_RULES: dict[str, tuple[SearchRule, ...]] = {
+    group: tuple(
+        SearchRule(source, query, base, CATEGORIES[base].groups, group=group)
+        for source, queries in (("mercadolivre", searches.get("ml", ())), ("shopee", searches.get("shopee", ())))
+        for query in queries
+        for base in (_base_category(group, source, query),)
+    )
+    for group, searches in GROUP_SEARCHES.items()
+}
+
+# Títulos claramente de pet ou de bebê (ver ``group_search_category``). Mais estreitas
+# que PET_WORDS e BEBE: "pet" (garrafa PET), "dog" (hot dog), "cat" (Caterpillar),
+# "gato*" (Gatorade) e "infantil" não decidem sozinhas.
+_PET_CLARO = ("cachorro", "cachorros", "cachorrinho*", "cao", "caes", "gato", "gatos", "gatinho*", "filhote*",
+              "pets", "canino*", "felino*")
+_BEBE_CLARO = ("bebe", "bebes", "recem nascido*")
+# (palavras, grupo do público, categoria para onde a oferta vai)
+_PUBLICO_CLARO = ((_PET_CLARO, PET, "pet"), (_BEBE_CLARO, MATERNIDADE_AUTO, "maternidade"))
+
+
+def group_search_category(group: str, category: str, title: str, channels=None) -> str:
+    """Categoria final de uma oferta achada pela busca própria do ``group`` (``GROUP_SEARCHES``).
+
+    Passa pelo ``reclassify``, como as ofertas das buscas das categorias. Além
+    disso, as buscas dos grupos são mais genéricas ("fralda", "cama pet") e trazem
+    produtos de outro público: um título claramente de pet ou de bebê vai para a
+    categoria desse público ("Fralda para Cães" da busca "fralda" vai para o pet),
+    menos quando a categoria já leva ao grupo do público, quando o título também é
+    do público do grupo da busca ou quando o grupo do público não tem canal.
+    """
+    category = reclassify(category, title, channels)
+    normalized = _normalize(title)
+    groups = groups_for(category, title)
+    own = [words for words, public, _ in _PUBLICO_CLARO if public == group or public in groups]
+    if any(_matches(words, normalized) for words in own):
+        return category
+    for words, public, target in _PUBLICO_CLARO:
+        if public in groups or (channels is not None and public not in channels):
+            continue
+        if _matches(words, normalized):
+            return target
+    return category
