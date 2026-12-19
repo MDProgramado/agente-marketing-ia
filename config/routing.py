@@ -110,7 +110,8 @@ CATEGORIES: dict[str, Category] = {
     "beleza": Category(
         "Beleza e cuidado pessoal (Promo Delas)", (MULHER,), ml=("MLB1246",),
         shopee=("sérum facial", "protetor solar facial", "base líquida", "máscara de cílios", "perfume feminino",
-                "secador de cabelo", "chapinha", "kit pincel maquiagem"),
+                "secador de cabelo", "chapinha", "kit pincel maquiagem", "shampoo", "máscara capilar", "óleo capilar",
+                "escova secadora", "babyliss", "kit cronograma capilar", "condicionador"),
         # MLB1246 traz também barbeador e perfume masculino: esses vão para o grupo_homem.
         routes=(_MASCULINO,),
     ),
@@ -160,7 +161,9 @@ CATEGORIES: dict[str, Category] = {
     "automotivo": Category(
         "Acessórios para veículos", (MULHER, CASA), ml=("MLB5672",),
         shopee=("aspirador automotivo", "calibrador de pneu digital", "suporte celular carro",
-                "kit limpeza automotiva", "organizador banco carro", "carregador veicular"),
+                "kit limpeza automotiva", "organizador banco carro", "carregador veicular", "cera automotiva",
+                "capa de banco carro", "tapete automotivo", "câmera de ré", "som automotivo bluetooth",
+                "shampoo automotivo"),
         routes=(Route(BEBE, (MATERNIDADE_AUTO,)),),
     ),
     "automotivo_bebe": Category(
@@ -178,7 +181,10 @@ CATEGORIES: dict[str, Category] = {
     "pet": Category(
         "Cães, gatos e pets em geral (Promo Pet)", (PET, CASA), ml=("MLB1071",),
         shopee=("ração", "tapete higiênico", "antipulgas", "fonte para gato", "arranhador para gato",
-                "brinquedo para cachorro", "cama pet", "comedouro automático", "coleira peitoral"),
+                "brinquedo para cachorro", "cama pet", "comedouro automático", "coleira peitoral",
+                # Sem estas, o "shampoo" da beleza levaria shampoo de pet ao grupo_mulher.
+                "shampoo para cachorro", "shampoo para gato", "shampoo para cães", "shampoo para gatos",
+                "shampoo pet"),
     ),
     "casa": Category(
         "Casa, móveis e decoração", (CASA,), ml=("MLB1574",),
@@ -303,7 +309,7 @@ def groups_for(category: str | None, title: str) -> tuple[str, ...]:
 
 # Palavras que não dizem nada sobre a categoria.
 _STOPWORDS = frozenset({
-    "para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium", "cabo", "mesa",
+    "para", "com", "sem", "kit", "jogo", "tipo", "novo", "nova", "original", "premium", "cabo", "mesa", "capa",
 })
 
 
@@ -341,11 +347,14 @@ def category_for_title(title: str, channels=None) -> str | None:
     return winners[0] if len(winners) == 1 else None
 
 
+PET_WORDS = ("pet", "pets", "cachorro*", "cao", "caes", "gato*", "dog", "cat", "filhote*")
 # Títulos destes públicos ficam no grupo deles (ver ``reclassify``).
-_PUBLICO = ((BEBE, MATERNIDADE_AUTO), (FEMININO, MULHER))
+_PUBLICO = ((BEBE, MATERNIDADE_AUTO), (FEMININO, MULHER), (PET_WORDS, PET))
 # Keywords que no título costumam ser só um acessório do produto ("Luminária com
-# Cabo USB C"): sozinhas, não trocam a categoria. A busca por elas continua.
-_ACESSORIOS = frozenset({"cabo usb c"})
+# Cabo USB C") ou que valem para vários públicos ("Shampoo para Cães", "Shampoo
+# Automotivo", "Condicionador de Tecidos"): sozinhas, não trocam a categoria.
+# A busca por elas continua.
+_ACESSORIOS = frozenset({"cabo usb c", "shampoo", "condicionador"})
 
 
 def reclassify(category: str, title: str, channels=None) -> str:
@@ -356,7 +365,7 @@ def reclassify(category: str, title: str, channels=None) -> str:
     categoria e nenhuma da categoria da busca; na dúvida, mantém a da busca.
 
     Também mantém a da busca quando:
-    - o título é de bebê ou feminino e a busca já leva ao grupo desse público
+    - o título é de bebê, feminino ou pet e a busca já leva ao grupo desse público
       ("Termômetro Digital Infantil" em maternidade);
     - o título tem 2 palavras em comum com a busca e a outra categoria só tem
       keyword de uma palavra ("Cooler Ventilador para Processador" em informatica);
