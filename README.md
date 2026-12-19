@@ -102,13 +102,14 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Escolhe em rodízio a categoria<br/>há mais tempo sem busca"]
-    B --> C["Busca: keyword na Shopee<br/>ou categoria no ML"]
+    A["Ciclo a cada CYCLE_INTERVAL_HOURS"] --> B["Grupos sem busca há 6 h e os mais atrasados<br/>na meta primeiro; buscas do grupo e das<br/>categorias dele, em rodízio"]
+    B --> C["Busca em lote: keyword na Shopee<br/>ou categoria no ML"]
     C --> D["Grava o preço do dia<br/>no histórico próprio"]
-    D --> E["Ordena pelo score"]
-    E --> F["Confere a categoria pelo título<br/>e escolhe os grupos"]
-    F --> G{"Passa nos filtros do grupo?<br/>score, cooldown, quase duplicado"}
-    G -->|"não"| X["Pula e registra o motivo no log"]
+    D --> F["Filtros, categoria pelo título<br/>e grupos de destino"]
+    F --> S[("Estoque: candidatas<br/>por grupo, por 24 h")]
+    S --> P["Laço do estoque: intervalo para<br/>bater a meta na janela"]
+    P --> G{"Melhor candidata ainda vale?<br/>dedup, quase duplicado, preço"}
+    G -->|"não"| X["Descarta e testa a próxima"]
     G -->|"sim"| H["Link de afiliado próprio do grupo"]
     H --> I["LLM escreve a frase<br/>o código monta a legenda"]
     I --> J{"REQUIRE_APPROVAL?"}
@@ -134,7 +135,9 @@ Todas passam pelo mesmo caminho de link, legenda, aprovação e fila.
 ### 3. Roteamento por grupo
 
 O mapa fica em [`config/routing.py`](config/routing.py). Uma **categoria** diz o que buscar; um **grupo** é o destino. O
-título refina o destino: um tênis masculino achado na categoria de moda vai para o Promo Deles.
+título refina o destino: um tênis masculino achado na categoria de moda vai para o Promo Deles. Cada grupo também tem
+buscas próprias (`GROUP_SEARCHES`), que o estoque alterna com as das categorias; um título claramente de pet ou de bebê
+achado nelas vai para o grupo desse público (docs/GRUPOS.md).
 
 | Grupo | Nome público |
 |---|---|
@@ -213,6 +216,7 @@ stateDiagram-v2
 | [`main.py`](main.py) | entrada; `--dry-run` simula um ciclo |
 | [`config/`](config/) | configuração validada ao iniciar (`settings.py`) e mapa de categorias e grupos (`routing.py`) |
 | [`core/agent.py`](core/agent.py) | orquestra o ciclo, o `/ml`, a pista relâmpago e os jobs |
+| [`core/stock.py`](core/stock.py) | estoque por grupo: busca em lote e publica aos poucos, para bater a meta de cada grupo |
 | [`core/scheduler.py`](core/scheduler.py) | publica no Telegram com cota, intervalo, janela e pausa |
 | [`core/watchlist.py`](core/watchlist.py), [`core/metrics.py`](core/metrics.py), [`core/health.py`](core/health.py) | preços diários, comissões e alertas |
 | [`core/coupon_ingest.py`](core/coupon_ingest.py), [`core/coupon_job.py`](core/coupon_job.py) | mensagens de cupom → cupons → posts |
@@ -235,7 +239,13 @@ Todas as variáveis, comentadas, estão em [`.env.example`](.env.example). As qu
 | `CYCLE_INTERVAL_HOURS` | `6` | intervalo entre buscas |
 | `MIN_SCORE` | `75` | nota mínima, de 0 a 100 |
 | `MAX_POSTS_PER_CHANNEL_PER_DAY` | `8` | cota diária por canal |
-| `POSTING_HOURS_START`, `POSTING_HOURS_END` | `8`, `22` | janela de publicação |
+| `PUBLISH_START_HOUR`, `PUBLISH_END_HOUR` | `8`, `23` | janela de publicação (Telegram, estoque e WhatsApp; `POSTING_HOURS_*` ainda vale) |
+| `WHATSAPP_BATCH_SIZE`, `WHATSAPP_HIGHLIGHTS_PER_DAY` | `5`, `3` | ofertas por mensagem de lote no grupo do WhatsApp e destaques do dia com foto (docs/WHATSAPP.md) |
+| `LEGENDA_MODO` | `llm` | `template` monta a legenda sem LLM (título, preço, desconto, nota e link) |
+| `CICLO_MODO` | `estoque` | `estoque` busca em lote e publica aos poucos; `direto` publica na hora (docs/GRUPOS.md) |
+| `TELEGRAM_TARGET_PER_GROUP_PER_DAY` | `30` | meta de posts por grupo por dia |
+| `SEARCHES_PER_CYCLE`, `MAX_SEARCHES_PER_CYCLE` | `4`, `16` | buscas por grupo e no ciclo inteiro (as próprias do grupo, `GROUP_SEARCHES`, alternam com as das categorias) |
+| `GROUP_MAX_HOURS_WITHOUT_SEARCH` | `6` | grupo sem busca há mais de N horas passa na frente no ciclo |
 | `REPOST_COOLDOWN_DAYS` | `14` | dias sem repetir um produto no grupo, salvo queda real |
 | `DISCOVERY_SOURCES` | `shopee` | fontes em rodízio; `mercadolivre` exige o `ml_service` |
 | `WHATSAPP_ENABLED`, `WHATSAPP_MODE` | `false`, `fila` | liga a fila assistida; o modo `waha` envia direto aos grupos |

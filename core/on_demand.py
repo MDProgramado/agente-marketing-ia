@@ -31,6 +31,7 @@ from sqlmodel import select
 from config.routing import CATEGORIES, category_for_title, reclassify, resolve_category
 from config.settings import engine, settings
 from core.operator import OFFER_TTL, public_offer_id
+from core.price_check import current_offer
 from models.db import OnDemandOffer, OnDemandRequest
 from models.offer import Offer
 from services.marketplaces.base import MarketplaceError
@@ -267,7 +268,7 @@ class OnDemandJob:
                     continue
             results = []
             try:
-                current, note = await self._current(offer)
+                current, note = await current_offer(self.agent.adapters, offer)
                 if current is None:
                     out[public_id] = {"title": offer.title[:120], "error": note}
                     continue
@@ -288,24 +289,3 @@ class OnDemandJob:
             }
         logger.info(f"📤 Publicação sob demanda: {', '.join(args['ids'])}")
         return {"results": out}
-
-    async def _current(self, offer: Offer) -> tuple[Offer | None, str]:
-        """A oferta com o preço de agora, ou (None, motivo) para não publicar.
-
-        A busca pode ter até 2 horas. Na Shopee o item é consultado de novo; se o
-        preço subiu, não publica (o operador escolheu por aquele preço). O ML não
-        consulta item por id: publica o preço da busca e avisa.
-        """
-        adapter = self.agent.adapters.get(offer.source)
-        if offer.source != "shopee" or not offer.shop_id or adapter is None:
-            return offer, "preço da busca, não reconferido"
-        try:
-            fresh = await adapter.get_offer(offer.item_id, offer.shop_id)
-        except Exception as exc:  # noqa: BLE001 - sem conferir, não publica
-            logger.warning(f"Publicação sob demanda: não conferi o preço de {offer.item_id}: {type(exc).__name__}")
-            return None, f"não consegui conferir o preço atual ({type(exc).__name__}); tente de novo"
-        if fresh.price_now is None or (offer.price_now is not None and fresh.price_now > offer.price_now + 0.005):
-            was = f"R$ {offer.price_now:.2f}" if offer.price_now is not None else "?"
-            now_ = f"R$ {fresh.price_now:.2f}" if fresh.price_now is not None else "sem preço"
-            return None, f"o preço mudou de {was} para {now_}; busque de novo"
-        return fresh, "preço conferido agora"

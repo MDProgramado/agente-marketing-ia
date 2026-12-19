@@ -308,4 +308,4 @@ existir, é outro bot: troque o token dele no `.env` do Hermes, do mesmo jeito.
 | dashboard não sobe: `DASHBOARD_PASSWORD é obrigatório` | senha não definida |
 | dashboard fica esperando | ele só sobe quando o agent está `healthy` |
 | posts com status `unknown` | o processo caiu durante um envio; confira o canal antes de reenviar manualmente |
-| nenhum post sai | fora de `POSTING_HOURS_*`, limite diário atingido, ou bot sem permissão no canal (veja `docker compose logs agent`) |
+| nenhum post sai | fora de `PUBLISH_*_HOUR`, limite diário atingido, ou bot sem permissão no canal (veja `docker compose logs agent`) |

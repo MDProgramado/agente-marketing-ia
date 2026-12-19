@@ -174,3 +174,24 @@ def test_fallback_nao_cita_marketplace_errado():
     assert CaptionService._fallback_copy("outra") == "🔥 Achado para conferir!"
     vazio = asyncio.run(CaptionService(_llm(_FakeCompletions(content="   "))).generate(ml))
     assert vazio == "🔥 Achado no Mercado Livre para conferir!"
+
+
+def test_legenda_modo_template_nao_chama_o_llm(monkeypatch):
+    from config.settings import settings
+    from models.offer import Offer
+    from services.caption import CaptionService, build_offer_caption
+    from services.whatsapp_format import format_offer_whatsapp
+
+    monkeypatch.setattr(settings, "legenda_modo", "template")
+    comp = _FakeCompletions(content="não devia aparecer")
+    offer = Offer(source="shopee", item_id="1", title="Fone Bluetooth TWS", image="https://cdn/x.jpg",
+                  link_product="https://shopee.com.br/p/1", price_now=89.9, discount_pct=40, rating=4.8)
+    copy = asyncio.run(CaptionService(_llm(comp)).generate(offer))
+    assert copy == "" and comp.kwargs is None  # o LLM não foi chamado
+    caption = build_offer_caption(offer, copy, "https://s.shopee.com.br/x")
+    assert caption.splitlines() == [
+        "<b>Fone Bluetooth TWS</b>", "", "💰 R$ 89,90", "🏷️ 40% de desconto na Shopee", "⭐ 4.8/5", "",
+        "👉 https://s.shopee.com.br/x",
+    ]
+    wa = format_offer_whatsapp(offer, copy, "https://s.shopee.com.br/x")
+    assert "_" not in wa.splitlines()[1]  # sem linha de copy vazia no WhatsApp

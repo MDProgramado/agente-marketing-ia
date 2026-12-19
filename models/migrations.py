@@ -313,6 +313,19 @@ def _m014_mensagem_do_whatsapp(conn: Connection) -> None:
     _add_missing_columns(conn, "scheduled_posts", {"wa_message_id": "VARCHAR"})
 
 
+def _m016_estoque(conn: Connection) -> None:
+    """scheduled_posts ganha score (o stock_candidate é tabela nova, create_all)."""
+    _add_missing_columns(conn, "scheduled_posts", {"score": "INTEGER"})
+
+
+def _m017_lote_no_grupo_do_whatsapp(conn: Connection) -> None:
+    """scheduled_posts ganha wa_batch_id e wa_line (lote de ofertas no grupo do WhatsApp)."""
+    if not _columns(conn, "scheduled_posts"):
+        return  # banco novo: o create_all cria a tabela já com as colunas e o índice
+    _add_missing_columns(conn, "scheduled_posts", {"wa_batch_id": "INTEGER", "wa_line": "VARCHAR NOT NULL DEFAULT ''"})
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_scheduled_posts_wa_batch_id ON scheduled_posts (wa_batch_id)"))
+
+
 # Tabelas temporárias das migrações que reconstroem tabela (CREATE x_new ->
 # copia -> DROP x -> RENAME). O SQLite não desfaz DDL nesse driver, então uma
 # migração interrompida pode deixar a x_new para trás.
@@ -360,6 +373,8 @@ MIGRATIONS: list[tuple[int, str, Callable[[Connection], None]]] = [
     (14, "id da mensagem no grupo do WhatsApp", _m014_mensagem_do_whatsapp),
     # 15: on_demand_request e on_demand_offer são tabelas novas (create_all); nada a migrar.
     (15, "busca e publicação sob demanda pelo operador", lambda conn: None),
+    (16, "estoque de ofertas por grupo", _m016_estoque),
+    (17, "lote de ofertas no grupo do WhatsApp", _m017_lote_no_grupo_do_whatsapp),
 ]
 
 

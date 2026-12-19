@@ -1,0 +1,401 @@
+"""Estoque de ofertas por grupo: buscar em lote, publicar aos poucos (CICLO_MODO=estoque).
+
+Ciclo de busca (``run_cycle``, a cada CYCLE_INTERVAL_HOURS):
+  * os grupos com canal são ordenados pelo estoque em relação à meta do dia
+    (o mais atrasado primeiro; empate: o que está há mais tempo sem busca). Na
+    frente de todos, os que estão há mais de GROUP_MAX_HOURS_WITHOUT_SEARCH sem
+    busca (ou nunca buscaram), do mais antigo para o mais novo;
+  * o primeiro sempre recebe até SEARCHES_PER_CYCLE buscas; os seguintes, só
+    enquanto o estoque deles estiver abaixo da meta (ou se estiverem há tempo
+    demais sem busca) e sobrar orçamento (MAX_SEARCHES_PER_CYCLE no ciclo inteiro);
+  * as buscas do grupo alternam, em cada fonte, as buscas próprias dele
+    (GROUP_SEARCHES, que começam) e as das categorias que levam a ele, cada lista
+    no seu rodízio persistente (core/rotation.py); as fontes de DISCOVERY_SOURCES
+    também se alternam;
+  * cada busca grava o histórico de preço e aplica os filtros do ciclo (desconto
+    mínimo e AMS da Shopee, Full do ML, score mínimo), o reclassify pelo título
+    (nas buscas próprias, também ``group_search_category``: título claramente de
+    pet ou de bebê vai para o grupo desse público) e o dedup/cooldown por grupo.
+    A oferta aprovada vira candidata (uma linha por oferta e grupo de destino,
+    que pode não ser o grupo da busca), sem link de afiliado nem legenda.
+
+Publicação (``publish_tick``, laço próprio a cada STOCK_TICK_SECONDS):
+  * para cada grupo, o intervalo é o tempo que falta na janela dividido pelos
+    posts que faltam para a meta; quando chega a vez, sai a melhor candidata
+    válida (maior score), pelo fluxo normal (``_process_for_groups``: dedup de
+    novo, link de afiliado, legenda, Telegram e item do WhatsApp);
+  * enquanto o grupo tiver post pendente no Telegram, não cria outro (o
+    scheduler ainda respeita MAX_POSTS_PER_CHANNEL_PER_DAY e
+    MIN_MINUTES_BETWEEN_POSTS);
+  * na Shopee o preço é conferido de novo antes de publicar (core/price_check.py).
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
+
+from loguru import logger
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from config.routing import (
+    CATEGORIES,
+    GROUP_SEARCH_RULES,
+    GROUPS,
+    SEARCH_RULES,
+    SearchRule,
+    group_search_category,
+    reclassify,
+)
+from config.settings import engine, settings
+from core import rotation
+from core.health import record_marketplace_result
+from core.on_demand import offer_from_json, offer_to_json
+from core.operator import STOCK_SEARCH_PREFIX, stock_target
+from core.price_check import current_offer
+from core.scheduler import FLASH, in_posting_window, start_of_local_day, window_end
+from models.db import AppState, ScheduledPost, StockCandidate
+from models.offer import Offer
+from services.marketplaces.base import MarketplaceError
+from services.price_history import record_observations
+
+if TYPE_CHECKING:
+    from core.agent import MarketingAgent
+
+CANDIDATE = "candidate"
+# Resultados por busca que cada marketplace aceita.
+MAX_RESULTS = {"shopee": 50, "mercadolivre": 100}
+# Candidatas testadas por grupo numa rodada (as barradas são descartadas).
+MAX_TRIES = 5
+# app_state: quando o estoque criou o último post do grupo.
+LAST_POST_PREFIX = "stock_last_post:"
+_COUNTED = ("sending", "published", "unknown")
+
+
+def _last_use(rules: list[SearchRule], used: dict[str, datetime]) -> datetime:
+    """Uso mais recente de uma lista de buscas (nunca usada: ``rotation.NEVER``)."""
+    return max((used.get(r.query, rotation.NEVER) for r in rules), default=rotation.NEVER)
+
+
+def _utc(dt: datetime | None) -> datetime | None:
+    if dt is None or dt.tzinfo is not None:
+        return dt
+    return dt.replace(tzinfo=UTC)
+
+
+async def _read_times(prefix: str) -> dict[str, datetime]:
+    async with AsyncSession(engine) as session:
+        rows = (await session.execute(select(AppState).where(AppState.key.startswith(prefix)))).scalars().all()
+    out = {}
+    for row in rows:
+        try:
+            out[row.key[len(prefix):]] = _utc(datetime.fromisoformat(row.value))
+        except ValueError:
+            continue
+    return out
+
+
+async def _write_time(key: str, when: datetime) -> None:
+    async with AsyncSession(engine) as session:
+        row = await session.get(AppState, key)
+        if row is None:
+            session.add(AppState(key=key, value=when.isoformat(), updated_at=when))
+        else:
+            row.value, row.updated_at = when.isoformat(), when
+        await session.commit()
+
+
+class StockJob:
+    def __init__(self, agent: MarketingAgent):
+        self.agent = agent
+
+    # --- grupos e regras ---
+    def categories_for(self, group: str) -> list[str]:
+        """Categorias ativas que levam ao grupo (pelos grupos padrão)."""
+        active = self.agent.active_categories()
+        return [key for key, cat in CATEGORIES.items() if group in cat.groups and key in active]
+
+    def own_rules(self, group: str, source: str) -> list[SearchRule]:
+        """Buscas próprias do grupo (GROUP_SEARCHES) na fonte, se a categoria-base estiver ativa."""
+        categories = set(self.categories_for(group))
+        return [r for r in GROUP_SEARCH_RULES.get(group, ()) if r.source == source and r.category in categories]
+
+    def category_rules(self, group: str, source: str) -> list[SearchRule]:
+        """Buscas das categorias que levam ao grupo, menos as que já são buscas próprias dele."""
+        categories = set(self.categories_for(group))
+        own = {r.query for r in self.own_rules(group, source)}
+        return [r for r in SEARCH_RULES if r.source == source and r.category in categories and r.query not in own]
+
+    def rules_for(self, group: str, source: str) -> list[SearchRule]:
+        return self.own_rules(group, source) + self.category_rules(group, source)
+
+    def sources_for(self, group: str) -> list[str]:
+        """Fontes de DISCOVERY_SOURCES com busca para o grupo, na ordem configurada."""
+        return [s for s in settings.discovery_sources if self.rules_for(group, s) and self._adapter(s) is not None]
+
+    def _adapter(self, source: str):
+        if source == "shopee":
+            return self.agent.marketplace
+        adapter = self.agent.adapters.get(source)
+        return adapter if adapter is not None and hasattr(adapter, "search_category") else None
+
+    @staticmethod
+    async def stock_counts(now: datetime) -> dict[str, int]:
+        async with AsyncSession(engine) as session:
+            rows = (await session.execute(
+                select(StockCandidate.group, func.count(StockCandidate.id))
+                .where(StockCandidate.status == CANDIDATE, StockCandidate.expires_at > now)
+                .group_by(StockCandidate.group)
+            )).all()
+        return dict(rows)
+
+    @staticmethod
+    async def expire(now: datetime) -> int:
+        async with AsyncSession(engine) as session:
+            result = await session.execute(
+                update(StockCandidate)
+                .where(StockCandidate.status == CANDIDATE, StockCandidate.expires_at <= now)
+                .values(status="expired", updated_at=now)
+            )
+            await session.commit()
+        return result.rowcount or 0
+
+    # --- ciclo de busca ---
+    async def run_cycle(self, dry_run: bool = False, now: datetime | None = None) -> int:
+        """Enche o estoque dos grupos mais atrasados. Retorna quantas candidatas novas entraram."""
+        now = now or datetime.now(UTC)
+        if not dry_run:
+            await self.expire(now)
+        groups = [g for g in GROUPS if g in settings.telegram_channels]
+        without = [g for g in groups if not self.sources_for(g)]
+        if without:
+            logger.info(f"📦 Sem busca ativa para {without} (sem categoria com canal ou sem fonte): ficam de fora")
+        groups = [g for g in groups if g not in without]
+        if not groups:
+            logger.warning("📦 Nenhum grupo com canal tem categoria para buscar")
+            return 0
+        stock = await self.stock_counts(now)
+        last = await _read_times(STOCK_SEARCH_PREFIX)
+        order = list(GROUPS)
+        limit = timedelta(hours=settings.group_max_hours_without_search)
+
+        def overdue(group: str) -> bool:
+            return now - last.get(group, rotation.NEVER) > limit
+
+        def priority(group: str) -> tuple:
+            ratio, when = stock.get(group, 0) / stock_target(group), last.get(group, rotation.NEVER)
+            # Garantia mínima: os que estão há tempo demais sem busca vêm antes, do mais antigo.
+            return (0, when, ratio, order.index(group)) if overdue(group) else (1, ratio, when, order.index(group))
+
+        groups.sort(key=priority)
+        used: dict[str, dict[str, datetime]] = {}
+        budget, total = settings.max_searches_per_cycle, 0
+        for index, group in enumerate(groups):
+            if budget <= 0:
+                break
+            if index > 0 and not overdue(group) and stock.get(group, 0) >= stock_target(group):
+                continue  # o primeiro sempre busca; os outros, só se precisarem
+            if overdue(group) and group in last:
+                logger.info(f"📦 Grupo {group} sem busca há mais de {settings.group_max_hours_without_search} h: "
+                            "passa na frente")
+            searches, added = await self._fill(group, min(settings.searches_per_cycle, budget), used, now, dry_run)
+            budget -= searches
+            total += added
+            stock = await self.stock_counts(now) if not dry_run else stock
+            logger.info(f"📦 Grupo {group}: {searches} buscas, {added} candidatas novas, "
+                        f"estoque {stock.get(group, 0)}")
+            if not dry_run:
+                await _write_time(f"{STOCK_SEARCH_PREFIX}{group}", now)
+        return total
+
+    async def _fill(
+        self, group: str, searches: int, used: dict[str, dict[str, datetime]], now: datetime, dry_run: bool,
+    ) -> tuple[int, int]:
+        sources = self.sources_for(group)
+        pools = {s: (self.own_rules(group, s), self.category_rules(group, s)) for s in sources}
+        turns: dict[str, int] = {}  # por fonte: quantas buscas já foram, a partir da lista que começa
+        done = added = 0
+        for turn in range(searches):
+            source = sources[turn % len(sources)]
+            if source not in used:
+                used[source] = await rotation.load(source, now)
+            own, others = pools[source]
+            if source not in turns:
+                # Começa pela lista usada há mais tempo (empate: as buscas próprias). Assim a
+                # alternância continua de um ciclo para o outro mesmo com uma busca por ciclo.
+                turns[source] = 0 if _last_use(own, used[source]) <= _last_use(others, used[source]) else 1
+            use_own = bool(own) and (not others or turns[source] % 2 == 0)
+            turns[source] += 1
+            rule = rotation.oldest(own, used[source]) if use_own else rotation.choose(others, used[source])
+            if rule is None:
+                continue
+            previous = used[source].get(rule.query)
+            used[source][rule.query] = now
+            when = previous.astimezone(ZoneInfo(settings.timezone)).strftime("%d/%m %H:%M") if previous else "nunca"
+            label = f"busca do {group}" if rule.group else rule.category
+            logger.info(f"🔁 Rodízio: {label} / {rule.query} (última vez: {when})")
+            if not dry_run:
+                await rotation.mark(source, rule.query, now)  # antes: uma busca que falha também passa a vez
+            done += 1
+            added += await self._search(source, rule, now, dry_run)
+        return done, added
+
+    async def _search(self, source: str, rule: SearchRule, now: datetime, dry_run: bool) -> int:
+        from core.agent import min_score_for, score_offer
+
+        adapter = self._adapter(source)
+        limit = min(settings.search_results_per_query, MAX_RESULTS.get(source, 50))
+        try:
+            if source == "mercadolivre":
+                offers = await adapter.search_category(rule.query, limit=limit)
+            else:
+                offers = await adapter.search_offers(rule.query, limit=limit)
+        except MarketplaceError as exc:
+            logger.error(f"Falha ao buscar ofertas ({source}): {exc}")
+            await record_marketplace_result(source, ok=False, error=str(exc), code=exc.code)
+            return 0
+        await record_marketplace_result(source, ok=True)
+        if not dry_run:
+            # Todo resultado vira observação de preço ANTES de qualquer filtro.
+            await record_observations(offers, niche=rule.category, now=now)
+        logger.info(f"🔎 {len(offers)} produtos encontrados em '{rule.query}' ({source})")
+        offers = self.agent._min_discount(offers, source)
+        added = 0
+        channels = settings.telegram_channels
+        for offer in offers:
+            score = score_offer(offer)
+            if score < min_score_for(offer) or not offer.image or not offer.link_product:
+                continue
+            if rule.group:
+                category = group_search_category(rule.group, rule.category, offer.title, channels)
+            else:
+                category = reclassify(rule.category, offer.title, channels)
+            groups = self.agent.target_groups(category, offer)
+            if not groups:
+                continue
+            priced = await self.agent._apply_price_reference(offer, now)
+            for group in groups:
+                if await self.agent._check_memory(priced, group, now):
+                    continue
+                if await self._add(offer, category, group, score, now, dry_run):
+                    added += 1
+        return added
+
+    @staticmethod
+    async def _add(offer: Offer, category: str, group: str, score: int, now: datetime, dry_run: bool) -> bool:
+        """Grava a candidata. A mesma oferta já no estoque do grupo é renovada (não conta como nova)."""
+        if dry_run:
+            logger.info(f"[DRY-RUN] Estoque de {group}: {offer.title} (score {score}, {category})")
+            return True
+        expires = now + timedelta(hours=settings.estoque_ttl_hours)
+        async with AsyncSession(engine) as session:
+            row = (await session.execute(
+                select(StockCandidate).where(
+                    StockCandidate.source == offer.source, StockCandidate.item_id == offer.item_id,
+                    StockCandidate.group == group, StockCandidate.status == CANDIDATE,
+                )
+            )).scalars().first()
+            new = row is None
+            if new:
+                row = StockCandidate(source=offer.source, item_id=offer.item_id, group=group, created_at=now,
+                                     category=category, offer="", expires_at=expires)
+            row.offer, row.category, row.score, row.price = offer_to_json(offer), category, score, offer.price_now
+            row.updated_at, row.expires_at = now, expires
+            session.add(row)
+            await session.commit()
+        return new
+
+    # --- publicação ---
+    async def publish_tick(self, now: datetime | None = None) -> int:
+        """Uma rodada: no máximo um post novo por grupo. Retorna quantos foram criados."""
+        now = now or datetime.now(UTC)
+        await self.expire(now)
+        start, end, tz = settings.posting_hours_start, settings.posting_hours_end, settings.timezone
+        if not in_posting_window(now, start, end, tz):
+            return 0
+        left = window_end(now, start, end, tz) - now
+        last = await _read_times(LAST_POST_PREFIX)
+        created = 0
+        for group in [g for g in GROUPS if g in settings.telegram_channels]:
+            if await self._publish_group(group, left, last.get(group), now):
+                created += 1
+        return created
+
+    @staticmethod
+    async def _today(channel: str, now: datetime) -> tuple[int, int, int]:
+        """(saíram hoje, aguardando aprovação, pendentes) dos posts normais do canal."""
+        day_start = start_of_local_day(now, settings.timezone)
+        regular = (ScheduledPost.destination == "telegram", ScheduledPost.channel_id == channel,
+                   ScheduledPost.deal_kind != FLASH)
+        async with AsyncSession(engine) as session:
+            sent = (await session.execute(select(func.count(ScheduledPost.id)).where(
+                *regular, ScheduledPost.status.in_(_COUNTED), ScheduledPost.sending_at >= day_start,
+            ))).scalar() or 0
+            waiting = (await session.execute(select(func.count(ScheduledPost.id)).where(
+                *regular, ScheduledPost.status == "awaiting_approval", ScheduledPost.created_at >= day_start,
+            ))).scalar() or 0
+            pending = (await session.execute(select(func.count(ScheduledPost.id)).where(
+                *regular, ScheduledPost.status.in_(("pending", "draft")),
+            ))).scalar() or 0
+        return sent, waiting, pending
+
+    async def _publish_group(self, group: str, left: timedelta, last: datetime | None, now: datetime) -> bool:
+        sent, waiting, pending = await self._today(settings.telegram_channels[group], now)
+        if pending:
+            return False  # o scheduler ainda não publicou o anterior
+        remaining = stock_target(group) - sent - waiting
+        if remaining <= 0:
+            return False
+        if last is not None and now - last < left / remaining:
+            return False
+        async with AsyncSession(engine) as session:
+            rows = (await session.execute(
+                select(StockCandidate)
+                .where(StockCandidate.group == group, StockCandidate.status == CANDIDATE,
+                       StockCandidate.expires_at > now)
+                .order_by(StockCandidate.score.desc(), StockCandidate.id)
+                .limit(MAX_TRIES)
+            )).scalars().all()
+        for row in rows:
+            if await self._try(row, group, now):
+                await _write_time(f"{LAST_POST_PREFIX}{group}", now)
+                return True
+        return False
+
+    async def _try(self, row: StockCandidate, group: str, now: datetime) -> bool:
+        offer = offer_from_json(row.offer)
+        current, note = await current_offer(self.agent.adapters, offer)
+        if current is None:
+            await self._close(row.id, "discarded", note, now)
+            return False
+        results = await self.agent._process_for_groups(current, row.category, groups=[group], now=now)
+        result = results[0] if results else None
+        if result is not None and result.ok:
+            await self._close(row.id, "scheduled", "", now, post_id=result.post_id)
+            logger.info(f"📤 Estoque → post {result.post_id} em {group}: {offer.title}")
+            return True
+        reason = (result.reason if result else None) or self.agent.last_skip_reason or "filtro"
+        await self._close(row.id, "discarded", reason, now)
+        return False
+
+    @staticmethod
+    async def _close(row_id: int, status: str, reason: str, now: datetime, post_id: int | None = None) -> None:
+        async with AsyncSession(engine) as session:
+            await session.execute(
+                update(StockCandidate).where(StockCandidate.id == row_id, StockCandidate.status == CANDIDATE)
+                .values(status=status, reason=reason[:200], post_id=post_id, updated_at=now)
+            )
+            await session.commit()
+
+    async def run_loop(self) -> None:
+        while True:
+            try:
+                await self.publish_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - o laço não pode morrer
+                logger.error(f"Estoque: erro na publicação: {type(exc).__name__}: {exc}")
+            await asyncio.sleep(settings.stock_tick_seconds)
