@@ -148,13 +148,19 @@ entram). Elas valem só no estoque.
   (`search_rotation:<fonte>:<busca>`).
 - **Título de outro grupo.** A oferta passa pelo `reclassify` e pelos refinos,
   como nas buscas das categorias. As buscas dos grupos são mais genéricas, então
-  um título claramente de pet (cachorro, cão, gato, filhote, pets) ou de bebê
-  (bebê, recém-nascido) vai para a categoria desse público:
+  um título claramente de pet ou de bebê vai para a categoria desse público:
   "Fralda Descartável para Cães", da busca "fralda" do Babys, vai para o
-  estoque do Pets. Fica no grupo da busca se o título também for do público
-  dele ("Mamadeira Bebê Estampa Gatinho"), se a categoria já levar ao grupo do
-  público ou se esse grupo não tiver canal. "pet", "dog" e "cat" sozinhos não
-  decidem (garrafa PET, hot dog, Caterpillar).
+  estoque do Pets.
+  - Decidem: cão, cães, filhote, felino, canino, pets, "para cachorro", "para
+    gato", "cães e gatos"; bebê, recém-nascido.
+  - Não decidem: gato, gatinho e cachorro sozinhos (estampa, "Orelha de Gato"),
+    "cachorro quente", "pet" (garrafa PET), "dog" (hot dog), "cat"
+    (Caterpillar) e "infantil".
+  - Fica no grupo da busca se o título também for do público dele ("Mamadeira
+    Bebê Estampa Gatinho"), se for dos dois públicos ou se a categoria já levar
+    ao grupo do público. Se o grupo do público não tiver canal, vale o
+    roteamento normal: o pet também vai ao Casa; sem nenhum canal, a oferta fica
+    de fora.
 - O log mostra a busca do grupo:
   `🔁 Rodízio: busca do grupo_pet / ração (última vez: nunca)`.
 
