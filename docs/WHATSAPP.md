@@ -103,7 +103,13 @@ _Links de afiliado: ..._
 - Cada oferta tem o link curto próprio do WhatsApp (sub_id `wa`), e o rodapé
   é o `WHATSAPP_DIGEST_FOOTER`.
 - **Um lote conta como uma mensagem** nos limites (`WHATSAPP_MAX_PER_GROUP_PER_DAY`
-  etc.). Com 6 mensagens por grupo e lotes de 5, cabem até 30 ofertas por dia.
+  etc.). Cada destaque e cada oferta que sai sozinha também é uma mensagem. Com
+  os padrões (6 mensagens por grupo, 3 destaques e lotes de 5), cabem até
+  3 + 3 × 5 = 18 ofertas por grupo por dia; com `WHATSAPP_HIGHLIGHTS_PER_DAY=0`,
+  até 30.
+- **Sozinhas, sem esperar o lote:** `/ml`, ofertas com cupom do canal do ML e
+  relâmpago saem como antes do lote, uma por mensagem, com foto, assim que o
+  grupo pode receber. Elas contam nos limites, mas não gastam destaque.
 - Lote incompleto espera juntar N ofertas. Ele só sai incompleto na última
   meia hora da janela (ou no último `WHATSAPP_MIN_MINUTES_PER_GROUP`, se for
   maior) ou quando o item mais antigo está a 1 h de expirar.

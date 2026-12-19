@@ -44,11 +44,10 @@ from config.settings import engine, settings
 from core import wa_state
 from core.scheduler import FLASH, in_posting_window, start_of_local_day, window_end
 from models.db import ScheduledPost, StockCandidate
-from services.caption import format_brl
 from services.sinks.base import Sink
 from services.telegram import TelegramError, TelegramService
 from services.waha import WahaClient, WahaError, sniff_mimetype
-from services.whatsapp_format import build_group_batch, clean_text, day_period
+from services.whatsapp_format import build_group_batch, day_period
 
 MAX_ERRORS = 3
 STATUS_CACHE = timedelta(seconds=60)
@@ -216,6 +215,10 @@ class WahaGroupSink(Sink):
     async def _choose(
         self, jid: str, items: list[ScheduledPost], now: datetime,
     ) -> tuple[str, list[ScheduledPost]] | None:
+        # Sem linha de lote (/ml, cupom, relâmpago): sai sozinho, com foto, sem esperar o lote.
+        solo = [p for p in items if not p.wa_line]
+        if solo:
+            return "single", solo[:1]
         day_start = start_of_local_day(now, settings.timezone)
         top = max(items, key=lambda p: (p.score or 0, -p.id))
         highlights = settings.whatsapp_highlights_per_day
@@ -237,18 +240,23 @@ class WahaGroupSink(Sink):
 
     @staticmethod
     async def _top_of_day(jid: str, top: ScheduledPost, day_start: datetime) -> bool:
-        """``top`` está entre as WHATSAPP_HIGHLIGHTS_PER_DAY de maior score do grupo hoje (fila + estoque)."""
+        """``top`` está entre as WHATSAPP_HIGHLIGHTS_PER_DAY de maior score do grupo hoje (fila + estoque).
+
+        Da fila, só os itens de lote (os que saem sozinhos de qualquer jeito não
+        disputam); do estoque, as candidatas achadas ou renovadas hoje.
+        """
         niches = [niche for niche, group_jid in settings.whatsapp_groups.items() if group_jid == jid]
         async with AsyncSession(engine) as session:
             queued = (await session.execute(
                 select(ScheduledPost.score).where(
                     *wa_state.IS_GROUP_POST, ScheduledPost.channel_id == jid, ScheduledPost.created_at >= day_start,
+                    ScheduledPost.wa_line != "",
                 )
             )).scalars().all()
             stock = (await session.execute(
                 select(StockCandidate.score).where(
                     StockCandidate.group.in_(niches), StockCandidate.status == "candidate",
-                    StockCandidate.created_at >= day_start,
+                    StockCandidate.updated_at >= day_start,
                 )
             )).scalars().all()
         scores = sorted((s or 0 for s in [*queued, *stock]), reverse=True)
@@ -378,13 +386,8 @@ class WahaGroupSink(Sink):
     # --- lote ---
     @staticmethod
     def _line(post: ScheduledPost) -> str:
-        """Linha do item no lote (gravada quando o item nasceu; reserva para itens antigos)."""
-        if post.wa_line:
-            return post.wa_line
-        head = f"*{clean_text(post.product_name)[:60]}*"
-        if post.price is not None:
-            head += f" · {format_brl(float(post.price))}"
-        return f"{head}\n👉 {post.affiliate_link}"
+        """Linha do item no lote, gravada quando o item nasceu (item sem linha nunca entra em lote)."""
+        return post.wa_line
 
     async def _send_batch(self, posts: list[ScheduledPost], now: datetime) -> int:
         """Até N itens numa mensagem de texto. Todos são reivindicados ANTES do envio (nunca reenvia)."""

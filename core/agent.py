@@ -657,7 +657,9 @@ class MarketingAgent:
             return self._skip(f"erro ao preparar o post {post_id}", offer, retry=True)
         self.last_post_id = post_id
         logger.info(f"📅 Post {post_id} agendado: {offer.title} → {channel_id}")
-        await self._queue_whatsapp(offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval")
+        await self._queue_whatsapp(
+            offer, niche, copy, parent_post_id=post_id, held=status == "awaiting_approval", batchable=not curated,
+        )
         return True
 
     def _whatsapp_channel(self, niche: str) -> str | None:
@@ -667,13 +669,18 @@ class MarketingAgent:
         return f"wa:{niche}" if getattr(self, "whatsapp", None) is not None else None
 
     async def _queue_whatsapp(
-        self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False
+        self, offer: Offer, niche: str, copy: str, parent_post_id: int | None = None, held: bool = False,
+        batchable: bool = True,
     ) -> int | None:
         """Item do WhatsApp (grupo ou fila assistida): link curto PRÓPRIO (sub_ids "wa").
 
         Com ``held=True`` (post do Telegram aguardando aprovação) o item fica em
         ``wa_held`` e só entra na fila quando o post for aprovado (approve_post);
         rejeição ou expiração do post cancelam o item junto.
+
+        No modo waha, só o item que pode ir em lote ganha a linha do lote
+        (``wa_line``). /ml e cupons (``batchable=False``) e relâmpago saem
+        sozinhos, com foto, sem esperar o lote, como antes do lote existir.
         """
         channel_id = self._whatsapp_channel(niche)
         if channel_id is None:
@@ -696,7 +703,7 @@ class MarketingAgent:
                 try:
                     post.caption = format_offer_whatsapp(offer, copy, link)
                     post.affiliate_link = link
-                    if settings.whatsapp_mode == "waha":
+                    if settings.whatsapp_mode == "waha" and batchable and offer.deal_kind != "flash":
                         post.wa_line = format_offer_line(offer, link)
                 except ExpiredCouponError:
                     post.status = "expired"
