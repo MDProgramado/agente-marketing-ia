@@ -98,12 +98,12 @@ def _metrics_by(session: Session, column) -> list[dict]:
 
 def _stock_by_group(session: Session, now: datetime) -> list[dict]:
     """Por grupo com canal: candidatas no estoque, publicadas hoje / meta e a última busca."""
+    # Datas com fuso (o sqlmodel novo recusa datas sem fuso nas consultas).
     local = now.astimezone(ZoneInfo(settings.timezone))
-    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC).replace(tzinfo=None)
-    naive_now = now.astimezone(UTC).replace(tzinfo=None)
+    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     stock = dict(session.exec(
         select(StockCandidate.group, func.count(StockCandidate.id))
-        .where(StockCandidate.status == "candidate", StockCandidate.expires_at > naive_now)
+        .where(StockCandidate.status == "candidate", StockCandidate.expires_at > now.astimezone(UTC))
         .group_by(StockCandidate.group)
     ).all())
     published = dict(session.exec(
