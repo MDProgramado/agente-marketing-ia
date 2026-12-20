@@ -218,6 +218,7 @@ stateDiagram-v2
 | [`core/agent.py`](core/agent.py) | orquestra o ciclo, o `/ml`, a pista relâmpago e os jobs |
 | [`core/stock.py`](core/stock.py) | estoque por grupo: busca em lote e publica aos poucos, para bater a meta de cada grupo |
 | [`core/scheduler.py`](core/scheduler.py) | publica no Telegram com cota, intervalo, janela e pausa |
+| [`core/window.py`](core/window.py) | janela de postagem e dia local (também usada pelo MCP do Hermes) |
 | [`core/watchlist.py`](core/watchlist.py), [`core/metrics.py`](core/metrics.py), [`core/health.py`](core/health.py) | preços diários, comissões e alertas |
 | [`core/coupon_ingest.py`](core/coupon_ingest.py), [`core/coupon_job.py`](core/coupon_job.py) | mensagens de cupom → cupons → posts |
 | [`core/admin_bot.py`](core/admin_bot.py), [`core/operator.py`](core/operator.py) | comandos do admin e operações compartilhadas com o MCP |

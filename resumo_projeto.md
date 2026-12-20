@@ -69,6 +69,7 @@ graph TD
 | `main.py` | Entrypoint (`--dry-run` simula um ciclo sem gravar nem enviar) |
 | `core/agent.py` | `MarketingAgent`: ciclo, relâmpago, `/ml`, cooldown, agendamento |
 | `core/scheduler.py` | Publica no máximo uma vez por post; cota, intervalo, janela, pausa e expiração |
+| `core/window.py` | Janela de postagem e dia local (funções puras, também usadas pelo MCP do Hermes) |
 | `core/sent.py` | Registro de envio (`sent_product`), gravado só quando o post sai |
 | `core/watchlist.py` | Consulta diária de preços por id, em rodízio |
 | `core/metrics.py` | Atribui pedidos/comissão a cada post pelo sub_id `p<id>` |

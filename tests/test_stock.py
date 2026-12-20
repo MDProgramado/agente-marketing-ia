@@ -505,7 +505,7 @@ def test_janela_publish_e_nome_antigo(monkeypatch):
     (8, 8, 23, 15), (22, 8, 23, 1), (23, 20, 2, 3), (1, 20, 2, 1), (5, 0, 0, 19),
 ])
 def test_fim_da_janela(local_hour, start, end, hours_left):
-    from core.scheduler import window_end
+    from core.window import window_end
 
     now = datetime(2026, 12, 10, local_hour + 3, 0, tzinfo=UTC) if local_hour + 3 < 24 else \
         datetime(2026, 12, 11, local_hour + 3 - 24, 0, tzinfo=UTC)
@@ -516,7 +516,7 @@ def test_fim_da_janela(local_hour, start, end, hours_left):
     (8, 8, 23, 0), (22, 8, 23, 14), (23, 20, 2, 3), (1, 20, 2, 5), (5, 0, 0, 5), (5, 0, 24, 5),
 ])
 def test_inicio_da_janela(local_hour, start, end, hours_since):
-    from core.scheduler import window_start
+    from core.window import window_start
 
     now = datetime(2026, 12, 10, local_hour + 3, 0, tzinfo=UTC) if local_hour + 3 < 24 else \
         datetime(2026, 12, 11, local_hour + 3 - 24, 0, tzinfo=UTC)

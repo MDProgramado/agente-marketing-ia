@@ -23,7 +23,7 @@ from sqlmodel import Session, desc, select
 from config.routing import group_label
 from config.settings import create_sync_engine, settings
 from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_posts_since
-from core.scheduler import window_start
+from core.window import window_start
 from models.db import AppState, ProductPerformance, ScheduledPost, SentProduct, StockCandidate, WhatsAppBatch
 
 if not settings.dashboard_password:
