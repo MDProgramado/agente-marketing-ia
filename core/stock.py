@@ -58,10 +58,10 @@ from config.settings import engine, settings
 from core import rotation
 from core.health import record_marketplace_result
 from core.on_demand import offer_from_json, offer_to_json
-from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_posts_since
+from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_day_start, target_posts_since
 from core.price_check import current_offer
 from core.scheduler import FLASH
-from core.window import in_posting_window, window_end, window_start
+from core.window import in_posting_window, window_end
 from models.db import AppState, ScheduledPost, StockCandidate
 from models.offer import Offer
 from services.marketplaces.base import MarketplaceError
@@ -388,7 +388,7 @@ class StockJob:
         A meta conta desde o início da janela (não da meia-noite): numa janela que
         vira a noite, os posts de antes e de depois da meia-noite somam na mesma meta.
         """
-        since = window_start(now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone)
+        since = target_day_start(now)
         regular = (ScheduledPost.destination == "telegram", ScheduledPost.channel_id == channel,
                    ScheduledPost.deal_kind != FLASH)
         async with AsyncSession(engine) as session:

@@ -118,13 +118,14 @@ def test_dashboard_mostra_o_estoque_por_grupo(fresh_db, monkeypatch):
     (datetime(2026, 12, 11, 1, 0), 3),  # a janela que vira a noite soma 20:00, 23:30 e 00:30
     (datetime(2026, 12, 11, 10, 0), 0),  # fora da janela: a próxima começa às 18:00
 ])
-def test_estoque_conta_o_mesmo_dia_do_agente(fresh_db, monkeypatch, now_local, expected):
+def test_dashboard_e_get_stats_contam_o_mesmo_dia_do_agente(fresh_db, monkeypatch, now_local, expected):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
 
     from sqlmodel import Session
 
     from config.settings import settings
+    from core import operator as op
     from core.stock import StockJob
     from dashboard.app import _stock_by_group, sync_engine
 
@@ -148,4 +149,5 @@ def test_estoque_conta_o_mesmo_dia_do_agente(fresh_db, monkeypatch, now_local, e
     with Session(sync_engine) as session:
         row = _stock_by_group(session, now)[0]
     agent = asyncio.run(StockJob._today("-100pet", now))[0]
-    assert row["published"] == agent == expected
+    hermes = asyncio.run(op.stock_by_group(now))["grupo_pet"]["published_today"]  # get_stats
+    assert row["published"] == hermes == agent == expected
