@@ -22,8 +22,7 @@ from sqlmodel import Session, desc, select
 
 from config.routing import group_label
 from config.settings import create_sync_engine, settings
-from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_posts_since
-from core.window import window_start
+from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_day_start, target_posts_since
 from models.db import AppState, ProductPerformance, ScheduledPost, SentProduct, StockCandidate, WhatsAppBatch
 
 if not settings.dashboard_password:
@@ -105,7 +104,7 @@ def _stock_by_group(session: Session, now: datetime) -> list[dict]:
     e de depois da meia-noite somam no mesmo dia.
     """
     # Datas com fuso (o sqlmodel novo recusa datas sem fuso nas consultas).
-    day_start = window_start(now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone)
+    day_start = target_day_start(now)
     stock = dict(session.exec(
         select(StockCandidate.group, func.count(StockCandidate.id))
         .where(StockCandidate.status == "candidate", StockCandidate.expires_at > now.astimezone(UTC))

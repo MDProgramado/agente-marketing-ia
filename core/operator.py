@@ -18,7 +18,6 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +27,7 @@ from config.routing import GROUPS, resolve_group
 from config.settings import engine, settings
 from core import wa_state
 from core.health import marketplace_errors, problems, published_since
+from core.window import window_start
 from models.db import (
     AppState,
     AuditLog,
@@ -124,15 +124,19 @@ def stock_target(group: str) -> int:
     return min(settings.telegram_target_per_group_per_day, settings.max_posts_per_channel_per_day)
 
 
-def _local_day_start(now: datetime) -> datetime:
-    local = now.astimezone(ZoneInfo(settings.timezone))
-    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+def target_day_start(now: datetime) -> datetime:
+    """Início do "hoje" da meta: o da janela de postagem em que ``now`` está, não a meia-noite.
+
+    Numa janela que vira a noite, os posts de antes e de depois da meia-noite somam
+    no mesmo dia. O estoque, o ``get_stats`` e o dashboard contam desde aqui.
+    """
+    return window_start(now, settings.posting_hours_start, settings.posting_hours_end, settings.timezone)
 
 
 async def stock_by_group(now: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Por grupo com canal: candidatas no estoque, publicadas hoje / meta e a última busca."""
     now = now or datetime.now(UTC)
-    day_start = _local_day_start(now)
+    day_start = target_day_start(now)
     async with AsyncSession(engine) as session:
         stock = dict((await session.execute(
             select(StockCandidate.group, func.count(StockCandidate.id))
