@@ -42,7 +42,8 @@ from sqlmodel import select
 from config.routing import group_label
 from config.settings import engine, settings
 from core import wa_state
-from core.scheduler import FLASH, in_posting_window, start_of_local_day, window_end
+from core.scheduler import FLASH
+from core.window import in_posting_window, start_of_local_day, window_end
 from models.db import ScheduledPost, StockCandidate
 from services.sinks.base import Sink
 from services.telegram import TelegramError, TelegramService

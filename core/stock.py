@@ -60,7 +60,8 @@ from core.health import record_marketplace_result
 from core.on_demand import offer_from_json, offer_to_json
 from core.operator import STOCK_SEARCH_PREFIX, stock_target, target_posts_since
 from core.price_check import current_offer
-from core.scheduler import FLASH, in_posting_window, window_end, window_start
+from core.scheduler import FLASH
+from core.window import in_posting_window, window_end, window_start
 from models.db import AppState, ScheduledPost, StockCandidate
 from models.offer import Offer
 from services.marketplaces.base import MarketplaceError

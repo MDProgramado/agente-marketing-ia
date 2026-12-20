@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import engine, settings
 from core import wa_state
-from core.scheduler import start_of_local_day
+from core.window import start_of_local_day
 from models.db import StockCandidate
 from models.offer import Offer
 from services.waha import WahaError
