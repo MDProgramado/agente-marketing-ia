@@ -22,6 +22,11 @@ mcp_servers:
       # grupo_casa, grupo_eletrodomesticos (docs/GRUPOS.md).
       TELEGRAM_CHANNELS: '{"grupo_pet":"-1001111111111","grupo_tecnologia":"-1002222222222"}'
       TIMEZONE: "America/Sao_Paulo"
+      # Meta e janela do estoque por grupo no get_stats: os mesmos valores do .env do agente.
+      TELEGRAM_TARGET_PER_GROUP_PER_DAY: "30"
+      MAX_POSTS_PER_CHANNEL_PER_DAY: "8"
+      PUBLISH_START_HOUR: "8"
+      PUBLISH_END_HOUR: "23"
       OPERATOR_ACTOR: "hermes"
       HEARTBEAT_PATH: "/app/data/agent_heartbeat"
       # O mesmo do .env do agente ("fila" ou "waha"): liga os alertas do WhatsApp no get_stats.

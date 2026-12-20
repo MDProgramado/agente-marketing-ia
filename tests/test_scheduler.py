@@ -10,7 +10,8 @@ from sqlmodel import select
 
 import core.scheduler as sched_mod
 from config.settings import engine
-from core.scheduler import SchedulerService, in_posting_window, start_of_local_day
+from core.scheduler import SchedulerService
+from core.window import in_posting_window, start_of_local_day
 from models.db import ScheduledPost
 from services.telegram import TelegramError
 

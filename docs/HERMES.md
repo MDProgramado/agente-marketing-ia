@@ -30,6 +30,8 @@ argumentos, ok/erro). O servidor MCP não recebe segredos. As variáveis dele
 | `DATABASE_URL` | banco do agente (volume montado em `/app/data`) |
 | `TELEGRAM_CHANNELS` | o mesmo JSON do agente: grupo → chat_id (não é segredo) |
 | `TIMEZONE` | fuso das datas (padrão `America/Sao_Paulo`) |
+| `TELEGRAM_TARGET_PER_GROUP_PER_DAY`, `MAX_POSTS_PER_CHANNEL_PER_DAY` | meta do estoque por grupo no `get_stats` (a menor das duas); os mesmos valores do `.env` do agente |
+| `PUBLISH_START_HOUR`, `PUBLISH_END_HOUR` | janela de postagem: o `get_stats` conta as publicadas desde o início dela, como o agente; os mesmos valores do `.env` do agente |
 | `OPERATOR_ACTOR` | nome gravado no `audit_log` (padrão `hermes`) |
 | `HEARTBEAT_PATH` | arquivo de heartbeat do agente, usado no `get_stats`/saúde |
 | `WHATSAPP_MODE` | `waha` liga os alertas do envio aos grupos do WhatsApp; o mesmo valor do `.env` do agente (ver `docs/WHATSAPP.md`) |
@@ -95,6 +97,11 @@ mcp_servers:
       DATABASE_URL: "sqlite+aiosqlite:////app/data/marketing_agent.db"
       TELEGRAM_CHANNELS: '{"grupo_pet":"-100...","grupo_casa":"-100..."}'   # o mesmo do agente
       TIMEZONE: "America/Sao_Paulo"
+      # Meta e janela do estoque no get_stats: os mesmos valores do .env do agente.
+      TELEGRAM_TARGET_PER_GROUP_PER_DAY: "30"
+      MAX_POSTS_PER_CHANNEL_PER_DAY: "8"
+      PUBLISH_START_HOUR: "8"
+      PUBLISH_END_HOUR: "23"
     tools:
       include: [get_stats, list_pending_posts, approve_post, reject_post, add_coupon, pause_channel,
                 search_offers, publish_offers]
