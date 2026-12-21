@@ -33,6 +33,28 @@ def run(coro):
     return asyncio.run(coro)
 
 
+class _RelogioParado(datetime):
+    """Relógio parado em NOW para o código que lê a hora real.
+
+    O agente monta a legenda sem passar ``now``, e ela confere a validade do cupom
+    pelo relógio real: sem isso, o cupom que vale até END_OF_DAY venceria quando os
+    testes rodassem depois de 20/12/2026.
+    """
+
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def relogio_parado(monkeypatch):
+    import services.caption
+    import services.whatsapp_format
+
+    for module in (services.caption, services.whatsapp_format):
+        monkeypatch.setattr(module, "datetime", _RelogioParado)
+
+
 class _LlmFake:
     """Finge o ``client.chat.completions.create`` do agente (mesmo LLM do copy)."""
 
