@@ -121,6 +121,61 @@ _Links de afiliado: ..._
   juntos: `published`, `failed` ou `unknown`. Um lote incerto nunca é
   reenviado, e o bot avisa com os números dos itens.
 
+### Quanto volume mandar
+
+O WhatsApp recebe as ofertas que saem no Telegram: cada post do Telegram vira
+um item na fila do grupo do WhatsApp. Ele não passa do Telegram; as variáveis
+abaixo decidem como esses itens saem. O cálculo usa a janela padrão de 15 h
+(`PUBLISH_START_HOUR=8`, `PUBLISH_END_HOUR=23`) e os 7 grupos.
+
+| Objetivo | `BATCH_SIZE` | `HIGHLIGHTS_PER_DAY` | `MAX_PER_GROUP_PER_DAY` | `MAX_PER_DAY` | `MIN_MINUTES_PER_GROUP` | `MIN_SECONDS_BETWEEN` | Ofertas por grupo | Mensagens por dia (total) |
+|---|---|---|---|---|---|---|---|---|
+| 30 ofertas em lotes | 10 | 0 | 3 | 21 | 30 | 180 | 30 | 21 |
+| 60 ofertas em lotes | 10 | 0 | 6 | 42 | 30 | 180 | 60 | 42 |
+| Igual ao Telegram, devagar | 1 | 0 | 15 | 105 | 60 | 180 | 15 | 105 |
+| Igual ao Telegram | 1 | 0 | 30 | 210 | 30 | 120 | 30 | 210 |
+
+Todas as variáveis da tabela começam com `WHATSAPP_`. Durante o aquecimento
+(`WHATSAPP_WARMUP_START`), os tetos dele valem por cima da tabela (seção
+"Limites e aquecimento"). Depois de mudar o `.env`, rode
+`docker compose up -d agent dashboard` e confira os limites com `/wa_status`.
+
+**O risco vem do número de mensagens, não de ofertas.** O WAHA não é oficial,
+e muitas mensagens parecidas, com link, o dia inteiro, é o padrão que o
+WhatsApp detecta e bane. Os lotes mandam as mesmas ofertas em bem menos
+mensagens; são o caminho mais seguro para muito volume.
+
+**Igual ao Telegram** (`WHATSAPP_BATCH_SIZE=1`): cada oferta sai numa mensagem
+própria, com foto, nome e preço, como nos canais do Telegram. São 210
+mensagens por dia, 5 vezes mais que os 42 da linha de 60 ofertas em lotes.
+`WHATSAPP_MIN_SECONDS_BETWEEN=120` é necessário para caberem os 14 envios por
+hora: com 180 s e a variação de ±30%, cabem uns 20 por hora, e os envios
+atrasam. Se o número for banido, os grupos e os membros vão junto.
+
+Para chegar lá:
+
+1. Comece pela linha "devagar": 1 oferta por hora por grupo.
+2. Fique 1 ou 2 semanas nela, olhando o `/wa_status`.
+3. Com a sessão estável (`WORKING`, sem erros de envio nem quedas), passe
+   para 30 min.
+4. Se aparecer erro de envio, o kill switch desligar ou a sessão cair, volte
+   aos lotes.
+
+**O Telegram também precisa chegar lá.** Para 60 ofertas por grupo, o
+Telegram precisa de 1 post a cada 15 min:
+
+```env
+TELEGRAM_TARGET_PER_GROUP_PER_DAY=60
+MIN_MINUTES_BETWEEN_POSTS=14
+SCHEDULER_INTERVAL_SECONDS=60
+```
+
+- `MIN_MINUTES_BETWEEN_POSTS=30` deixa no máximo 30 posts por grupo.
+- Com `SCHEDULER_INTERVAL_SECONDS=600`, o scheduler publica de 10 em 10 min,
+  e o intervalo real vira 20 min.
+
+Ao subir, o agente avisa no log se a meta não cabe ("Meta de ... inalcançável").
+
 ### Como um post sai
 
 - Grupo de destino sem id em `WHATSAPP_GROUPS`: a oferta vai só para o Telegram.
