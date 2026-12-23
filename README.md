@@ -303,6 +303,7 @@ Os testes simulam as APIs e usam valores falsos: não precisam de `.env`. O CI r
 
 | Documento | Assunto |
 |---|---|
+| [VISAO_GERAL](docs/VISAO_GERAL.md) | resumo de todas as partes do sistema |
 | [GRUPOS](docs/GRUPOS.md) | categorias, grupos, refino pelo título e dedup |
 | [DEPLOY](docs/DEPLOY.md), [RENDER](docs/RENDER.md) | VPS e Render |
 | [WHATSAPP](docs/WHATSAPP.md) | fila assistida, WAHA, riscos e limites |
