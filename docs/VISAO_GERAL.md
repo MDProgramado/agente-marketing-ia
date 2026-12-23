@@ -1,4 +1,4 @@
-# Resumo do Projeto: `agente_google_trends`
+# Visão geral do agente-marketing-ia
 
 ## Visão geral
 
