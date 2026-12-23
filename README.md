@@ -3,6 +3,8 @@
 [![CI](https://github.com/MDProgramado/agente-marketing-ia/actions/workflows/ci.yml/badge.svg)](https://github.com/MDProgramado/agente-marketing-ia/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 
+**O problema:** achar promoção de verdade, sem desconto inflado, e publicar no grupo certo, sem repetir a mesma oferta.
+
 Agente assíncrono que descobre ofertas na **Shopee** e no **Mercado Livre**, decide o que vale publicar com regras
 determinísticas, gera o link de afiliado e publica nos grupos certos do **Telegram** e do **WhatsApp**. Depois, lê o
 relatório de conversões da Shopee e mostra pedidos e comissão por post num dashboard.
@@ -10,9 +12,15 @@ relatório de conversões da Shopee e mostra pedidos e comissão por post num da
 O LLM escreve a frase de abertura da legenda e ajuda a classificar produtos de cupom. Preço, desconto, cupom e link
 vêm sempre do código.
 
-**Sumário:** [Rodar localmente](#rodar-localmente) · [Arquitetura](#arquitetura) · [Fluxos](#fluxos) ·
-[Decisões](#decisões-de-arquitetura) · [Componentes](#componentes) · [Configuração](#configuração) ·
-[Operação](#operação) · [Desenvolvimento](#desenvolvimento) · [Documentação](#documentação)
+**Sumário:** [Resultados](#resultados) · [Rodar localmente](#rodar-localmente) · [Arquitetura](#arquitetura) ·
+[Fluxos](#fluxos) · [Decisões](#decisões-de-arquitetura) · [Componentes](#componentes) ·
+[Configuração](#configuração) · [Operação](#operação) · [Desenvolvimento](#desenvolvimento) · [Documentação](#documentação)
+
+## Resultados
+
+- **Em uso:** publica em 7 grupos do WhatsApp, cada um com cerca de 210 membros. Os números não se somam, porque a
+  mesma pessoa pode estar em mais de um grupo.
+- **Testes:** 1.236 no agente, 151 no `ml_service` e 33 no `coupon_reader`, todos passando na CI.
 
 ## Rodar localmente
 
@@ -276,10 +284,12 @@ dashboard só escuta em `127.0.0.1`: exponha-o por um proxy com HTTPS.
 
 ## Desenvolvimento
 
-Com Python 3.12 e, de preferência, um ambiente virtual:
+Com Python 3.12 e, de preferência, um ambiente virtual. A instalação é em dois comandos, como na CI: o lock exige
+hash em todos os pacotes, e o `requirements-dev.txt` não tem hash.
 
 ```bash
-pip install -r requirements.lock -r requirements-dev.txt
+pip install --require-hashes -r requirements.lock
+pip install -r requirements-dev.txt
 ruff check .
 pytest
 python -c "import main"
